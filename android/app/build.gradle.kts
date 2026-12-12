@@ -20,6 +20,9 @@ android {
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
+    // AssetManager.openFd can memory-map only uncompressed assets.
+    androidResources { noCompress += "onnx" }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -52,6 +55,7 @@ android {
 
     buildTypes {
         release {
+            proguardFiles("proguard-onnx.pro")
             // CI signs the verified artifact on an isolated runner.
             if (System.getenv("MEMORA_UNSIGNED_APK") != "true") {
                 signingConfig = signingConfigs.getByName("release")
@@ -62,4 +66,8 @@ android {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
 }

@@ -24,7 +24,7 @@ sudo -u memora-deploy chmod 600 ~memora-deploy/.ssh/authorized_keys
 
 ## GitHub Secrets 配置
 
-两个仓库（`Article-Hub` 与 `Memora-Landing-Page`）都进入：
+两个仓库（`memora` 与 `Memora-Landing-Page`）都进入：
 
 `Settings → Environments → production-download`（没有则新建）→ Add secret
 

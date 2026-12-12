@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../config/routes.dart';
 import '../../data/models/passage.dart';
+import '../../shared/widgets/source_icon.dart';
 
 class CitationChips extends StatelessWidget {
   final List<String> articleIds;
@@ -28,8 +29,8 @@ class CitationChips extends StatelessWidget {
         if (article == null) return const SizedBox.shrink();
         final source = article.source;
         return ActionChip(
-          avatar: Icon(
-            source.icon,
+          avatar: SourceIcon.article(
+            article,
             size: 14,
             color: source.iconColor(isDark: isDark),
           ),

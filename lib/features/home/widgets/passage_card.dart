@@ -4,6 +4,7 @@ import '../../../data/models/passage.dart';
 import '../../../data/services/attachment_store.dart';
 import '../../../shared/utils/date_formatter.dart';
 import '../../../shared/utils/url_helpers.dart';
+import '../../../shared/widgets/source_icon.dart';
 
 class ArticleCard extends StatelessWidget {
   final Article article;
@@ -30,7 +31,7 @@ class ArticleCard extends StatelessWidget {
     final metadata = [
       article.source.displayName,
       formatRelative(article.createdAt),
-      extractDomain(article.url),
+      if (article.hasSourceLink) extractDomain(article.url),
     ].join('  |  ');
 
     return Padding(
@@ -62,10 +63,11 @@ class ArticleCard extends StatelessWidget {
                       color: accentColor.withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: Icon(
-                      article.source.icon,
-                      color: article.source.iconColor(isDark: isDark),
-                      size: 18,
+                    child: Center(
+                      child: SourceIcon.article(
+                        article,
+                        size: 18,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 10),

@@ -225,6 +225,22 @@ class LocaleStrings {
   final String allowInstallDesc;
   final String updateFailed;
   final String releaseNotes;
+  final String installNow;
+  final String skipVersion;
+  final String mandatoryUpdateTitle;
+  final String mandatoryUpdateNotice;
+  final String updateReadyToInstall;
+  final String updateReadySubtitle;
+  final String updateErrorTimeout;
+  final String updateErrorStorage;
+  final String updateErrorVerification;
+  final String updateErrorSignature;
+  final String updateErrorManifestSignature;
+  final String updateErrorInstallCancelled;
+  final String updateErrorInstallIncompatible;
+  final String updateErrorInstallNotCompleted;
+  final String updateErrorPermission;
+  final String updateErrorDownload;
   final String fontWeight;
   final String operations;
   final String knowledgeSectionLabel;
@@ -580,6 +596,22 @@ class LocaleStrings {
     required this.allowInstallDesc,
     required this.updateFailed,
     required this.releaseNotes,
+    required this.installNow,
+    required this.skipVersion,
+    required this.mandatoryUpdateTitle,
+    required this.mandatoryUpdateNotice,
+    required this.updateReadyToInstall,
+    required this.updateReadySubtitle,
+    required this.updateErrorTimeout,
+    required this.updateErrorStorage,
+    required this.updateErrorVerification,
+    required this.updateErrorSignature,
+    required this.updateErrorManifestSignature,
+    required this.updateErrorInstallCancelled,
+    required this.updateErrorInstallIncompatible,
+    required this.updateErrorInstallNotCompleted,
+    required this.updateErrorPermission,
+    required this.updateErrorDownload,
     required this.fontWeight,
     required this.operations,
     required this.knowledgeSectionLabel,
@@ -978,12 +1010,38 @@ class LocaleStrings {
         'Allow Memora to install updates, then return to continue.',
     updateFailed: 'Update failed. Please try again.',
     releaseNotes: 'What’s New',
+    installNow: 'Install Now',
+    skipVersion: 'Skip',
+    mandatoryUpdateTitle: 'Required Update',
+    mandatoryUpdateNotice:
+        'This update is required to continue using Memora.',
+    updateReadyToInstall:
+        'Package downloaded and verified — ready to install.',
+    updateReadySubtitle: 'Ready to install',
+    updateErrorTimeout:
+        'Network timed out. Check your connection and try again.',
+    updateErrorStorage:
+        'Not enough free storage space to download or install the update.',
+    updateErrorVerification: 'Package verification failed. Please retry.',
+    updateErrorSignature:
+        'APK signature does not match the installed app. Please use an official release.',
+    updateErrorManifestSignature:
+        'Update manifest signature check failed. Update aborted.',
+    updateErrorInstallCancelled:
+        'Installation cancelled. The verified package is kept for quick retry.',
+    updateErrorInstallIncompatible:
+        'This update package is incompatible with your device or installed app.',
+    updateErrorInstallNotCompleted:
+        'Installation did not complete. Tap to try installing again.',
+    updateErrorPermission:
+        'Could not check or open install permission settings.',
+    updateErrorDownload: 'Download interrupted. Tap retry to resume.',
     fontWeight: 'Font Weight',
     operations: 'Memories',
     knowledgeSectionLabel: 'Memory Management',
     knowledgeBatchTitle: 'Backfill AI Memories',
     knowledgeify: 'Knowledge-ify Old Memories',
-    knowledgeifyDesc: 'Generate memories for all items that are missing them.',
+    knowledgeifyDesc: 'Summarize links, attachments and saved pages that have no summary. Handwritten text stays unchanged.',
     processAll: 'Process All',
     batchProcessing: 'Batch Processing',
     allProcessed: 'All memories have been processed.',
@@ -992,7 +1050,7 @@ class LocaleStrings {
     nothingToProcess: 'Nothing to process',
     processNArticles: 'Process item(s)',
     batchProcessConfirm:
-        'Process item(s)? This will use Memora AI to generate memories and tags for each item.',
+        'Use Memora AI to generate summaries and tags for these items?',
     start: 'Start',
     processedN: 'Processed',
     indexManagement: 'Index Management',
@@ -1053,7 +1111,7 @@ class LocaleStrings {
     imageSourceUnavailable: 'The original image is unavailable on this device.',
     regenerateAiMemoriesTitle: 'Regenerate AI Memories',
     regenerateAiMemoriesDesc:
-        'Re-run AI summary for all AI-memory items (skips full-text / original memories).',
+        'Regenerate existing summaries from links, attachments or saved pages.',
     regenerateAiMemoriesConfirm:
         'Regenerate AI memory for these items? This will call your AI provider for each one.',
     regenerateAiMemoriesAction: 'Regenerate All',
@@ -1349,12 +1407,28 @@ class LocaleStrings {
     allowInstallDesc: '请允许记忆海安装更新，授权后返回即可继续。',
     updateFailed: '更新失败，请重试',
     releaseNotes: '更新内容',
+    installNow: '立即安装',
+    skipVersion: '跳过此版本',
+    mandatoryUpdateTitle: '重要版本更新',
+    mandatoryUpdateNotice: '当前版本需要升级后方可继续使用记忆海。',
+    updateReadyToInstall: '安装包已下载并校验通过，可直接安装。',
+    updateReadySubtitle: '安装包已就绪',
+    updateErrorTimeout: '网络连接超时，请检查网络后重试。',
+    updateErrorStorage: '设备可用存储空间不足，请清理空间后重试。',
+    updateErrorVerification: '安装包完整性校验失败，请重试。',
+    updateErrorSignature: '安装包签名与当前应用不一致，请使用官方正式版。',
+    updateErrorManifestSignature: '更新清单签名校验失败，已中止更新。',
+    updateErrorInstallCancelled: '已取消安装，已校验的安装包已保留，可随时直接安装。',
+    updateErrorInstallIncompatible: '安装包与当前设备或已安装版本不兼容。',
+    updateErrorInstallNotCompleted: '安装尚未完成，点击按钮即可直接重新安装。',
+    updateErrorPermission: '无法检查或打开安装权限设置，请重试。',
+    updateErrorDownload: '下载中断，点击重试支持断点续传。',
     fontWeight: '字体粗细',
     operations: '记忆',
     knowledgeSectionLabel: '记忆管理',
     knowledgeBatchTitle: '补充生成 AI 记忆',
     knowledgeify: '批量知识化旧记忆',
-    knowledgeifyDesc: '为所有未生成 AI 记忆的条目补全记忆',
+    knowledgeifyDesc: '为有链接、附件或原文的记忆补全 AI 总结，手写文字保持原样。',
     processAll: '全部处理',
     batchProcessing: '批量处理',
     allProcessed: '所有记忆已处理完毕。',
@@ -1362,7 +1436,7 @@ class LocaleStrings {
     configureAiFirstBtn: '请先登录账号',
     nothingToProcess: '没有需要处理的',
     processNArticles: '处理条记忆',
-    batchProcessConfirm: '处理条记忆？这将使用记忆海 AI 为每条记忆补充生成内容和标签。',
+    batchProcessConfirm: '使用记忆海 AI 为这些记忆生成总结和标签？',
     start: '开始',
     processedN: '已处理',
     indexManagement: '索引管理',
@@ -1417,7 +1491,7 @@ class LocaleStrings {
     imageTranscriptionFullText: '图片转写全文',
     imageSourceUnavailable: '原始图片未在此设备上同步。',
     regenerateAiMemoriesTitle: '重新生成 AI 记忆',
-    regenerateAiMemoriesDesc: '为所有 AI 记忆条目重新生成摘要（跳过全文/原始记忆）。',
+    regenerateAiMemoriesDesc: '根据链接、附件或原文重新生成已有的 AI 总结。',
     regenerateAiMemoriesConfirm: '为这些条目重新生成 AI 记忆？将为每条调用 AI。',
     regenerateAiMemoriesAction: '全部重新生成',
     nAiMemories: '条 AI 记忆',

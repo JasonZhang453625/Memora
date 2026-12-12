@@ -11,6 +11,7 @@ import '../../shared/providers/settings_providers.dart';
 import '../../shared/utils/date_formatter.dart';
 import '../../shared/utils/snackbar_helpers.dart';
 import 'summary_regeneration_provider.dart';
+import 'reader_screen.dart';
 
 class SummaryScreen extends ConsumerWidget {
   final Article article;
@@ -29,19 +30,20 @@ class SummaryScreen extends ConsumerWidget {
       orElse: () => null,
     );
     // Fall back to the route-passed article if provider hasn't loaded yet.
-    final a = latest ?? article;
+    final a = (latest ?? article).unified();
 
     return Scaffold(
       appBar: AppBar(
         title: Text(a.source.displayName, style: const TextStyle(fontSize: 16)),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.open_in_browser_rounded),
-            tooltip: s.openInBrowser,
-            onPressed: () {
-              context.push(AppRoutes.readerWithId(a.id), extra: a);
-            },
-          ),
+          if (a.hasSourceLink)
+            IconButton(
+              icon: const Icon(Icons.open_in_browser_rounded),
+              tooltip: s.openInBrowser,
+              onPressed: () {
+                context.push(AppRoutes.readerWithId(a.id), extra: a);
+              },
+            ),
           IconButton(
             icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
             tooltip: s.delete,
@@ -101,7 +103,7 @@ class SummaryContent extends ConsumerWidget {
       data: (list) => list.where((a) => a.id == article.id).firstOrNull,
       orElse: () => null,
     );
-    final a = latest ?? article;
+    final a = (latest ?? article).unified();
     final generatedAt = a.memory?.generation?.generatedAt;
     final regeneratingTags =
         ref.watch(
@@ -131,7 +133,10 @@ class SummaryContent extends ConsumerWidget {
           const SizedBox(height: 24),
 
           // Summary section
-          _SummarySection(article: a, theme: theme, isDark: isDark),
+          if (a.hasSummary ||
+              a.hasSummarySource ||
+              a.processingStatus != ProcessingStatus.completed)
+            _SummarySection(article: a, theme: theme, isDark: isDark),
 
           const SizedBox(height: 16),
 
@@ -179,8 +184,12 @@ class SummaryContent extends ConsumerWidget {
             const SizedBox(height: 16),
           ],
 
-          // Notes
           if (a.notes.isNotEmpty) ...[
+            Text(
+              s.isChinese ? '笔记正文' : 'Note text',
+              style: theme.textTheme.titleSmall,
+            ),
+            const SizedBox(height: 8),
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(14),
@@ -190,7 +199,7 @@ class SummaryContent extends ConsumerWidget {
                     : const Color(0xFFF8FAFB),
                 borderRadius: BorderRadius.circular(14),
               ),
-              child: Text(
+              child: SelectableText(
                 a.notes,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: isDark ? Colors.white70 : const Color(0xFF4A6B7C),
@@ -200,40 +209,86 @@ class SummaryContent extends ConsumerWidget {
             const SizedBox(height: 16),
           ],
 
-          // URL display
-          Semantics(
-            button: true,
-            label: a.url,
-            hint: s.urlCopied,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onLongPress: () async {
-                await Clipboard.setData(ClipboardData(text: a.url));
-                if (!context.mounted) return;
-                showAppSnackBar(context, message: s.urlCopied);
-              },
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.04)
-                      : const Color(0xFFF2F6F9),
-                  borderRadius: BorderRadius.circular(12),
+          if (a.originalText.isNotEmpty)
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: Text(s.isChinese ? '保存的原文' : 'Saved original'),
+              children: [
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: SelectableText(a.originalText),
                 ),
-                child: Text(
-                  a.url,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: isDark ? Colors.white38 : const Color(0xFF98ADB8),
-                  ),
-                  maxLines: 2,
+              ],
+            ),
+          if (a.attachments.isNotEmpty) ...[
+            Text(
+              s.isChinese ? '附件' : 'Attachments',
+              style: theme.textTheme.titleSmall,
+            ),
+            for (final file in a.attachments)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  file.isImage
+                      ? Icons.image_outlined
+                      : Icons.description_outlined,
+                ),
+                title: Text(
+                  file.originalFileName,
                   overflow: TextOverflow.ellipsis,
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => ReaderScreen(
+                      article: a.copyWith(
+                        url: '',
+                        title: file.originalFileName,
+                        attachments: [file],
+                        localFilePath: file.localPath,
+                        localMimeType: file.mimeType,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            const SizedBox(height: 12),
+          ],
+          if (a.hasSourceLink) ...[
+            Semantics(
+              button: true,
+              label: a.url,
+              hint: s.urlCopied,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onLongPress: () async {
+                  await Clipboard.setData(ClipboardData(text: a.url));
+                  if (!context.mounted) return;
+                  showAppSnackBar(context, message: s.urlCopied);
+                },
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.04)
+                        : const Color(0xFFF2F6F9),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    a.url,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: isDark ? Colors.white38 : const Color(0xFF98ADB8),
+                    ),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
               ),
             ),
-          ),
 
-          const SizedBox(height: 12),
+            const SizedBox(height: 12),
+          ],
 
           Text(
             '${s.memoryAddedAt}: ${formatDateTime(a.createdAt)}',
@@ -242,30 +297,31 @@ class SummaryContent extends ConsumerWidget {
             ),
           ),
           const SizedBox(height: 4),
-          Text(
-            '${s.aiMemoryGeneratedAt}: '
-            '${generatedAt == null ? s.noGenerationRecord : formatDateTime(generatedAt.toLocal())}',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: isDark ? Colors.white54 : const Color(0xFF728895),
+          if (a.hasSummary)
+            Text(
+              '${s.aiMemoryGeneratedAt}: '
+              '${generatedAt == null ? s.noGenerationRecord : formatDateTime(generatedAt.toLocal())}',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: isDark ? Colors.white54 : const Color(0xFF728895),
+              ),
             ),
-          ),
 
           const SizedBox(height: 24),
 
-          // Read Original button
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton.icon(
-              onPressed: () {
-                context.push(AppRoutes.readerWithId(a.id), extra: a);
-              },
-              icon: const Icon(Icons.chrome_reader_mode_rounded),
-              label: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text(s.readOriginal),
+          if (a.hasSourceLink)
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: () {
+                  context.push(AppRoutes.readerWithId(a.id), extra: a);
+                },
+                icon: const Icon(Icons.chrome_reader_mode_rounded),
+                label: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Text(s.readOriginal),
+                ),
               ),
             ),
-          ),
 
           const SizedBox(height: 24),
         ],
@@ -454,19 +510,13 @@ class _SummarySectionState extends ConsumerState<_SummarySection> {
           Row(
             children: [
               Icon(
-                widget.article.isFullText
-                    ? Icons.article_outlined
-                    : Icons.auto_awesome_rounded,
+                Icons.auto_awesome_rounded,
                 size: 18,
                 color: theme.colorScheme.primary,
               ),
               const SizedBox(width: 8),
               Text(
-                widget.article.isFullText
-                    ? (widget.article.imageUnderstanding != null
-                          ? s.imageTranscriptionFullText
-                          : s.memoryLabelOriginal)
-                    : s.memoryLabelAi,
+                s.memoryLabelAi,
                 style: theme.textTheme.labelLarge?.copyWith(
                   color: theme.colorScheme.primary,
                   fontWeight: FontWeight.w700,
@@ -483,7 +533,7 @@ class _SummarySectionState extends ConsumerState<_SummarySection> {
                 ),
               ],
               const Spacer(),
-              if (aiConfigured && !widget.article.isFullText)
+              if (aiConfigured && widget.article.hasSummarySource)
                 InkWell(
                   borderRadius: BorderRadius.circular(16),
                   onTap: regenerating ? null : _regenerate,
@@ -529,8 +579,7 @@ class _SummarySectionState extends ConsumerState<_SummarySection> {
               ),
             ),
           ),
-          if (!widget.article.isFullText &&
-              widget.article.imageUnderstanding != null) ...[
+          if (widget.article.imageUnderstanding != null) ...[
             const SizedBox(height: 12),
             const Divider(),
             ExpansionTile(

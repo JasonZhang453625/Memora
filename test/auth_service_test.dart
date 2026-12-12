@@ -1,8 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive/hive.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 import 'package:memora/config/backend_config.dart';
 import 'package:memora/data/services/auth_service.dart';
@@ -244,6 +248,111 @@ void main() {
     expect(await pendingOldRefresh, isNull);
     expect(controller.state.valueOrNull, same(newRefreshed));
   });
+
+  test('updateDisplayName sends PATCH /me, trims, clears, and persists user', () async {
+    final dir = Directory.systemTemp.createTempSync('auth_display_name_');
+    addTearDown(() async {
+      await Hive.close();
+      dir.deleteSync(recursive: true);
+    });
+    Hive.init(dir.path);
+
+    String? capturedMethod;
+    String? capturedPath;
+    final sentBodies = <Map<String, dynamic>>[];
+
+    final mockClient = MockClient((request) async {
+      capturedMethod = request.method;
+      capturedPath = request.url.path;
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      sentBodies.add(body);
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode({
+            'user': {
+              'id': 'user-id',
+              'email': 'user@example.com',
+              'displayName': body['displayName'],
+              'status': 'active',
+              'plan': 'free',
+              'storageUsedBytes': '0',
+            },
+          }),
+        ),
+        200,
+        headers: const {'content-type': 'application/json; charset=utf-8'},
+      );
+    });
+
+    final auth = AuthService(httpClient: mockClient);
+    final validJwt = _jwt(
+      sessionId: '11111111-1111-1111-1111-111111111111',
+      deviceId: '22222222-2222-2222-2222-222222222222',
+    );
+    final initial = AuthSession.fromJson(_sessionJson(validJwt));
+
+    final updated = await auth.updateDisplayName(initial, '  橘猫探索者  ');
+    expect(capturedMethod, 'PATCH');
+    expect(capturedPath, '/me');
+    expect(sentBodies.first['displayName'], '橘猫探索者');
+    expect(updated.user.displayName, '橘猫探索者');
+
+    final persisted = await auth.loadSession();
+    expect(persisted?.user.displayName, '橘猫探索者');
+
+    final cleared = await auth.updateDisplayName(updated, '   ');
+    expect(sentBodies.last['displayName'], isNull);
+    expect(cleared.user.displayName, isNull);
+  });
+
+  test('updateDisplayName parses structured server errors and enforces max length', () async {
+    final mockClient = MockClient((request) async {
+      return http.Response(
+        jsonEncode({
+          'error': {
+            'code': 'invalid_display_name',
+            'message': 'Display name rejected by server',
+          },
+        }),
+        400,
+      );
+    });
+    final auth = AuthService(httpClient: mockClient);
+    final validJwt = _jwt(
+      sessionId: '11111111-1111-1111-1111-111111111111',
+      deviceId: '22222222-2222-2222-2222-222222222222',
+    );
+    final initial = AuthSession.fromJson(_sessionJson(validJwt));
+
+    expect(
+      () => auth.updateDisplayName(initial, 'a' * 41),
+      throwsA(isA<AuthApiException>().having((e) => e.code, 'code', 'invalid_display_name')),
+    );
+
+    await expectLater(
+      () => auth.updateDisplayName(initial, 'Valid'),
+      throwsA(
+        isA<AuthApiException>()
+            .having((e) => e.code, 'code', 'invalid_display_name')
+            .having((e) => e.message, 'message', 'Display name rejected by server'),
+      ),
+    );
+  });
+
+  test('AuthController.updateDisplayName updates state when signed in', () async {
+    final validJwt = _jwt(
+      sessionId: '11111111-1111-1111-1111-111111111111',
+      deviceId: '22222222-2222-4222-8222-222222222222',
+    );
+    final session = AuthSession.fromJson(_sessionJson(validJwt));
+    final fake = _FakeAuthService(loadedSession: session);
+    final controller = AuthController(fake);
+    addTearDown(controller.dispose);
+    await controller.initialLoad;
+
+    await controller.updateDisplayName('新昵称');
+    expect(controller.state.valueOrNull?.user.displayName, '新昵称');
+  });
 }
 
 Map<String, dynamic> _sessionJson(String accessToken) {
@@ -305,6 +414,19 @@ class _FakeAuthService extends AuthService {
     final handler = refreshHandler;
     if (handler != null) return handler(session);
     return refreshGate?.future ?? session;
+  }
+
+  @override
+  Future<AuthSession> updateDisplayName(
+    AuthSession session,
+    String? displayName,
+  ) async {
+    final trimmed = displayName?.trim() ?? '';
+    return session.copyWith(
+      user: session.user.copyWith(
+        displayName: trimmed.isEmpty ? null : trimmed,
+      ),
+    );
   }
 
   @override

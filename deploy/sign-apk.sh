@@ -20,10 +20,11 @@ else
   unset KEYSTORE_B64 KEY_PROPERTIES_B64
   cert=41eb0e7f964d4a527705c8155b73023075ca0936023c72b683a22eb9be156daf
 fi
-mkdir -p signed
+output="${4:-signed/app-release.apk}"
+mkdir -p "$(dirname "$output")"
 "$tools/zipalign" -P 16 -f 4 "$1" "$dir/aligned.apk"
-java deploy/SignApk.java "$tools/apksigner" "$dir" "$dir/aligned.apk" signed/app-release.apk
-result=$("$tools/apksigner" verify --print-certs signed/app-release.apk)
+java deploy/SignApk.java "$tools/apksigner" "$dir" "$dir/aligned.apk" "$output"
+result=$("$tools/apksigner" verify --print-certs "$output")
 # Build Tools 37 labels signers by scheme (e.g. "V2 Signer:").
 # Require at least one signer and the pinned digest for every certificate.
 if ! awk -v expected="$cert" '
@@ -37,6 +38,6 @@ if ! awk -v expected="$cert" '
   echo 'APK signer certificate missing, unrecognized or mismatched' >&2
   exit 1
 fi
-badging=$("$tools/aapt" dump badging signed/app-release.apk)
+badging=$("$tools/aapt" dump badging "$output")
 grep -Fq "package: name='com.passagesapp.passages_aggregation_app' versionCode='$3' versionName='$2'" <<<"$badging"
-echo 'APK signature, package and version verified'
+echo "APK signature, package and version verified: $output"

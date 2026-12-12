@@ -369,6 +369,37 @@ void main() {
 
   group('Durable resume semantics', () {
     test(
+      'synced files and images without originals keep their pending state',
+      () async {
+        final file = seedArticle(id: 'file').copyWith(
+          source: SourcePlatform.local,
+          localFilePath: 'attachments/file/doc.txt',
+          localMimeType: 'text/plain',
+        );
+        final image = seedArticle(id: 'photo').copyWith(
+          source: SourcePlatform.local,
+          attachments: [_imageAttachment('attachments/photo/image.jpg')],
+        );
+        final notifier = await seedAndGetNotifier(file);
+        await repo.add(image);
+        final pipeline = ProcessingPipeline(
+          articles: notifier,
+          getSettings: () => AppSettings(),
+          getFolders: () => [],
+          attachmentStore: _MissingStore(),
+        );
+        addTearDown(pipeline.dispose);
+        for (final article in [file, image]) {
+          expect(await pipeline.resume(article), isNull);
+          expect(
+            repo.getById(article.id)?.processingStatus,
+            ProcessingStatus.pending,
+          );
+        }
+      },
+    );
+
+    test(
       'resume preserves a queued full-text job instead of converting it to an AI memory',
       () async {
         final queued = seedArticle().copyWith(
@@ -636,6 +667,133 @@ void main() {
   });
 
   group('Shared resilient page load', () {
+    test('manual title survives page metadata and hosted summary', () async {
+      final seed = seedArticle(id: 'custom-title').copyWith(
+        title: '我的研究资料',
+        hasCustomTitle: true,
+        notes: '私人备注',
+        tags: ['手动'],
+        folderId: 'research',
+      );
+      final notifier = await seedAndGetNotifier(seed);
+      final loader = _CountingPageLoader(
+        FetchedPage(
+          statusCode: 200,
+          contentType: 'text/html',
+          body:
+              '<html><head><title>Page title</title></head><body><article>$_longArticleText</article></body></html>',
+          finalUrl: seed.url,
+          source: PageLoadSource.webView,
+        ),
+      );
+      final pipeline = ProcessingPipeline(
+        articles: notifier,
+        getSettings: () => AppSettings(languageIndex: 2),
+        getFolders: () => const <Folder>[],
+        metadata: MetadataService(loader: loader, ownsLoader: false),
+        extractor: ContentExtractor(loader: loader, ownsLoader: false),
+        aiGateway: HostedAiService(
+          getSession: () => null,
+          refreshSession: () async => null,
+          model: 'mimo-v2.5-pro',
+          purpose: HostedAiPurpose.summary,
+          taskGateway: _PipelineTaskGateway(),
+        ),
+      );
+      addTearDown(loader.dispose);
+      addTearDown(pipeline.dispose);
+      await pipeline.resume(seed);
+      final saved = repo.getById(seed.id)!;
+      expect(saved.hasPublishedMemory, isTrue);
+      expect(saved.title, seed.title);
+      expect(saved.notes, seed.notes);
+      expect(
+        saved.originalText,
+        contains(_longArticleText.trim().substring(0, 25)),
+      );
+      expect(saved.tags, contains('手动'));
+      expect(saved.folderId, seed.folderId);
+      expect(saved.memory?.overview, 'Structured overview');
+    });
+
+    test(
+      'linked page + document + image share a single summary and never use personal text',
+      () async {
+        final file = File(
+          '${Directory.systemTemp.path}/memora-source-${DateTime.now().microsecondsSinceEpoch}.txt',
+        );
+        await file.writeAsString('Document excerpt for unified notes.');
+        addTearDown(file.delete);
+        final seed = seedArticle(id: 'mix').copyWith(
+          notes: 'PRIVATE_WRITING',
+          attachments: [
+            ArticleAttachment(
+              id: 'img',
+              order: 0,
+              localPath: 'attachments/mix/test.jpg',
+              mimeType: 'image/jpeg',
+              originalFileName: 'test.jpg',
+              byteLength: 4,
+              sha256: 'a' * 64,
+            ),
+            ArticleAttachment(
+              id: 'txt',
+              order: 1,
+              kind: ArticleAttachmentKind.document,
+              localPath: 'attachments/mix/test.txt',
+              mimeType: 'text/plain',
+              originalFileName: 'test.txt',
+              byteLength: 4,
+              sha256: 'b' * 64,
+            ),
+          ],
+        );
+        final notifier = await seedAndGetNotifier(seed);
+        final loader = _CountingPageLoader(
+          FetchedPage(
+            statusCode: 200,
+            contentType: 'text/html',
+            body:
+                '<html><body><article>Page snapshot. $_longArticleText</article></body></html>',
+            finalUrl: seed.url,
+            source: PageLoadSource.webView,
+          ),
+        );
+        final gateway = _PipelineTaskGateway();
+        final pipeline = ProcessingPipeline(
+          articles: notifier,
+          getSettings: () => AppSettings(),
+          getFolders: () => [],
+          metadata: MetadataService(loader: loader, ownsLoader: false),
+          extractor: ContentExtractor(loader: loader, ownsLoader: false),
+          imageUnderstanding: _FakeImageUnderstandingGateway(),
+          attachmentStore: _FakeAttachmentStore(file),
+          aiGateway: HostedAiService(
+            getSession: () => null,
+            refreshSession: () async => null,
+            model: 'mimo-v2.5-pro',
+            purpose: HostedAiPurpose.summary,
+            taskGateway: gateway,
+          ),
+        );
+        addTearDown(pipeline.dispose);
+        addTearDown(loader.dispose);
+        final result = await pipeline.resume(seed);
+        expect(result?.processingStatus, ProcessingStatus.completed);
+        final saved = repo.getById(seed.id)!;
+        expect(saved.notes, seed.notes);
+        expect(saved.originalText, contains('Page snapshot.'));
+        expect(saved.originalText, isNot(contains('Document excerpt')));
+        expect(saved.attachments, hasLength(2));
+        expect(saved.hasSummary, isTrue);
+        final inputs = jsonEncode(gateway.calls.map((c) => c.input).toList());
+        expect(inputs, contains('完整图片内容'));
+        expect(inputs, contains('Document excerpt'));
+        expect(inputs, contains('Page snapshot.'));
+        expect(inputs, isNot(contains('PRIVATE_WRITING')));
+      },
+    );
+
     test('metadata and content stages reuse one fetched page', () async {
       final notifier = await seedAndGetNotifier(seedArticle());
       final loader = _CountingPageLoader(
@@ -905,6 +1063,11 @@ ArticleAttachment _imageAttachment(String path) {
     byteLength: 4,
     sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
   );
+}
+
+class _MissingStore extends AttachmentStore {
+  @override
+  Future<File?> resolve(String? relativePath) async => null;
 }
 
 class _FakeAttachmentStore extends AttachmentStore {

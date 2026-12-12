@@ -7,8 +7,8 @@ import 'glass_surface.dart';
 
 const _updateGreen = Color(0xFF2E9B62);
 
-/// A compact update entry point that is only visible when a newer release is
-/// available (including while its download/install flow is in progress).
+/// A compact update entry point visible when an unignored (or mandatory)
+/// release is available, including while its download/install flow is active.
 class AppUpdateButton extends ConsumerWidget {
   final VoidCallback onPressed;
   final double size;
@@ -18,11 +18,14 @@ class AppUpdateButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(appUpdateControllerProvider);
-    if (state.check?.updateAvailable != true) {
+    if (!state.shouldShowBadge) {
       return const SizedBox.shrink();
     }
 
     final s = ref.watch(stringsProvider);
+    final isDownloading = state.phase == AppUpdatePhase.downloading;
+    final progress = state.downloadProgress;
+
     return GlassButton(
       key: const ValueKey('app-update-button'),
       iconOnly: true,
@@ -30,13 +33,24 @@ class AppUpdateButton extends ConsumerWidget {
       material: GlassMaterial.tinted,
       tintColor: _updateGreen,
       foregroundColor: Colors.white,
-      tooltip: s.updateNow,
+      tooltip: state.isCachedReady ? s.installNow : s.updateNow,
       onPressed: onPressed,
-      child: const Icon(
-        Icons.system_update_alt_rounded,
-        size: 22,
-        color: Colors.white,
-      ),
+      child: isDownloading
+          ? SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(
+                value: progress,
+                strokeWidth: 2.4,
+                color: Colors.white,
+                backgroundColor: Colors.white24,
+              ),
+            )
+          : const Icon(
+              Icons.system_update_alt_rounded,
+              size: 22,
+              color: Colors.white,
+            ),
     );
   }
 }

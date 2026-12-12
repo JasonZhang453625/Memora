@@ -18,6 +18,7 @@ class HostedAiCapabilities {
   final List<String> visionModels;
   final bool agentAvailable;
   final int agentProtocolVersion;
+  bool get noteEditorAvailable => agentClientTools?.noteEditorAvailable == true;
   final Set<String>? agentTools;
   final HostedChatRunCapabilities? agentChatRuns;
   final HostedAgentImageInputCapabilities? agentImageInput;
@@ -663,6 +664,7 @@ class HostedAgentClientToolsCapabilities {
   final List<String> models;
   final Set<String> tools;
   final int maxTotalCalls;
+  final bool noteEditorAvailable;
   final int maxLocalSearchCalls;
   final int maxReadArticleCalls;
   final int maxResultBytes;
@@ -677,6 +679,7 @@ class HostedAgentClientToolsCapabilities {
     required this.models,
     required this.tools,
     required this.maxTotalCalls,
+    this.noteEditorAvailable = false,
     required this.maxLocalSearchCalls,
     required this.maxReadArticleCalls,
     required this.maxResultBytes,
@@ -798,6 +801,7 @@ class HostedAgentClientToolsCapabilities {
       models: List.unmodifiable(models),
       tools: Set.unmodifiable(tools),
       maxTotalCalls: maxTotalCalls,
+      noteEditorAvailable: _supportsEditor(agentSection),
       maxLocalSearchCalls: maxLocalSearchCalls,
       maxReadArticleCalls: maxReadArticleCalls,
       maxResultBytes: maxResultBytes,
@@ -820,6 +824,25 @@ class HostedAgentClientToolsCapabilities {
   bool supportsModel(String model) {
     final candidate = model.trim();
     return candidate.isNotEmpty && models.contains(candidate);
+  }
+
+  static bool _supportsEditor(Map agent) {
+    final editor = agent['noteEditor'];
+    if ((agent['protocolVersion'] as int) < 4 ||
+        editor is! Map ||
+        !_hasExactKeys(editor, const {'available', 'version', 'tools'}) ||
+        editor['available'] != true ||
+        editor['version'] != 1) {
+      return false;
+    }
+    final tools = _strictStringList(editor['tools']);
+    return tools != null &&
+        tools.length == 3 &&
+        tools.toSet().containsAll({
+          'read_note',
+          'list_note_folders',
+          'propose_note',
+        });
   }
 
   static List<String>? _strictStringList(dynamic value) {

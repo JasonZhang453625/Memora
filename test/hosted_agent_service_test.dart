@@ -95,6 +95,65 @@ void main() {
   );
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test(
+    'v4 note editing is explicit, local only and suppresses web search for this turn',
+    () async {
+      final requests = <Map<String, dynamic>>[];
+      final client = MockClient.streaming((request, body) async {
+        if (request.method == 'POST') {
+          requests.add(
+            jsonDecode(await body.bytesToString()) as Map<String, dynamic>,
+          );
+          return http.StreamedResponse(
+            Stream.value(utf8.encode('{"id":"edit","status":"queued"}')),
+            202,
+          );
+        }
+        return http.StreamedResponse(
+          Stream.value(
+            utf8.encode(
+              'id: 1\nevent: agent\ndata: {"type":"run.result","runId":"edit","answer":"Done","sources":[]}\n\n',
+            ),
+          ),
+          200,
+          headers: {'content-type': 'text/event-stream'},
+        );
+      });
+      final service = HostedAgentService(
+        getSession: () => _session(_jwt('active')),
+        refreshSession: () async => null,
+        model: 'mimo-v2.5',
+      );
+      Future<List<String>> send({required bool editing, bool local = true}) =>
+          service
+              .chatStreamV4(
+                question: '整理笔记',
+                knowledgeMode: HostedChatKnowledgeMode.hybrid,
+                length: HostedChatLength.concise,
+                language: HostedChatLanguage.followUser,
+                webSearch: true,
+                localKnowledge: local,
+                noteEditing: editing,
+                idempotencyKey: 'turn-${requests.length}',
+              )
+              .toList();
+      await http.runWithClient(() async {
+        await expectLater(
+          send(editing: true, local: false),
+          throwsFormatException,
+        );
+        await send(editing: true);
+        await send(editing: false);
+      }, () => client);
+      expect(requests, hasLength(2));
+      expect(requests.first['note_editing'], true);
+      expect(requests.first['local_knowledge'], true);
+      expect(requests.first['web_search'], false);
+      expect(requests.last.containsKey('note_editing'), false);
+      expect(requests.last['web_search'], true);
+    },
+  );
+
   test('maps Memora language settings to the hosted chat wire', () {
     expect(hostedChatLanguageForIndex(0), HostedChatLanguage.followUser);
     expect(hostedChatLanguageForIndex(1), HostedChatLanguage.zhCn);

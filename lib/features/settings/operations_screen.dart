@@ -41,24 +41,46 @@ class _OperationsScreenState extends ConsumerState<OperationsScreen> {
       return;
     }
     final index = ref.read(indexServiceProvider);
-    final articles = ref.read(articlesProvider).valueOrNull ?? [];
-    final count = await rebuildIndex(
-      articles: articles,
-      embedding: embedding,
-      index: index,
-    );
-    if (mounted) {
-      setState(() {
-        _rebuilding = false;
-        _rebuildResult =
-            '${ref.read(stringsProvider).indexedN} $count articles';
-      });
+    final articles = ref.read(articlesProvider).asData?.value;
+    if (articles == null) {
+      setState(() => _rebuilding = false);
+      return;
+    }
+    try {
+      final count = await rebuildIndex(
+        articles: articles,
+        embedding: embedding,
+        index: index,
+        batchSize: 1,
+        isCurrent: () =>
+            mounted &&
+            identical(ref.read(articlesProvider).asData?.value, articles),
+      );
+      if (mounted) {
+        setState(() {
+          final s = ref.read(stringsProvider);
+          _rebuildResult = '${s.indexedN} $count';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _rebuildResult = ref.read(stringsProvider).isChinese
+              ? '索引重建失败，请稍后再试。'
+              : 'Could not rebuild the index.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _rebuilding = false);
     }
   }
 
+  bool _needsSummary(Article article) =>
+      article.hasSummarySource && !article.hasSummary;
+
   Future<void> _processBatch() async {
     final articles = ref.read(articlesProvider).valueOrNull ?? [];
-    final toProcess = articles.where((a) => !a.hasMemory).toList();
+    final toProcess = articles.where(_needsSummary).toList();
     if (toProcess.isEmpty) return;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -101,9 +123,10 @@ class _OperationsScreenState extends ConsumerState<OperationsScreen> {
   }
 
   bool _canRegenerate(Article article) =>
-      !article.isFullText &&
+      article.hasSummarySource &&
       article.processingStatus != ProcessingStatus.processing &&
       article.processingStatus != ProcessingStatus.pending &&
+      article.hasSummary &&
       article.hasPublishedMemory;
 
   Future<void> _regenerateAiMemories() async {
@@ -160,7 +183,7 @@ class _OperationsScreenState extends ConsumerState<OperationsScreen> {
     final isDark = theme.brightness == Brightness.dark;
     final mutedColor = isDark ? Colors.white54 : const Color(0xFF6C8594);
     final articles = ref.watch(articlesProvider).valueOrNull ?? [];
-    final pendingBatchCount = articles.where((a) => !a.hasMemory).length;
+    final pendingBatchCount = articles.where(_needsSummary).length;
     final canRegenerate =
         ref.watch(summaryAiGatewayProvider)?.isConfigured == true;
     final aiMemoryCount = articles.where(_canRegenerate).length;

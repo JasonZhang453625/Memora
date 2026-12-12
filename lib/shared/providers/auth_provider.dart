@@ -73,6 +73,47 @@ class AuthController extends StateNotifier<AsyncValue<AuthSession?>> {
     await _auth.signOut(session);
   }
 
+  /// Updates the signed-in user's account display name on the backend.
+  Future<void> updateDisplayName(String? displayName) async {
+    final session = state.valueOrNull;
+    if (session == null) {
+      throw StateError('Not signed in');
+    }
+    final generation = _sessionGeneration;
+    final updated = await _auth.updateDisplayName(session, displayName);
+    if (mounted && generation == _sessionGeneration) {
+      state = AsyncValue.data(updated);
+    }
+  }
+
+  /// Redeems a subscription code and updates the signed-in user's plan.
+  Future<void> redeemSubscriptionCode(String code) async {
+    final session = state.valueOrNull;
+    if (session == null) {
+      throw StateError('Not signed in');
+    }
+    final generation = _sessionGeneration;
+    final updated = await _auth.redeemSubscriptionCode(session, code);
+    if (mounted && generation == _sessionGeneration) {
+      state = AsyncValue.data(updated);
+    }
+  }
+
+  /// Refreshes the user profile from `/me` (e.g., after returning to subscription).
+  Future<void> refreshProfile() async {
+    final session = state.valueOrNull;
+    if (session == null) return;
+    final generation = _sessionGeneration;
+    try {
+      final fresh = await _auth.getMe(session);
+      if (fresh != null && mounted && generation == _sessionGeneration) {
+        state = AsyncValue.data(fresh);
+      }
+    } catch (_) {
+      // Keep current cached profile on transient errors.
+    }
+  }
+
   Future<AuthSession?> refresh() {
     final session = state.valueOrNull;
     if (session == null) return Future<AuthSession?>.value(null);
@@ -185,4 +226,23 @@ final isLoggedInProvider = Provider<bool>((ref) {
 
 final currentEmailProvider = Provider<String?>((ref) {
   return ref.watch(currentUserProvider)?.email;
+});
+
+final currentDisplayNameProvider = Provider<String?>((ref) {
+  final name = ref.watch(currentUserProvider)?.displayName?.trim();
+  return (name == null || name.isEmpty) ? null : name;
+});
+
+final currentSubscriptionProvider = Provider<AuthSubscription?>((ref) {
+  return ref.watch(currentUserProvider)?.subscription;
+});
+
+final currentEffectiveTierProvider = Provider<String>((ref) {
+  return ref.watch(currentUserProvider)?.effectiveTier ?? 'free';
+});
+
+final subscriptionTiersProvider = FutureProvider<List<SubscriptionTierConfig>>((
+  ref,
+) async {
+  return ref.read(authServiceProvider).fetchSubscriptionTiers();
 });

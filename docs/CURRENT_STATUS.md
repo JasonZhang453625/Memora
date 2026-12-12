@@ -2,6 +2,10 @@
 
 核对日期：2026-09-07。本地 `pubspec.yaml` 为 `2.2.2+20202`，Dart 约束为 `^3.11.1`，发布 CI 固定 Flutter `3.41.4`。这些是本地代码信息，不是线上版本声明。
 
+## 开发中变更
+
+2026-12-13 的[统一笔记与对话编辑卡片](NOTE_EDITOR.md)记录 2.8.0 的行为和升级顺序。新增的编辑能力依赖兼容后端。以下基线的核对日期和生产验收范围保持原记录。
+
 ## 能力与源码依据
 
 | 能力 | 当前实现与限制 | 源码入口（相对仓库根目录） |
@@ -10,7 +14,7 @@
 | 知识化 | metadata → content → summary → tags → folder；阶段状态持久化，正文缓存不写入 notes | `lib/data/services/processing_pipeline.dart` |
 | 队列恢复 | 前台恢复及 Hosted gateway 就绪时唤醒队列；显式重试通过 prepareRetry 处理失败绑定 | `lib/shared/widgets/processing_queue_host.dart`、`lib/data/services/processing_pipeline.dart` |
 | 文件夹整理 | 托管 v4 写入 `suggestedFolderId` 待用户确认 | `lib/data/services/processing_pipeline.dart` |
-| 本地检索 | 本地关键词检索（待接入托管向量能力）默认以记忆卡片为检索单元 | `lib/data/services/retrieval_service.dart` |
+| 本地检索 | Android 的 `local_search` 在设备上融合关键词和 BGE 中文向量，以记忆卡片为检索单元。无本机模型或索引时使用关键词 | `lib/data/services/retrieval_service.dart` |
 | 对话 | 后端托管 durable run、SSE、恢复和设备工具；聊天记录有本地持久化 | `lib/data/services/rag_conversation_service.dart`、`lib/data/services/hosted_agent_service.dart` |
 | Hosted 协议 | 聊天请求 v4、memora.chat@2；模型、工具、Skills 与文件能力依赖 /ai/capabilities 校验 | `lib/data/services/hosted_ai_capabilities.dart` |
 | 本地导入 | TXT/MD/PDF 和图片入口已有；PDF 使用 pdfrx，Web 有限制，无文本 PDF 会提示失败 | `lib/features/add_passage/add_passage_screen.dart`、`lib/data/services/pdf_content_extractor.dart` |
@@ -23,7 +27,7 @@
 ## 数据边界
 
 - 核心知识库在设备本地；可选同步经 HTTPS 发送实体，当前不是端到端加密，服务端能够处理同步内容。
-- 客户端不再支持 BYOK，全部 AI 能力（对话、摘要、识图、联网搜索）均经 Memora 后端按登录账号提供。当前本地检索走关键词路径。
+- 客户端不再支持 BYOK。对话、摘要、识图和联网搜索经 Memora 后端提供。Android 随包附带量化 BGE-small-zh-v1.5，向量在设备上生成。首次加载、导入和同步后按模型标识与内容指纹补建 Hive 索引。索引不参与同步或备份。
 - 客户端不存储或导出第三方 Provider Key；`SyncPayloadPolicy` 保留对历史遗留密钥字段的防御性清洗。
 - Hosted v4 请求包含私有历史证据或本次文本、文件、图片附件时，请求构造关闭 web_search。其他工具还受能力声明和会话设置限制。
 - 聊天记录持久化不等同于跨会话长期记忆；文件选择入口不等同于所有模型、格式和平台均已验收。

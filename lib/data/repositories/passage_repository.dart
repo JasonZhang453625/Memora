@@ -58,8 +58,10 @@ class HiveArticleRepository implements ArticleRepository {
     final lower = query.toLowerCase();
     final results = _box.values.where((article) {
       return article.title.toLowerCase().contains(lower) ||
-          article.url.toLowerCase().contains(lower) ||
+          (article.hasSourceLink &&
+              article.url.toLowerCase().contains(lower)) ||
           article.tags.any((tag) => tag.toLowerCase().contains(lower)) ||
+          article.originalText.toLowerCase().contains(lower) ||
           article.notes.toLowerCase().contains(lower) ||
           article.retrievalText.toLowerCase().contains(lower);
     }).toList();

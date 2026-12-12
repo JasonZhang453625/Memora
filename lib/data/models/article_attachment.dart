@@ -1,5 +1,6 @@
 enum ArticleAttachmentKind {
-  image('image');
+  image('image'),
+  document('document');
 
   final String storedValue;
   const ArticleAttachmentKind(this.storedValue);
@@ -104,6 +105,23 @@ class ArticleAttachment {
       height: json['height'] is int ? json['height'] as int : null,
     );
   }
+
+  factory ArticleAttachment.legacyFile({
+    required String articleId,
+    required String localPath,
+    required String mimeType,
+  }) => ArticleAttachment(
+    id: 'legacy-$articleId',
+    kind: mimeType.toLowerCase().startsWith('image/')
+        ? ArticleAttachmentKind.image
+        : ArticleAttachmentKind.document,
+    order: 0,
+    localPath: localPath,
+    mimeType: mimeType,
+    originalFileName: _fileNameFromPath(localPath),
+    byteLength: 0,
+    sha256: '',
+  );
 
   factory ArticleAttachment.legacyImage({
     required String articleId,

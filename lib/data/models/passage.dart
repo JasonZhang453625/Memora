@@ -24,7 +24,15 @@ class Article extends HiveObject {
   String title;
   SourcePlatform source;
   List<String> tags;
+
+  /// Verbatim user-authored Markdown. Never used as automatic summary input.
   String notes;
+
+  /// Extracted source, independent of [memory] and of the author's [notes].
+  String originalText;
+
+  /// Device-only marker for recovering an interrupted, confirmed tool write.
+  String? localEditId;
   DateTime createdAt;
   DateTime updatedAt;
   bool isFavorite;
@@ -39,7 +47,7 @@ class Article extends HiveObject {
   /// Canonical structured memory. Stored as a JSON-compatible map in Hive.
   MemoryDocument? memory;
 
-  /// Ordered app-owned image attachments. Stored as JSON-compatible maps.
+  /// Ordered app-owned image and document attachments. Stored as JSON-compatible maps.
   List<ArticleAttachment> attachments;
 
   /// Persisted visual understanding result, reusable across pipeline retries.
@@ -69,9 +77,58 @@ class Article extends HiveObject {
   /// also clears it before scheduling fresh work.
   String? hostedTaskGeneration;
 
-  /// True when the knowledge text is the extracted full page body
-  /// (full-text save), false when it is an AI-generated summary.
+  /// Legacy pending job hint, retained for pre-unification queues only.
   bool isFullText;
+
+  /// Explicit user titles take precedence over metadata and generated titles.
+  bool hasCustomTitle;
+
+  bool get isTextNote =>
+      source == SourcePlatform.local && url.startsWith('memora://note/');
+  bool get hasOriginal => hasSourceLink || isLocalAttachment;
+  bool get hasSourceLink =>
+      url.startsWith('https://') || url.startsWith('http://');
+  String get link => hasSourceLink ? url : '';
+  bool get hasSummary =>
+      memory?.kind != MemoryKind.fullText &&
+      displayMemoryMarkdown.trim().isNotEmpty;
+  bool get hasSummarySource =>
+      hasSourceLink || isLocalAttachment || originalText.isNotEmpty;
+
+  /// Old text notes used a full-text memory for the body and sometimes also
+  /// had a separate remark. Preserve both in their original order.
+  Article unified() {
+    final fullBody = memory?.kind == MemoryKind.fullText
+        ? memory!.body
+        : isFullText && memory == null
+        ? summary
+        : null;
+    final legacyFile =
+        attachments.isEmpty && localFilePath != null && localMimeType != null;
+    final text = isTextNote || url.startsWith('memora://chat/');
+    if (fullBody == null && !legacyFile && !isTextNote) return this;
+    return copyWith(
+      url: isTextNote ? '' : url,
+      notes: text && fullBody != null
+          ? [fullBody, notes].where((part) => part.isNotEmpty).join('\n\n')
+          : notes,
+      originalText: !text && fullBody != null && originalText.isEmpty
+          ? fullBody
+          : originalText,
+      isFullText: fullBody == null && isFullText,
+      memory: fullBody != null ? clearValue : memory,
+      summary: fullBody != null ? clearValue : summary,
+      attachments: legacyFile
+          ? [
+              ArticleAttachment.legacyFile(
+                articleId: id,
+                localPath: localFilePath!,
+                mimeType: localMimeType!,
+              ),
+            ]
+          : attachments,
+    );
+  }
 
   /// Keep the last good memory visible until its replacement commits.
   bool regenerateMemory;
@@ -115,8 +172,12 @@ class Article extends HiveObject {
   String get displayMemoryMarkdown =>
       memory?.toMarkdown() ?? summary?.trim() ?? '';
 
-  String get retrievalText =>
-      memory?.toRetrievalText() ?? summary?.trim() ?? '';
+  // Ordinary knowledge tools may read published material only. Personal
+  // text is available through the separately authorized note editor.
+  String get retrievalText {
+    final published = memory?.toRetrievalText() ?? summary?.trim() ?? '';
+    return published.isNotEmpty ? published : originalText;
+  }
 
   /// App-owned relative path under ApplicationSupport for a local attachment
   /// (e.g. imported image). Null for URL articles.
@@ -132,6 +193,8 @@ class Article extends HiveObject {
     required this.source,
     this.tags = const [],
     this.notes = '',
+    this.originalText = '',
+    this.localEditId,
     DateTime? createdAt,
     DateTime? updatedAt,
     this.isFavorite = false,
@@ -150,6 +213,7 @@ class Article extends HiveObject {
     this.suggestedFolderId,
     this.hostedTaskGeneration,
     this.isFullText = false,
+    this.hasCustomTitle = false,
     this.regenerateMemory = false,
     this.localFilePath,
     this.localMimeType,
@@ -175,6 +239,8 @@ class Article extends HiveObject {
     SourcePlatform? source,
     List<String>? tags,
     String? notes,
+    String? originalText,
+    Object? localEditId = _unset,
     DateTime? createdAt,
     DateTime? updatedAt,
     bool? isFavorite,
@@ -193,6 +259,7 @@ class Article extends HiveObject {
     Object? suggestedFolderId = _unset,
     Object? hostedTaskGeneration = _unset,
     bool? isFullText,
+    bool? hasCustomTitle,
     bool? regenerateMemory,
     Object? localFilePath = _unset,
     Object? localMimeType = _unset,
@@ -204,6 +271,12 @@ class Article extends HiveObject {
       source: source ?? this.source,
       tags: tags ?? this.tags,
       notes: notes ?? this.notes,
+      originalText: originalText ?? this.originalText,
+      localEditId: identical(localEditId, _unset)
+          ? this.localEditId
+          : identical(localEditId, clearValue)
+          ? null
+          : localEditId as String?,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       isFavorite: isFavorite ?? this.isFavorite,
@@ -260,6 +333,7 @@ class Article extends HiveObject {
                 ? null
                 : hostedTaskGeneration as String?),
       isFullText: isFullText ?? this.isFullText,
+      hasCustomTitle: hasCustomTitle ?? this.hasCustomTitle,
       regenerateMemory: regenerateMemory ?? this.regenerateMemory,
       localFilePath: identical(localFilePath, _unset)
           ? this.localFilePath
@@ -305,10 +379,12 @@ class Article extends HiveObject {
             .map((attachment) => attachment.toJson())
             .toList(),
       },
+      if (originalText.isNotEmpty) 'originalText': originalText,
       'memory': exportedMemory?.toContentJson(),
       'imageUnderstanding': imageUnderstanding?.toJson(),
       'userState': {
         'notes': notes,
+        if (hasCustomTitle) 'hasCustomTitle': true,
         'favorite': isFavorite,
         'folderId': folderId,
         'feedback': summaryFeedback,
@@ -352,10 +428,10 @@ class Article extends HiveObject {
         : null;
     final legacyIsFullText = json['isFullText'] == true;
     if (memoryJson != null) {
-      if (generation != null) {
-        memoryJson['generation'] = generation;
-      }
-      memory = MemoryDocument.fromJson(memoryJson);
+      memory = MemoryDocument.fromJson({
+        ...memoryJson,
+        'generation': ?generation,
+      });
       legacySummary = null;
     } else if (legacySummary != null && legacySummary.trim().isNotEmpty) {
       final mimeType = sourceJson?['mimeType'] ?? json['localMimeType'];
@@ -373,6 +449,10 @@ class Article extends HiveObject {
       title: json['title'] is String ? json['title'] as String : url,
       source: _sourceFromJson(json['source'], sourceJson),
       tags: (json['tags'] as List?)?.whereType<String>().toList() ?? const [],
+      originalText: json['originalText'] is String
+          ? json['originalText'] as String
+          : '',
+      hasCustomTitle: userState?['hasCustomTitle'] == true,
       notes: userState?['notes'] is String
           ? userState!['notes'] as String
           : (json['notes'] is String ? json['notes'] as String : ''),
@@ -433,7 +513,7 @@ class Article extends HiveObject {
           : (json['localMimeType'] is String
                 ? json['localMimeType'] as String
                 : null),
-    );
+    ).unified();
   }
 
   static DateTime? _optionalDate(dynamic value) {
@@ -498,13 +578,16 @@ class ArticleAdapter extends TypeAdapter<Article> {
       // Pi task generations were introduced.
       hostedTaskGeneration: fields[25] as String?,
       regenerateMemory: fields[26] as bool? ?? false,
+      hasCustomTitle: fields[27] as bool? ?? false,
+      originalText: fields[28] as String? ?? '',
+      localEditId: fields[29] as String?,
     );
   }
 
   @override
   void write(BinaryWriter writer, Article obj) {
     writer
-      ..writeByte(27)
+      ..writeByte(30)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -562,7 +645,13 @@ class ArticleAdapter extends TypeAdapter<Article> {
       ..writeByte(25)
       ..write(obj.hostedTaskGeneration)
       ..writeByte(26)
-      ..write(obj.regenerateMemory);
+      ..write(obj.regenerateMemory)
+      ..writeByte(27)
+      ..write(obj.hasCustomTitle)
+      ..writeByte(28)
+      ..write(obj.originalText)
+      ..writeByte(29)
+      ..write(obj.localEditId);
   }
 }
 
@@ -701,15 +790,12 @@ class SourcePlatformAdapter extends TypeAdapter<SourcePlatform> {
         return SourcePlatform.bilibili;
       case 5:
         return SourcePlatform.xiaohongshu;
-      case 6:
-        return SourcePlatform.chatgpt;
-      case 7:
-        return SourcePlatform.youtube;
+      case 6: // retired chatgpt
+      case 7: // retired youtube
       case 8:
       case 9:
+      case 10: // retired reddit
         return SourcePlatform.web;
-      case 10:
-        return SourcePlatform.reddit;
       case 11:
         return SourcePlatform.local;
       default:
@@ -731,12 +817,6 @@ class SourcePlatformAdapter extends TypeAdapter<SourcePlatform> {
         return 4;
       case SourcePlatform.xiaohongshu:
         return 5;
-      case SourcePlatform.chatgpt:
-        return 6;
-      case SourcePlatform.youtube:
-        return 7;
-      case SourcePlatform.reddit:
-        return 10;
       case SourcePlatform.local:
         return 11;
     }

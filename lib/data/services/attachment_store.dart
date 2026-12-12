@@ -45,6 +45,21 @@ class AttachmentStore {
     return p.join(rootFolderName, articleId, safeName);
   }
 
+  /// Metadata from another device is not permission to read an arbitrary
+  /// file. Note imports live directly below their owning article directory.
+  static bool belongsToArticle(String id, String path) {
+    final parts = path.replaceAll('\\', '/').split('/');
+    return parts.length == 3 &&
+        parts.first == rootFolderName &&
+        parts[1] == id &&
+        id != '.' &&
+        id != '..' &&
+        id != chatFolderName &&
+        parts.last.isNotEmpty &&
+        parts.last != '..' &&
+        parts.last != '.';
+  }
+
   Future<File?> resolve(String? relativePath) async {
     if (relativePath == null || relativePath.trim().isEmpty) return null;
     final support = await getApplicationSupportDirectory();

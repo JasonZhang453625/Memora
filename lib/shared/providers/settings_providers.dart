@@ -182,6 +182,16 @@ class SettingsNotifier extends StateNotifier<AsyncValue<AppSettings>> {
     await _save(current.copyWith(cloudSyncEnabled: enabled));
   }
 
+  Future<void> setAvatarId(String avatarId) async {
+    final current = state.valueOrNull ?? AppSettings();
+    await _save(current.copyWith(avatarId: avatarId));
+  }
+
+  Future<void> setLocalDisplayName(String name) async {
+    final current = state.valueOrNull ?? AppSettings();
+    await _save(current.copyWith(localDisplayName: name.trim()));
+  }
+
   Future<void> updateSourcePlatformOrder(List<String> order) async {
     final current = state.valueOrNull ?? AppSettings();
     await _save(current.copyWith(sourcePlatformOrder: order));
@@ -363,6 +373,20 @@ final cloudSyncEnabledProvider = Provider<bool>((ref) {
   return ref
       .watch(settingsProvider)
       .maybeWhen(data: (s) => s.cloudSyncEnabled, orElse: () => false);
+});
+
+/// Selected built-in avatar preset id ('' = default avatar).
+final avatarIdProvider = Provider<String>((ref) {
+  return ref
+      .watch(settingsProvider)
+      .maybeWhen(data: (s) => s.avatarId, orElse: () => '');
+});
+
+/// Local display name when signed out ('' = default account title).
+final localDisplayNameProvider = Provider<String>((ref) {
+  return ref
+      .watch(settingsProvider)
+      .maybeWhen(data: (s) => s.localDisplayName, orElse: () => '');
 });
 
 /// Computed days since first launch.

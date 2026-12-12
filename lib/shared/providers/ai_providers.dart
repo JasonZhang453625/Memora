@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:developer' as developer;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/models/ai_image_input.dart';
@@ -9,6 +10,7 @@ import '../../data/services/agent_client_tool_store.dart';
 import '../../data/services/conversation_feedback_service.dart';
 import '../../data/services/diagnostic_report_service.dart';
 import '../../data/services/embedding_service.dart';
+import '../../data/services/device_embedding_service.dart';
 import '../../data/services/hosted_ai_capabilities.dart';
 import '../../data/services/hosted_agent_service.dart';
 import '../../data/services/hosted_ai_service.dart';
@@ -25,11 +27,7 @@ import 'auth_provider.dart';
 import 'settings_providers.dart';
 
 final embeddingServiceProvider = Provider<EmbeddingService?>((ref) {
-  final settings = ref.watch(settingsProvider).valueOrNull;
-  if (settings == null) return null;
-  // Client-side BYOK embeddings have been removed; retrieval falls back to
-  // local keyword search until a backend embedding endpoint is introduced.
-  return EmbeddingService(baseUrl: '', apiKey: '', model: '');
+  return DeviceEmbeddingService();
 });
 
 final embeddingConfiguredProvider = Provider<bool>((ref) {
@@ -39,6 +37,42 @@ final embeddingConfiguredProvider = Provider<bool>((ref) {
 final indexServiceProvider = Provider<IndexService>((ref) {
   ref.watch(hiveInitProvider);
   return IndexService();
+});
+
+/// Backfill on first load, restore and sync. Discard work from an old
+/// snapshot if an edit, deletion or account switch occurs during inference.
+final deviceIndexMaintenanceProvider = Provider<void>((ref) {
+  final embedding = ref.watch(embeddingServiceProvider);
+  if (embedding is! DeviceEmbeddingService || !embedding.isConfigured) return;
+  final index = ref.watch(indexServiceProvider);
+  Timer? debounce;
+  var generation = 0;
+  ref.listen(articlesProvider, (_, next) {
+    final snapshot = next.asData?.value;
+    final revision = ++generation;
+    debounce?.cancel();
+    if (snapshot == null) return;
+    debounce = Timer(const Duration(seconds: 1), () async {
+      try {
+        await rebuildIndex(
+          articles: snapshot,
+          embedding: embedding,
+          index: index,
+          batchSize: 1,
+          isCurrent: () => generation == revision,
+        );
+      } catch (error) {
+        developer.log(
+          'Local index maintenance failed: ${error.runtimeType}',
+          name: 'memora.index',
+        );
+      }
+    });
+  }, fireImmediately: true);
+  ref.onDispose(() {
+    generation++;
+    debounce?.cancel();
+  });
 });
 
 final indexCountProvider = StreamProvider<int>((ref) async* {
@@ -567,6 +601,7 @@ final ragConversationServiceProvider = Provider<RagConversationService?>((ref) {
             required HostedChatLanguage language,
             required bool webSearch,
             required bool localKnowledge,
+            bool noteEditing = false,
             List<String>? enabledSkills,
             required List<AiTextAttachmentInput> attachments,
             required List<AiFileAttachmentInput> files,
@@ -583,6 +618,7 @@ final ragConversationServiceProvider = Provider<RagConversationService?>((ref) {
               language: language,
               webSearch: webSearch,
               localKnowledge: localKnowledge,
+              noteEditing: noteEditing,
               enabledSkills: enabledSkills,
               attachments: attachments,
               files: files,

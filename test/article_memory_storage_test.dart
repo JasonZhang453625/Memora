@@ -57,6 +57,9 @@ void main() {
 
     final restored = Article.fromJson(json);
 
+    // Decoding must not mutate the remote payload used as the sync shadow.
+    expect(json['memory'], isNot(contains('generation')));
+    expect(restored.hasCustomTitle, isFalse);
     expect(restored.memory?.keyPoints.single.id, 'kp-1');
     expect(restored.memory?.generation?.model, 'test-model');
     expect(restored.notes, 'User note');

@@ -6,6 +6,7 @@ import '../../shared/providers/settings_providers.dart';
 import '../../shared/widgets/delayed_reveal.dart';
 import '../../shared/widgets/glass_controls.dart';
 import '../../shared/widgets/glass_surface.dart';
+import '../../shared/widgets/source_icon.dart';
 
 class SourcePlatformsScreen extends ConsumerWidget {
   const SourcePlatformsScreen({super.key});
@@ -180,10 +181,11 @@ class _SourcePlatformSettingRow extends StatelessWidget {
               color: platform.accentColor.withValues(alpha: 0.14),
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Icon(
-              platform.icon,
-              size: 18,
-              color: platform.accentColor,
+            child: Center(
+              child: SourceIcon.platform(
+                platform,
+                size: 17,
+              ),
             ),
           ),
           const SizedBox(width: 12),

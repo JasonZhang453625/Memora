@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import '../../data/services/user_guide_store.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
@@ -16,7 +17,11 @@ import '../../data/services/attachment_store.dart';
 import '../../data/services/index_service.dart';
 import '../../data/services/embedding_service.dart';
 import '../../data/services/sync_outbox_service.dart';
+import '../../data/models/note_proposal.dart';
+import '../../data/services/note_editor.dart';
 import '../utils/url_helpers.dart';
+import 'auth_provider.dart';
+import 'folder_providers.dart';
 import 'ai_providers.dart';
 import 'sync_providers.dart';
 
@@ -104,9 +109,149 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
     _cached.add(article);
     _cached.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     _emit();
-    if (article.url.startsWith('memora://chat/') && article.hasMemory) {
+    if (article.hasMemory &&
+        (article.url.startsWith('memora://chat/') || article.isTextNote)) {
       _updateIndex(article);
     }
+  });
+
+  /// The only write boundary for chat drafts. It is shared with manual edits
+  /// and pipeline writes, and checks the real repository inside the queue.
+  /// A crash after Hive.put but before the outbox write is recoverable from
+  /// the durable decision and local operation id without applying text twice.
+  Future<void> confirmNote(
+    NoteEditor editor,
+    NoteProposal proposal, {
+    bool undo = false,
+  }) => _write(() async {
+    void guard() {
+      if (!mounted) throw const NoteChangeError('denied');
+      final session = _ref.read(currentSessionProvider);
+      if (session == null ||
+          session.user.id != editor.binding.ownerUserId ||
+          session.device.id != editor.binding.ownerDeviceId ||
+          !editor.enabled) {
+        throw const NoteChangeError('denied');
+      }
+    }
+
+    guard();
+    final repo = await _ref.read(articleRepositoryProvider.future);
+    guard();
+    final action = undo ? NoteDecision.undoing : NoteDecision.applying;
+    final start = undo ? NoteDecision.applied : NoteDecision.pending;
+    var draft = editor.drafts
+        .where((p) => p.editId == proposal.editId)
+        .firstOrNull;
+    if (draft == null ||
+        draft.decision != proposal.decision ||
+        (draft.decision != start && draft.decision != action)) {
+      throw const NoteChangeError('revision_conflict');
+    }
+    final id = draft.after.id;
+    final destination = undo ? draft.before?.folderId : draft.after.folderId;
+    final source = undo ? draft.after.folderId : draft.before?.folderId;
+    if (destination != null && destination != source) {
+      // A review may be the first screen opened after process restart.
+      // Wait for the folder box before deciding that a folder was removed.
+      await _ref.read(foldersProvider.notifier).initialLoad;
+      guard();
+    }
+    final recovering = draft.decision == action;
+    if (!recovering) {
+      await editor.decide(draft, action);
+      guard();
+      draft = editor.drafts.firstWhere((p) => p.editId == proposal.editId);
+    }
+    final current = repo.getById(id);
+    final expected = undo ? draft.after : draft.before;
+    final target = undo ? draft.before : draft.after;
+    final marker = undo ? 'undo-${draft.editId}' : draft.editId;
+    bool matches(Article? a, Article? b, {bool ignoreTime = false}) {
+      if (a == null || b == null) return a == b;
+      return NoteEditor.snapshot(a.toJson(), ignoreUpdatedAt: ignoreTime) ==
+          NoteEditor.snapshot(b.toJson(), ignoreUpdatedAt: ignoreTime);
+    }
+
+    final alreadySaved =
+        recovering &&
+        (target == null
+            ? current == null
+            : current?.localEditId == marker &&
+                  matches(current, target, ignoreTime: true));
+    final targetFolder = target?.folderId;
+    final folderChanged =
+        targetFolder != null &&
+        targetFolder != expected?.folderId &&
+        !(_ref
+                .read(foldersProvider)
+                .valueOrNull
+                ?.any(
+                  (folder) =>
+                      folder.id == targetFolder &&
+                      folder.name ==
+                          (undo ? draft!.oldFolder : draft!.newFolder),
+                ) ??
+            false);
+    if (!alreadySaved &&
+        (!matches(current, expected, ignoreTime: undo) ||
+            (undo && current?.localEditId != draft.editId) ||
+            folderChanged)) {
+      await editor.decide(
+        draft,
+        undo ? NoteDecision.applied : NoteDecision.stale,
+      );
+      throw const NoteChangeError('revision_conflict');
+    }
+    final mutations = _ref.read(syncMutationProvider);
+    final index = _ref.read(indexServiceProvider);
+    if (target == null) {
+      if (!alreadySaved) await repo.delete(id);
+      await mutations.delete(
+        accountId: editor.binding.ownerUserId,
+        collection: SyncCollections.articles,
+        itemId: id,
+      );
+      await index.delete(id).catchError((_) {});
+    } else {
+      final next = alreadySaved
+          ? current!
+          : target.copyWith(
+              updatedAt: DateTime.now(),
+              localEditId: marker,
+              hostedTaskGeneration: target.url == current?.url
+                  ? current?.hostedTaskGeneration
+                  : Article.clearValue,
+            );
+      if (!alreadySaved) {
+        if (current == null) {
+          await repo.add(next);
+        } else {
+          await repo.update(next);
+        }
+      }
+      await mutations.upsert(
+        accountId: editor.binding.ownerUserId,
+        collection: SyncCollections.articles,
+        itemId: id,
+        payload: next.toJson(),
+      );
+      if (mounted) {
+        if (next.hasPublishedMemory) {
+          _updateIndex(next);
+        } else {
+          await index.delete(id).catchError((_) {});
+        }
+      }
+    }
+    if (mounted) {
+      _cached = repo.getAll();
+      _emit();
+    }
+    await editor.decide(
+      draft,
+      undo ? NoteDecision.undone : NoteDecision.applied,
+    );
   });
 
   Future<void> update(Article article) async {
@@ -133,10 +278,13 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
       });
 
   Future<void> updateDetails(Article before, Article edited) async {
-    await _change(before.id, (latest) {
+    final updated = await _change(before.id, (latest) {
       final removed = before.tags.toSet().difference(edited.tags.toSet());
       return latest.copyWith(
         title: before.title == edited.title ? latest.title : edited.title,
+        hasCustomTitle: before.title == edited.title
+            ? latest.hasCustomTitle
+            : edited.title.trim().isNotEmpty,
         notes: before.notes == edited.notes ? latest.notes : edited.notes,
         isFavorite: before.isFavorite == edited.isFavorite
             ? latest.isFavorite
@@ -152,6 +300,14 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
             Article.clearValue,
       );
     });
+    if (updated != null &&
+        mounted &&
+        updated.hasPublishedMemory &&
+        (edited.title != before.title ||
+            edited.retrievalText != before.retrievalText ||
+            !listEquals(edited.tags, before.tags))) {
+      _updateIndex(updated);
+    }
   }
 
   Future<void> saveQueueState(Article next) async {
@@ -190,6 +346,9 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
           processingError: next.processingError ?? Article.clearValue,
           lastProcessedAt: next.lastProcessedAt ?? Article.clearValue,
           hostedTaskGeneration: next.hostedTaskGeneration ?? Article.clearValue,
+          originalText: next.originalText.isEmpty || next.regenerateMemory
+              ? current.originalText
+              : next.originalText,
           imageUnderstanding:
               next.imageUnderstanding ?? current.imageUnderstanding,
           memory: next.regenerateMemory
@@ -204,7 +363,10 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
           ? next.folderId
           : current.folderId;
       return next.copyWith(
-        title: current.title == started.title ? next.title : current.title,
+        title: current.hasCustomTitle || current.title != started.title
+            ? current.title
+            : next.title,
+        hasCustomTitle: current.hasCustomTitle,
         notes: current.notes,
         isFavorite: current.isFavorite,
         tags: {
@@ -249,7 +411,9 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
     final updated = await _change(
       articleId,
       (current) => current.copyWith(
-        title: generatedTitle ?? current.title,
+        title: current.hasCustomTitle
+            ? current.title
+            : generatedTitle ?? current.title,
         tags: {...current.tags, ...generatedTags}.toList(),
         summary: Article.clearValue,
         memory: memory,
@@ -341,29 +505,27 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
         );
   }
 
-  Future<int> addMany(Iterable<String> urls, {bool fullText = false}) =>
-      _write(() async {
-        final repo = await _ref.read(articleRepositoryProvider.future);
-        final seen = repo.getAll().map((a) => a.url).toSet();
-        final uuid = const Uuid();
-        final articles = <Article>[];
-        for (final url in urls) {
-          final cleaned = cleanUrl(url);
-          if (!isValidUrl(cleaned) || !seen.add(cleaned)) continue;
-          articles.add(
-            Article(
-              id: uuid.v4(),
-              url: cleaned,
-              title: extractDomain(cleaned),
-              source: SourcePlatform.fromUrl(cleaned),
-              processingStatus: ProcessingStatus.pending,
-              isFullText: fullText,
-            ),
-          );
-        }
-        if (articles.isEmpty) return 0;
-        return _importAll(articles);
-      });
+  Future<int> addMany(Iterable<String> urls) => _write(() async {
+    final repo = await _ref.read(articleRepositoryProvider.future);
+    final seen = repo.getAll().map((a) => a.url).toSet();
+    final uuid = const Uuid();
+    final articles = <Article>[];
+    for (final url in urls) {
+      final cleaned = cleanUrl(url);
+      if (!isValidUrl(cleaned) || !seen.add(cleaned)) continue;
+      articles.add(
+        Article(
+          id: uuid.v4(),
+          url: cleaned,
+          title: extractDomain(cleaned),
+          source: SourcePlatform.fromUrl(cleaned),
+          processingStatus: ProcessingStatus.pending,
+        ),
+      );
+    }
+    if (articles.isEmpty) return 0;
+    return _importAll(articles);
+  });
 
   Future<void> clearFolder(String folderId) => _write(() async {
     final repo = await _ref.read(articleRepositoryProvider.future);

@@ -20,7 +20,7 @@ class StorageMigrationResult {
 /// A version is recorded only after all writes finish. If the app closes during
 /// migration, the next startup safely retries the remaining legacy records.
 class StorageMigrationService {
-  static const int currentVersion = 1;
+  static const int currentVersion = 2;
   static const String stateBoxName = 'data_migrations';
   static const String _versionKey = 'article_storage_version';
 
@@ -38,19 +38,14 @@ class StorageMigrationService {
 
     final updates = <String, Article>{};
     for (final article in articles.values) {
-      final legacySummary = article.summary;
-      if (article.memory != null || legacySummary == null) continue;
+      final normalized = article.unified();
+      if (!identical(normalized, article)) updates[article.id] = normalized;
+      final legacySummary = normalized.summary;
+      if (normalized.memory != null || legacySummary == null) continue;
       if (legacySummary.trim().isEmpty) continue;
 
-      final memory = article.isFullText
-          ? MemoryDocument.fullText(
-              body: legacySummary,
-              format: article.localMimeType == 'text/markdown'
-                  ? 'markdown'
-                  : 'plain',
-            )
-          : MemoryDocument.legacyMarkdown(body: legacySummary);
-      updates[article.id] = article.copyWith(
+      final memory = MemoryDocument.legacyMarkdown(body: legacySummary);
+      updates[article.id] = normalized.copyWith(
         summary: Article.clearValue,
         memory: memory,
       );

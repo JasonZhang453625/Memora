@@ -15,6 +15,8 @@ import '../providers/ai_providers.dart';
 import '../providers/article_providers.dart';
 import '../providers/auth_provider.dart';
 import '../providers/chat_providers.dart';
+import '../providers/folder_providers.dart';
+import '../../data/services/note_editor.dart';
 
 class AgentClientToolLifecycleCoordinator {
   Future<void> Function()? _beforeSignOut;
@@ -589,7 +591,17 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
         );
         final articles = articlesState.requireValue;
         guard();
+        final editor = capabilities.noteEditorAvailable
+            ? await NoteEditor.open(runBinding)
+            : null;
+        guard();
+        final folders = editor?.enabled == true
+            ? ref.read(foldersProvider)
+            : null;
+        if (folders != null && folders.isLoading) return;
         final result = await executor.execute(
+          editor: editor,
+          folders: folders?.valueOrNull ?? const [],
           binding: runBinding,
           call: activeCall,
           articles: articles,

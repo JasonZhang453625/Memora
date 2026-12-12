@@ -5,11 +5,16 @@ import 'package:http/http.dart' as http;
 
 import '../../config/backend_config.dart';
 import 'agent_client_tool_store.dart';
+import '../models/note_proposal.dart';
 import 'auth_service.dart';
 import 'hosted_agent_service.dart';
 
 class AgentClientToolCall {
-  static const Set<String> supportedTools = {'local_search', 'read_article'};
+  static const Set<String> supportedTools = {
+    'local_search',
+    'read_article',
+    ...NoteProposal.tools,
+  };
   static const Set<String> supportedStatuses = {'pending', 'claimed'};
 
   final String callId;
@@ -84,6 +89,9 @@ class AgentClientToolCall {
   }
 
   static void _validateArguments(String tool, Map<String, dynamic> arguments) {
+    if (NoteProposal.tools.contains(tool)) {
+      return NoteProposal.validate(tool, arguments);
+    }
     if (tool == 'local_search') {
       final query = arguments['query'];
       if (arguments.length != 1 ||
@@ -671,6 +679,65 @@ void validateAgentClientToolResult({
     return;
   }
 
+  if (NoteProposal.tools.contains(tool)) {
+    const common = {'schemaVersion', 'status', 'truncated'};
+    final status = result['status'];
+    Never invalid() =>
+        throw const FormatException('Invalid note editor result');
+    if (result['schemaVersion'] != 1 ||
+        result['truncated'] is! bool ||
+        utf8.encode(canonicalJsonEncode(result)).length > 24576) {
+      invalid();
+    }
+    if (tool == 'propose_note') {
+      _requireExactKeys(result, common);
+      if (result['truncated'] != false ||
+          !const {
+            'pending_review',
+            'revision_conflict',
+            'ambiguous_anchor',
+            'invalid_change',
+            'folder_not_found',
+            'not_found',
+            'busy',
+            'denied',
+          }.contains(status)) {
+        invalid();
+      }
+    } else if (tool == 'list_note_folders') {
+      _requireExactKeys(result, {...common, if (status == 'ok') 'text'});
+      if (status == 'denied'
+          ? result['truncated'] != false
+          : status != 'ok' || !boundedString(result['text'], 0, 8000)) {
+        invalid();
+      }
+    } else {
+      final args = jsonDecode(argumentsJson);
+      _requireExactKeys(result, {
+        ...common,
+        'article_ref',
+        if (status == 'ok') ...{'revision', 'text', 'next_offset'},
+      });
+      if (args is! Map || args['article_ref'] != result['article_ref']) {
+        invalid();
+      }
+      NoteProposal.validate(tool, Map<String, dynamic>.from(args));
+      if (status == 'ok') {
+        if (!boundedString(result['text'], 0, 8000) ||
+            result['revision'] is! String ||
+            !NoteProposal.revisionPattern.hasMatch(result['revision']) ||
+            result['next_offset'] !=
+                (args['offset'] ?? 0) +
+                    (result['text'] as String).runes.length) {
+          invalid();
+        }
+      } else if (!const {'not_found', 'denied'}.contains(status) ||
+          result['truncated'] != false) {
+        invalid();
+      }
+    }
+    return;
+  }
   if (tool != 'read_article') {
     throw const FormatException('Unsupported client-tool result.');
   }

@@ -5,10 +5,13 @@ App 的业务 API 已部署在 `https://api.memora.wang`，但 APK 下载源是�
 - `GET /downloads/android/latest.json`
 - `GET /downloads/android/latest.apk`
 - `GET /downloads/android/releases/v{version}/Memora-v{version}.apk`
+- `GET /downloads/android/releases/v{version}/Memora-v{version}-arm64-v8a.apk`（可选，64 位设备优先下载）
 
 `latest.json` 同时保存用户可见版本号和 Android 内部构建号。内部构建号固定按
 `MAJOR * 10000 + MINOR * 100 + PATCH` 映射，例如 `2.1.8 -> 20108`；
-`MINOR` 和 `PATCH` 必须位于 `0..99`。
+`MINOR` 和 `PATCH` 必须位于 `0..99`。顶层字段保持向后兼容，同时支持可选扩展字段：
+`abis`（按 ABI 映射精简包）、`minSupportedVersion`（低于该版本触发强制更新）、
+`rolloutPercentage`（0..100 灰度比例，`0` 可用作紧急暂停开关）及 `signature`（Ed25519 规范化 JSON 签名）。
 
 ```json
 {
@@ -22,8 +25,18 @@ App 的业务 API 已部署在 `https://api.memora.wang`，但 APK 下载源是�
   "sha256": "...",
   "releaseNotes": ["新增应用内检查更新与安装"],
   "mandatory": false,
+  "minSupportedVersion": "2.0.0",
+  "rolloutPercentage": 100,
   "serverUrl": "https://api.memora.wang/downloads/android/releases/v2.1.8/Memora-v2.1.8.apk",
-  "githubUrl": "https://github.com/JasonZhang453625/Article-Hub/releases/download/v2.1.8/app-release.apk"
+  "githubUrl": "https://github.com/JasonZhang453625/memora/releases/download/v2.1.8/app-release.apk",
+  "abis": {
+    "arm64-v8a": {
+      "size": 46123456,
+      "sha256": "...",
+      "serverUrl": "https://api.memora.wang/downloads/android/releases/v2.1.8/Memora-v2.1.8-arm64-v8a.apk",
+      "githubUrl": "https://github.com/JasonZhang453625/memora/releases/download/v2.1.8/app-arm64-v8a-release.apk"
+    }
+  }
 }
 ```
 

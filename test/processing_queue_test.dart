@@ -20,6 +20,37 @@ void main() {
   }
 
   test(
+    'a deferred remote attachment does not block the next job or spin',
+    () async {
+      final records = {
+        for (final id in ['remote', 'ready'])
+          id: article(id, status: ProcessingStatus.pending),
+      };
+      final processed = <String>[];
+      final queue = ProcessingQueue(
+        getArticles: () => records.values.toList(),
+        save: (value) async => records[value.id] = value,
+        prepareRetry: (value) async => value,
+        canProcess: (_) => true,
+        process: (value) async {
+          processed.add(value.id);
+          if (processed.length == 1) return null;
+          return records[value.id] = value.copyWith(
+            processingStatus: ProcessingStatus.completed,
+          );
+        },
+      );
+      queue.resume();
+      await queue.whenIdle;
+      expect(processed, ['remote', 'ready']);
+      expect(records['remote']!.processingStatus, ProcessingStatus.pending);
+      queue.resume();
+      await queue.whenIdle;
+      expect(processed, ['remote', 'ready', 'remote']);
+    },
+  );
+
+  test(
     'enqueueAll persists every item as pending before the first job finishes',
     () async {
       final records = <String, Article>{

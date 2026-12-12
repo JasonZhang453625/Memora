@@ -14,8 +14,10 @@ class FoldersNotifier extends StateNotifier<AsyncValue<List<Folder>>> {
   final Ref _ref;
   static const String _boxName = 'folders';
 
+  late final Future<void> initialLoad;
+
   FoldersNotifier(this._ref) : super(const AsyncValue.loading()) {
-    _load();
+    initialLoad = _load();
   }
 
   Future<Box<Folder>> _openBox() async {

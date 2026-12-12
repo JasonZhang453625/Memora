@@ -100,9 +100,18 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
   @override
   Widget build(BuildContext context) {
     final webZoom = ref.watch(webZoomProvider);
-    final isLocalImage = widget.article.isLocalImage;
-    final isLocalPdf = widget.article.isLocalPdf;
-    final isLocalFile = isLocalImage || isLocalPdf;
+    final isLocalImage =
+        !widget.article.hasSourceLink && widget.article.isLocalImage;
+    final isLocalPdf =
+        !widget.article.hasSourceLink && widget.article.isLocalPdf;
+    final isLocalText =
+        !widget.article.hasSourceLink &&
+        widget.article.localFilePath != null &&
+        const {
+          'text/plain',
+          'text/markdown',
+        }.contains(widget.article.localMimeType);
+    final isLocalFile = isLocalImage || isLocalPdf || isLocalText;
     final s = ref.watch(stringsProvider);
 
     return Scaffold(
@@ -138,8 +147,13 @@ class _ReaderScreenState extends ConsumerState<ReaderScreen> {
               article: widget.article,
               missingLabel: s.imageSourceUnavailable,
             )
-          : isLocalPdf
-          ? _LocalPdfBody(article: widget.article)
+          : isLocalPdf || isLocalText
+          ? _LocalDocumentBody(
+              article: widget.article,
+              missingLabel: s.isChinese
+                  ? '此设备上没有原始文件。'
+                  : 'The original file is unavailable on this device.',
+            )
           : Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 960),
@@ -377,25 +391,46 @@ class _LocalImageBodyState extends State<_LocalImageBody> {
   }
 }
 
-class _LocalPdfBody extends StatefulWidget {
+class _LocalDocumentBody extends StatefulWidget {
   final Article article;
-  const _LocalPdfBody({required this.article});
+  final String missingLabel;
+  const _LocalDocumentBody({required this.article, required this.missingLabel});
 
   @override
-  State<_LocalPdfBody> createState() => _LocalPdfBodyState();
+  State<_LocalDocumentBody> createState() => _LocalDocumentBodyState();
 }
 
-class _LocalPdfBodyState extends State<_LocalPdfBody> {
+class _LocalDocumentBodyState extends State<_LocalDocumentBody> {
   late final Future<File?> _fileFuture;
+  late final Future<String?> _textFuture;
 
   @override
   void initState() {
     super.initState();
     _fileFuture = AttachmentStore().resolve(widget.article.localFilePath);
+    if (!widget.article.isLocalPdf) {
+      _textFuture = _fileFuture.then((file) async => file?.readAsString());
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.article.isLocalPdf) {
+      return FutureBuilder<String?>(
+        future: _textFuture,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          final text = snapshot.data;
+          if (text == null) return Center(child: Text(widget.missingLabel));
+          return SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: SelectableText(text),
+          );
+        },
+      );
+    }
     return FutureBuilder<File?>(
       future: _fileFuture,
       builder: (context, snapshot) {
@@ -406,7 +441,7 @@ class _LocalPdfBodyState extends State<_LocalPdfBody> {
         if (file == null) {
           return Center(
             child: Text(
-              'PDF file not found',
+              widget.missingLabel,
               style: Theme.of(context).textTheme.titleMedium,
             ),
           );

@@ -7,6 +7,7 @@ import '../../../shared/providers/locale_provider.dart';
 import '../../../shared/providers/settings_providers.dart';
 import '../../../shared/utils/locale_strings.dart';
 import '../../../shared/utils/snackbar_helpers.dart';
+import '../../../shared/widgets/source_icon.dart';
 
 /// A full-screen dialog for creating or editing a filter group.
 class FilterEditDialog extends ConsumerStatefulWidget {
@@ -171,13 +172,12 @@ class _FilterEditDialogState extends ConsumerState<FilterEditDialog> {
               children: visiblePlatforms.map((platform) {
                 final selected = _selectedSources.contains(platform.name);
                 return FilterChip(
-                  avatar: Icon(platform.icon,
-                      size: 16, color: platform.accentColor),
+                  avatar: SourceIcon.platform(platform, size: 15),
                   label: Text(platform.displayName),
                   selected: selected,
                   selectedColor:
                       platform.accentColor.withValues(alpha: 0.15),
-                  checkmarkColor: platform.accentColor,
+                  checkmarkColor: platform.iconColor(isDark: isDark),
                   onSelected: (value) {
                     setState(() {
                       if (value) {

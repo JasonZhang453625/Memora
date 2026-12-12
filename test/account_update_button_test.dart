@@ -15,89 +15,132 @@ final _loggedIn = StateProvider<bool>((ref) => false);
 final _email = StateProvider<String?>((ref) => null);
 
 void main() {
-  testWidgets('account route, auth changes, update priority and fixed width', (
-    tester,
-  ) async {
-    final controller = _Controller();
-    final container = ProviderContainer(
-      overrides: [
-        appUpdateControllerProvider.overrideWith((ref) => controller),
-        isLoggedInProvider.overrideWith((ref) => ref.watch(_loggedIn)),
-        currentEmailProvider.overrideWith((ref) => ref.watch(_email)),
-        languageIndexProvider.overrideWithValue(1),
-      ],
-    );
-    addTearDown(container.dispose);
-    final router = GoRouter(
-      routes: [
-        GoRoute(
-          path: '/',
-          builder: (_, _) => const Scaffold(body: AccountUpdateButton()),
+  testWidgets(
+    'keeps account entry always accessible and surfaces update button beside it when relevant',
+    (tester) async {
+      final controller = _Controller();
+      final container = ProviderContainer(
+        overrides: [
+          appUpdateControllerProvider.overrideWith((ref) => controller),
+          isLoggedInProvider.overrideWith((ref) => ref.watch(_loggedIn)),
+          currentEmailProvider.overrideWith((ref) => ref.watch(_email)),
+          languageIndexProvider.overrideWithValue(1),
+        ],
+      );
+      addTearDown(container.dispose);
+      final router = GoRouter(
+        routes: [
+          GoRoute(
+            path: '/',
+            builder: (_, _) => const Scaffold(body: AccountUpdateButton()),
+          ),
+          GoRoute(
+            path: AppRoutes.settingsAccount,
+            builder: (_, _) => const Scaffold(body: Text('account destination')),
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp.router(routerConfig: router),
         ),
-        GoRoute(
-          path: AppRoutes.settingsAccount,
-          builder: (_, _) => const Scaffold(body: Text('account destination')),
+      );
+
+      expect(find.byIcon(Icons.person_rounded), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('account-button')));
+      await tester.pumpAndSettle();
+      expect(find.text('account destination'), findsOneWidget);
+      router.pop();
+      await tester.pumpAndSettle();
+
+      container.read(_loggedIn.notifier).state = true;
+      container.read(_email.notifier).state = 'alice@example.com';
+      await tester.pump();
+      expect(find.text('A'), findsOneWidget);
+
+      for (final phase in [
+        AppUpdatePhase.checking,
+        AppUpdatePhase.failed,
+        AppUpdatePhase.upToDate,
+      ]) {
+        controller.setState(AppUpdateState(phase: phase));
+        await tester.pump();
+        expect(find.byKey(const ValueKey('account-button')), findsOneWidget);
+        expect(find.byKey(const ValueKey('app-update-button')), findsNothing);
+      }
+
+      final check = AppUpdateCheck(
+        currentVersion: '2.2.1',
+        currentVersionCode: 20201,
+        manifest: AppUpdateManifest.fromJson({
+          'version': '2.2.2',
+          'versionCode': 20202,
+          'size': 100,
+          'sha256': 'a' * 64,
+          'serverUrl': 'https://example.com/app.apk',
+          'githubUrl': 'https://example.com/fallback.apk',
+        }),
+      );
+      for (final phase in [
+        AppUpdatePhase.available,
+        AppUpdatePhase.downloading,
+        AppUpdatePhase.awaitingInstallPermission,
+        AppUpdatePhase.failed,
+      ]) {
+        controller.setState(AppUpdateState(phase: phase, check: check));
+        await tester.pump();
+        // Both account button AND update button remain accessible!
+        expect(find.byKey(const ValueKey('account-button')), findsOneWidget);
+        expect(find.byKey(const ValueKey('app-update-button')), findsOneWidget);
+      }
+
+      // Skipped optional version hides update button while keeping account button.
+      controller.setState(
+        AppUpdateState(
+          phase: AppUpdatePhase.available,
+          check: check,
+          isIgnored: true,
         ),
-      ],
-    );
-    addTearDown(router.dispose);
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp.router(routerConfig: router),
-      ),
-    );
-    expect(find.byIcon(Icons.person_rounded), findsOneWidget);
-    final size = tester.getSize(find.byType(AccountUpdateButton));
-    await tester.tap(find.byKey(const ValueKey('account-button')));
-    await tester.pumpAndSettle();
-    expect(find.text('account destination'), findsOneWidget);
-    router.pop();
-    await tester.pumpAndSettle();
-    container.read(_loggedIn.notifier).state = true;
-    container.read(_email.notifier).state = 'alice@example.com';
-    await tester.pump();
-    expect(find.text('A'), findsOneWidget);
-    for (final phase in [
-      AppUpdatePhase.checking,
-      AppUpdatePhase.failed,
-      AppUpdatePhase.upToDate,
-    ]) {
-      controller.setState(AppUpdateState(phase: phase));
+      );
       await tester.pump();
       expect(find.byKey(const ValueKey('account-button')), findsOneWidget);
-    }
-    final check = AppUpdateCheck(
-      currentVersion: '2.2.1',
-      currentVersionCode: 20201,
-      manifest: AppUpdateManifest.fromJson({
-        'version': '2.2.2',
-        'versionCode': 20202,
-        'size': 100,
-        'sha256': 'a' * 64,
-        'serverUrl': 'https://example.com/app.apk',
-        'githubUrl': 'https://example.com/fallback.apk',
-      }),
-    );
-    for (final phase in [
-      AppUpdatePhase.available,
-      AppUpdatePhase.downloading,
-      AppUpdatePhase.awaitingInstallPermission,
-      AppUpdatePhase.failed,
-    ]) {
-      controller.setState(AppUpdateState(phase: phase, check: check));
+      expect(find.byKey(const ValueKey('app-update-button')), findsNothing);
+
+      // Mandatory updates still show the update button even if isIgnored were set.
+      final mandatoryCheck = AppUpdateCheck(
+        currentVersion: '2.2.1',
+        currentVersionCode: 20201,
+        manifest: AppUpdateManifest.fromJson({
+          'version': '2.2.2',
+          'versionCode': 20202,
+          'size': 100,
+          'sha256': 'a' * 64,
+          'mandatory': true,
+          'serverUrl': 'https://example.com/app.apk',
+          'githubUrl': 'https://example.com/fallback.apk',
+        }),
+      );
+      controller.setState(
+        AppUpdateState(
+          phase: AppUpdatePhase.available,
+          check: mandatoryCheck,
+          isIgnored: true,
+        ),
+      );
       await tester.pump();
+      expect(find.byKey(const ValueKey('account-button')), findsOneWidget);
       expect(find.byKey(const ValueKey('app-update-button')), findsOneWidget);
-      expect(find.byKey(const ValueKey('account-button')), findsNothing);
-      expect(tester.getSize(find.byType(AccountUpdateButton)), size);
-    }
-    controller.setState(const AppUpdateState(phase: AppUpdatePhase.upToDate));
-    container.read(_loggedIn.notifier).state = false;
-    container.read(_email.notifier).state = '';
-    await tester.pump();
-    expect(find.byIcon(Icons.person_rounded), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
+
+      controller.setState(const AppUpdateState(phase: AppUpdatePhase.upToDate));
+      container.read(_loggedIn.notifier).state = false;
+      container.read(_email.notifier).state = '';
+      await tester.pump();
+      expect(find.byIcon(Icons.person_rounded), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
 
 class _Controller extends AppUpdateController {
@@ -111,6 +154,10 @@ class _Checker implements AppUpdateChecker {
 }
 
 class _Platform implements AppUpdatePlatform {
+  @override
+  Stream<AppUpdatePlatformEvent> get events =>
+      const Stream<AppUpdatePlatformEvent>.empty();
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

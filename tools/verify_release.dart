@@ -36,7 +36,7 @@ import 'package:memora/shared/utils/app_version.dart';
 
 const _manifestUrl = 'https://api.memora.wang/downloads/android/latest.json';
 const _baseUrl = 'https://api.memora.wang/downloads/android';
-const _githubRepo = 'JasonZhang453625/Article-Hub';
+const _githubRepo = 'JasonZhang453625/memora';
 const _workflowFile = 'release.yml';
 
 Future<void> main(List<String> args) async {
@@ -116,13 +116,35 @@ Future<void> main(List<String> args) async {
         !RegExp(r'^[0-9a-f]{64}$').hasMatch(manifest['sha256'] as String)) {
       return false;
     }
-    return manifest['size'] is int && manifest['size'] > 0;
+    if (manifest['size'] is! int || (manifest['size'] as int) <= 0) {
+      return false;
+    }
+    final abis = manifest['abis'];
+    if (abis is Map && abis['arm64-v8a'] is Map) {
+      final arm64 = abis['arm64-v8a'] as Map;
+      final expectedArm64ServerUrl =
+          '$_baseUrl/releases/v$version/Memora-v$version-arm64-v8a.apk';
+      final expectedArm64GithubUrl =
+          'https://github.com/$_githubRepo/releases/download/v$version/app-arm64-v8a-release.apk';
+      if (arm64['serverUrl'] != expectedArm64ServerUrl ||
+          arm64['githubUrl'] != expectedArm64GithubUrl ||
+          arm64['size'] is! int ||
+          (arm64['size'] as int) <= 0 ||
+          arm64['sha256'] is! String ||
+          !RegExp(r'^[0-9a-f]{64}$').hasMatch(arm64['sha256'] as String)) {
+        return false;
+      }
+    }
+    return true;
   });
 
   final apkUrls = [
     '$_baseUrl/latest.apk',
     '$_baseUrl/app-release.apk',
     '$_baseUrl/releases/v$version/Memora-v$version.apk',
+    if (manifest['abis'] is Map &&
+        (manifest['abis'] as Map)['arm64-v8a'] is Map)
+      '$_baseUrl/releases/v$version/Memora-v$version-arm64-v8a.apk',
   ];
   for (final url in apkUrls) {
     await check('Range 206: $url', () async {
@@ -204,17 +226,33 @@ bool matchesRelease(
       .whereType<Map<String, dynamic>>()
       .where((a) => a['state'] == 'uploaded')
       .toList();
-  for (final name in [
+  final requiredAssets = <String>[
     'app-release.apk',
     'app-release.apk.sha256',
     'latest.json',
-  ]) {
+  ];
+  final arm64Manifest = manifest['abis'] is Map
+      ? (manifest['abis'] as Map)['arm64-v8a']
+      : null;
+  if (arm64Manifest is Map) {
+    requiredAssets.addAll([
+      'app-arm64-v8a-release.apk',
+      'app-arm64-v8a-release.apk.sha256',
+    ]);
+  }
+  for (final name in requiredAssets) {
     final matches = assets.where((a) => a['name'] == name);
     if (matches.length != 1) return false;
     if (name == 'app-release.apk') {
       final apk = matches.single;
       if (apk['size'] != manifest['size'] ||
           apk['digest'] != 'sha256:${manifest['sha256']}') {
+        return false;
+      }
+    } else if (name == 'app-arm64-v8a-release.apk' && arm64Manifest is Map) {
+      final apk = matches.single;
+      if (apk['size'] != arm64Manifest['size'] ||
+          apk['digest'] != 'sha256:${arm64Manifest['sha256']}') {
         return false;
       }
     }

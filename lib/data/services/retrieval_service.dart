@@ -1,6 +1,7 @@
 import 'dart:developer' as developer;
 import '../models/passage.dart';
 import 'embedding_service.dart';
+import 'device_embedding_service.dart';
 import 'index_service.dart';
 import 'retrieval_isolate.dart';
 
@@ -35,7 +36,7 @@ typedef RetrievalComputeRunner =
 /// Retrieves relevant articles from the knowledge base using hybrid search.
 ///
 /// When embeddings are configured, vector and keyword retrieval run in
-/// parallel inside a background Isolate after the network embedding call
+/// parallel inside a background Isolate after the query embedding call
 /// completes. Results are fused via Reciprocal Rank Fusion (RRF).
 /// Falls back to pure keyword when embeddings are unavailable.
 class RetrievalService {
@@ -48,23 +49,38 @@ class RetrievalService {
   RetrievalService({
     required EmbeddingService embedding,
     required IndexService index,
-    double minRelevance = 0.3,
+    double? minRelevance,
     int topK = 5,
     RetrievalComputeRunner? compute,
   }) : _embedding = embedding,
        _index = index,
-       _minRelevance = minRelevance,
+       _minRelevance =
+           minRelevance ?? (embedding is DeviceEmbeddingService ? 0.45 : 0.3),
        _topK = topK,
        _compute = compute ?? runRetrievalInIsolate;
 
   /// Retrieve articles relevant to [query].
   ///
-  /// Network I/O (embedding API call, Hive reads) stays on the main thread.
+  /// The platform channel runs inference off the UI thread.
   /// CPU-heavy work (cosine similarity loop, keyword scoring, RRF fusion)
   /// is dispatched to a background Isolate to avoid janking the UI.
   ///
   /// [articles] is the full knowledge base (completed articles only).
-  Future<RetrievalResult> retrieve(String query, List<Article> articles) async {
+  Future<RetrievalResult> retrieve(String query, List<Article> articles) =>
+      _search(query, articles, localOnly: false);
+
+  /// Agent queries can contain private evidence. Only the bundled, offline
+  /// implementation may embed them. A configured network client is ignored.
+  Future<RetrievalResult> retrieveLocalOnly(
+    String query,
+    List<Article> articles,
+  ) => _search(query, articles, localOnly: true);
+
+  Future<RetrievalResult> _search(
+    String query,
+    List<Article> articles, {
+    required bool localOnly,
+  }) async {
     final stopwatch = Stopwatch()..start();
 
     final articleMaps = articles
@@ -78,9 +94,12 @@ class RetrievalService {
         )
         .toList();
 
-    // Collect query embedding on the main thread (network I/O).
+    final device = _embedding is DeviceEmbeddingService;
     List<double> queryVector = [];
-    if (_embedding.isConfigured) {
+    if ((!localOnly || device) &&
+        _embedding.isConfigured &&
+        articles.isNotEmpty &&
+        query.trim().isNotEmpty) {
       try {
         final result = await _embedding.embed(query);
         if (result != null) {
@@ -94,7 +113,7 @@ class RetrievalService {
     // Pull index records (Hive I/O — fine on main thread).
     List<IndexRecord> records;
     try {
-      records = await _index.getAll();
+      records = queryVector.isEmpty ? const [] : await _index.getAll();
     } catch (error, stackTrace) {
       developer.log(
         'vector index read failed; falling back to keyword retrieval',
@@ -111,6 +130,7 @@ class RetrievalService {
           return queryVector.isNotEmpty &&
               article != null &&
               record.model == _embedding.model &&
+              record.vector.length == queryVector.length &&
               record.fingerprint ==
                   contentFingerprint(
                     article.title,
@@ -134,7 +154,7 @@ class RetrievalService {
       output = await _compute(
         query: query,
         queryVector: queryVector,
-        embeddingModel: _embedding.model,
+        embeddingModel: queryVector.isEmpty ? '' : _embedding.model,
         records: recordMaps,
         articles: articleMaps,
         minRelevance: _minRelevance,
@@ -172,66 +192,6 @@ class RetrievalService {
     return RetrievalResult(
       articles: resultArticles,
       method: method,
-      duration: stopwatch.elapsed,
-      candidateIds: output.candidateIds,
-    );
-  }
-
-  /// Device-only keyword retrieval for Pi client tools.
-  ///
-  /// The query may be derived from evidence returned by an earlier tool hop,
-  /// so this path deliberately performs no embedding request and reads no
-  /// vector index. Keeping it on [RetrievalService] preserves the normal
-  /// retrieval boundary while making the privacy property explicit.
-  Future<RetrievalResult> retrieveLocalOnly(
-    String query,
-    List<Article> articles,
-  ) async {
-    final stopwatch = Stopwatch()..start();
-    final articleMaps = articles
-        .map(
-          (article) => <String, dynamic>{
-            'id': article.id,
-            'title': article.title,
-            'summary': article.retrievalText,
-            'tags': article.tags,
-          },
-        )
-        .toList(growable: false);
-    RetrievalComputeOutput output;
-    try {
-      output = await _compute(
-        query: query,
-        queryVector: const [],
-        embeddingModel: '',
-        records: const [],
-        articles: articleMaps,
-        minRelevance: _minRelevance,
-        topK: _topK,
-      );
-    } catch (error, stackTrace) {
-      developer.log(
-        'local-only retrieval isolate failed; using in-process keyword retrieval',
-        name: 'memora.retrieval',
-        error: error,
-        stackTrace: stackTrace,
-      );
-      output = runKeywordRetrievalInProcess(
-        query: query,
-        articles: articleMaps,
-        topK: _topK,
-      );
-    }
-    stopwatch.stop();
-    final byId = {for (final article in articles) article.id: article};
-    return RetrievalResult(
-      articles: output.resultIds
-          .map((id) => byId[id])
-          .whereType<Article>()
-          .toList(growable: false),
-      method: output.method == 'keyword'
-          ? RetrievalMethod.keyword
-          : RetrievalMethod.none,
       duration: stopwatch.elapsed,
       candidateIds: output.candidateIds,
     );

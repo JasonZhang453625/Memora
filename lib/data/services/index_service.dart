@@ -1,4 +1,4 @@
-﻿import 'dart:developer' as developer;
+import 'dart:developer' as developer;
 import 'package:hive_flutter/hive_flutter.dart';
 import '../models/passage.dart';
 import 'embedding_service.dart';
@@ -98,8 +98,7 @@ class IndexService {
   /// Returns the number of orphaned records removed.
   Future<int> removeOrphans(Set<String> validIds) async {
     final box = await _openBox();
-    final orphans =
-        box.keys.where((key) => !validIds.contains(key)).toList();
+    final orphans = box.keys.where((key) => !validIds.contains(key)).toList();
     for (final key in orphans) {
       await box.delete(key);
     }
@@ -135,13 +134,18 @@ class IndexService {
 /// Skips articles whose fingerprint and model already match the existing
 /// record, so switching embedding model or editing content triggers a
 /// fresh vector while leaving unchanged articles untouched.
-/// Returns the number of (newly) indexed articles.
+/// Returns the number of current records, including those already indexed.
 Future<int> rebuildIndex({
   required List<Article> articles,
   required EmbeddingService embedding,
   required IndexService index,
+  bool Function()? isCurrent,
+  int batchSize = 20,
 }) async {
-  final existingRecords = {for (final r in await index.getAll()) r.articleId: r};
+  if (batchSize < 1) throw ArgumentError.value(batchSize, 'batchSize');
+  final existingRecords = {
+    for (final r in await index.getAll()) r.articleId: r,
+  };
   int count = 0;
 
   // Collect articles that need a fresh embedding so we can batch them.
@@ -150,7 +154,10 @@ Future<int> rebuildIndex({
     if (!article.hasPublishedMemory) continue;
 
     final currentFp = contentFingerprint(
-        article.title, article.retrievalText, article.tags);
+      article.title,
+      article.retrievalText,
+      article.tags,
+    );
     final existing = existingRecords[article.id];
 
     // Skip if the content fingerprint and embedding model are unchanged.
@@ -161,30 +168,31 @@ Future<int> rebuildIndex({
       continue;
     }
 
-    toEmbed.add(_IndexCandidate(
-      article: article,
-      fingerprint: currentFp,
-      input: IndexService.buildEmbeddingInput(article),
-    ));
+    toEmbed.add(_IndexCandidate(article: article, fingerprint: currentFp));
   }
 
-  // Batch-send embeddings — far fewer HTTP round-trips.
-  const batchSize = 20;
+  // Device inference uses one item at a time so queries can run between items.
   for (int i = 0; i < toEmbed.length; i += batchSize) {
+    if (isCurrent?.call() == false || !embedding.isConfigured) return count;
     final batch = toEmbed.sublist(i, (i + batchSize).clamp(0, toEmbed.length));
-    final inputs = batch.map((c) => c.input).toList();
+    final inputs = batch
+        .map((c) => IndexService.buildEmbeddingInput(c.article))
+        .toList();
     final results = await embedding.embedBatch(inputs);
 
     for (int j = 0; j < batch.length; j++) {
+      if (isCurrent?.call() == false) return count;
       final result = results[j];
       if (result == null) continue;
       final candidate = batch[j];
-      await index.put(IndexRecord(
-        articleId: candidate.article.id,
-        model: result.model,
-        fingerprint: candidate.fingerprint,
-        vector: result.vector,
-      ));
+      await index.put(
+        IndexRecord(
+          articleId: candidate.article.id,
+          model: result.model,
+          fingerprint: candidate.fingerprint,
+          vector: result.vector,
+        ),
+      );
       count++;
     }
   }
@@ -194,10 +202,13 @@ Future<int> rebuildIndex({
       .where((a) => a.hasPublishedMemory)
       .map((a) => a.id)
       .toSet();
+  if (isCurrent?.call() == false) return count;
   final removedOrphans = await index.removeOrphans(validIds);
   if (removedOrphans > 0) {
-    developer.log('removed $removedOrphans orphaned index records',
-        name: 'memora.index');
+    developer.log(
+      'removed $removedOrphans orphaned index records',
+      name: 'memora.index',
+    );
   }
 
   developer.log('rebuilt index: $count articles', name: 'memora.index');
@@ -207,10 +218,5 @@ Future<int> rebuildIndex({
 class _IndexCandidate {
   final Article article;
   final int fingerprint;
-  final String input;
-  const _IndexCandidate({
-    required this.article,
-    required this.fingerprint,
-    required this.input,
-  });
+  const _IndexCandidate({required this.article, required this.fingerprint});
 }

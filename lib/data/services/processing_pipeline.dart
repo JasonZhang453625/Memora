@@ -24,16 +24,8 @@ import 'page_loader.dart';
 /// Each stage updates the Article's [processingStatus] and [processingStage]
 /// in Hive so the UI can reflect progress and failures are never lost.
 ///
-/// The extracted page body is held in a transient in-memory cache
-/// ([_contentCache]) keyed by article id, NEVER persisted into the
-/// user-facing `notes` field. If the pipeline crashes mid-run the cache
-/// is simply lost — no risk of corrupting user notes.
-///
-/// **WebView Fallback:**
-/// MetadataService and ContentExtractor now use a ResilientPageLoader that
-/// automatically tries HTTP first, then falls back to headless WebView on
-/// 403/timeout/network errors. This happens transparently without user
-/// intervention.
+/// Page snapshots are separate from user text. The transient cache only
+/// carries the summary input, which can also include documents and images.
 class ProcessingPipeline {
   /// Cap text sent to tag/folder AI prompts when the body is very long.
   static const int _aiContextMaxChars = 6000;
@@ -92,7 +84,7 @@ class ProcessingPipeline {
     var current = article;
 
     final isResume = current.processingStatus == ProcessingStatus.processing;
-    final hasSummary = current.hasMemory && !current.regenerateMemory;
+    final hasSummary = current.hasSummary && !current.regenerateMemory;
 
     // Mark as processing (skip if already processing = resuming).
     if (!isResume) {
@@ -212,15 +204,34 @@ class ProcessingPipeline {
 
   /// Continues a durable queued job after an app restart.
   ///
-  /// The processing state is persisted on [Article], while fetched HTML and
-  /// extracted text intentionally are not. URL jobs therefore re-fetch their
-  /// source; local attachments are re-extracted from the app-owned file.
+  /// The extracted page snapshot is stored separately from the user's text.
+  /// Raw HTML and in-flight requests remain transient.
   Future<Article?> resume(Article article) async {
+    // Sync transports attachment metadata, not the files. Only a device with
+    // the originals may advance a pending job and publish its result.
+    for (final entry in article.attachments.where((file) => !file.isImage)) {
+      if (!AttachmentStore.belongsToArticle(article.id, entry.localPath) ||
+          await _attachments.resolve(entry.localPath) == null) {
+        return null;
+      }
+    }
     if (article.isLocalImage) {
+      for (final image in article.imageAttachments) {
+        if (await _attachments.resolve(image.localPath) == null) return null;
+      }
       return processImages(article);
     }
+    if (article.attachments.any((item) => !item.isImage)) {
+      return _processSources(article);
+    }
     if (article.isLocalAttachment && article.localFilePath != null) {
+      if (await _attachments.resolve(article.localFilePath) == null) {
+        return null;
+      }
       return _resumeLocalAttachment(article);
+    }
+    if (!article.hasSourceLink && article.originalText.isNotEmpty) {
+      return processFile(article, article.originalText);
     }
     return article.isFullText ? processFullText(article) : process(article);
   }
@@ -386,6 +397,10 @@ class ProcessingPipeline {
       return failed;
     }
 
+    if (current.hasSourceLink ||
+        current.attachments.any((file) => !file.isImage)) {
+      return _processSources(current, imageText: markdown);
+    }
     return processFile(
       current,
       markdown,
@@ -401,6 +416,54 @@ class ProcessingPipeline {
             )
           : null,
     );
+  }
+
+  /// Summarize the linked page, ordered images and documents together.
+  /// User-authored text is never included. Missing files on another device
+  /// must not cause a partial summary to replace the owner's complete one.
+  Future<Article?> _processSources(Article article, {String? imageText}) async {
+    var current = article;
+    final inputs = <String>[];
+    final importer = LocalFileImporter(attachments: _attachments);
+    try {
+      for (final file in article.attachments.where((f) => !f.isImage)) {
+        if (!AttachmentStore.belongsToArticle(article.id, file.localPath) ||
+            await _attachments.resolve(file.localPath) == null) {
+          return null;
+        }
+        final text = await importer.reExtract(
+          article.copyWith(
+            localFilePath: file.localPath,
+            localMimeType: file.mimeType,
+          ),
+        );
+        if (text.trim().isEmpty) {
+          throw const FormatException('No readable document text');
+        }
+        inputs.add(text);
+      }
+      if (imageText != null) inputs.insert(0, imageText);
+      if (article.hasSourceLink) {
+        current = current.copyWith(
+          processingStatus: ProcessingStatus.processing,
+        );
+        current = await _stageMetadata(current);
+        if (current.processingStatus != ProcessingStatus.failed) {
+          current = await _stageContent(current);
+        }
+        if (current.processingStatus == ProcessingStatus.failed) {
+          await _articles.saveProgress(current);
+          return current;
+        }
+        _contentCache.remove(current.id);
+        inputs.insert(0, current.originalText);
+      }
+      return processFile(current, inputs.join('\n\n---\n\n'));
+    } catch (error) {
+      final failed = _fail(current, 'content', error);
+      await _articles.saveProgress(failed);
+      return failed;
+    }
   }
 
   /// Process a file-based article: skip metadata/content stages and inject
@@ -504,7 +567,10 @@ class ProcessingPipeline {
       _fetchedPageCache[article.id] = page;
       final meta = _metadata.fromFetchedPage(page);
       return article.copyWith(
-        title: (meta.title != null && meta.title!.isNotEmpty)
+        title:
+            (!article.hasCustomTitle &&
+                meta.title != null &&
+                meta.title!.isNotEmpty)
             ? meta.title!
             : article.title,
         coverImageUrl: meta.imageUrl ?? article.coverImageUrl,
@@ -525,10 +591,8 @@ class ProcessingPipeline {
       if (content == null || content.isEmpty) {
         return _fail(article, 'content', 'Could not extract page content');
       }
-      // Hold extracted content in a transient cache; the summary stage will
-      // read it. Never persist it into the user-facing `notes` field.
       _contentCache[article.id] = content;
-      return article;
+      return article.copyWith(originalText: content);
     } catch (e) {
       return _fail(article, 'content', e);
     }
@@ -600,7 +664,9 @@ class ProcessingPipeline {
         ),
       );
       return article.copyWith(
-        title: newTitle ?? article.title,
+        title: article.hasCustomTitle
+            ? article.title
+            : newTitle ?? article.title,
         tags: article.tags,
         summary: Article.clearValue,
         memory: generatedMemory,

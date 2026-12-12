@@ -4,15 +4,21 @@ import android.content.Intent
 import android.net.Uri
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 class MainActivity : FlutterActivity() {
+    private var embeddingChannel: EmbeddingChannel? = null
     private val backupChannel = "app.articlehub/backup"
     private val updateChannel = "app.memora/update"
+    private val updateEventsChannel = "app.memora/update_events"
+    private var updateHandler: AppUpdateHandler? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        embeddingChannel?.dispose()
+        embeddingChannel = EmbeddingChannel(flutterEngine.dartExecutor.binaryMessenger, assets)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, backupChannel).setMethodCallHandler { call, result ->
             if (call.method == "getInitialBackupFile") {
                 result.success(getSharedFilePath(intent))
@@ -20,9 +26,31 @@ class MainActivity : FlutterActivity() {
                 result.notImplemented()
             }
         }
-        val updateHandler = AppUpdateHandler(this)
+        updateHandler?.dispose()
+        val handler = AppUpdateHandler(this)
+        updateHandler = handler
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, updateChannel)
-            .setMethodCallHandler(updateHandler::handle)
+            .setMethodCallHandler(handler::handle)
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, updateEventsChannel)
+            .setStreamHandler(handler)
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        embeddingChannel?.dispose()
+        embeddingChannel = null
+        updateHandler?.dispose()
+        updateHandler = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        UpdateInstallEvents.attachActivity(this)
+    }
+
+    override fun onDestroy() {
+        UpdateInstallEvents.detachActivity(this)
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {

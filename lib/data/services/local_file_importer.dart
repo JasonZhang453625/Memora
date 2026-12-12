@@ -2,7 +2,6 @@ import 'dart:io';
 
 import 'package:uuid/uuid.dart';
 
-import '../../shared/utils/file_content_utils.dart';
 import '../models/passage.dart';
 import '../models/source_platform.dart';
 import 'attachment_store.dart';
@@ -109,10 +108,8 @@ class LocalFileImporter {
     }
     if (article.localMimeType == 'text/plain' ||
         article.localMimeType == 'text/markdown') {
-      final raw = await File(abs).readAsString();
-      return !article.isFullText && article.localMimeType == 'text/markdown'
-          ? markdownToPlainText(raw)
-          : raw;
+      // Code blocks, formulae and link labels are part of the source.
+      return File(abs).readAsString();
     }
     return extractContent(abs, article.localMimeType, onProgress: onProgress);
   }

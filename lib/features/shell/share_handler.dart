@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../shared/providers/pipeline_provider.dart';
 import '../../shared/utils/app_log.dart';
 import 'dart:collection';
 import 'dart:developer' as developer;
@@ -13,14 +14,13 @@ import 'package:uuid/uuid.dart';
 
 import '../../data/models/passage.dart';
 import '../../data/models/source_platform.dart';
-import '../../shared/providers/pipeline_provider.dart';
 import '../../shared/providers/locale_provider.dart';
 import '../../shared/providers/passage_providers.dart';
 import '../../shared/providers/settings_providers.dart';
 import '../../shared/utils/url_helpers.dart';
 import '../../shared/utils/snackbar_helpers.dart';
 import '../../data/services/attachment_store.dart';
-import '../../data/services/local_file_importer.dart';
+import '../../data/services/note_importer.dart';
 import '../../data/services/local_image_importer.dart';
 import 'share_save_sheet.dart';
 
@@ -235,11 +235,13 @@ class _ShareHandlerState extends ConsumerState<ShareHandler>
     try {
       final result = await ShareSaveSheet.showImages(context, selected.length);
       if (result == null || !mounted) return;
-      final prepared = await LocalImageImporter().prepare(
+      final prepared = await NoteImporter().prepare(
         images: selected,
-        notes: result.notes,
-        fullText: result.mode == ShareSaveMode.fullText,
-        processImages: ref.read(imageUnderstandingServiceProvider) != null,
+        link: '',
+        title: '',
+        customTitle: false,
+        text: result.notes,
+        tags: const [],
       );
       await ref.read(articlesProvider.notifier).add(prepared);
       if (mounted) showAppSnackBar(context, message: s.savedProcessing);
@@ -259,15 +261,15 @@ class _ShareHandlerState extends ConsumerState<ShareHandler>
     _sheetOpen = true;
     try {
       showAppSnackBar(context, message: s.pdfExtracting);
-      final importer = LocalFileImporter();
-      final prepared = await importer.prepare(sourcePath: path);
-      if (prepared.content.trim().isEmpty) {
-        if (mounted) {
-          showAppSnackBar(context, message: s.pdfNoTextFound);
-        }
-        return;
-      }
-      await ref.read(articlesProvider.notifier).add(prepared.article);
+      final prepared = await NoteImporter().prepare(
+        link: '',
+        text: '',
+        title: '',
+        customTitle: false,
+        tags: const [],
+        documents: [(path: path, name: File(path).uri.pathSegments.last)],
+      );
+      await ref.read(articlesProvider.notifier).add(prepared);
       if (!mounted) return;
       showAppSnackBar(context, message: s.savedProcessing);
     } catch (e) {
@@ -349,7 +351,6 @@ class _ShareHandlerState extends ConsumerState<ShareHandler>
 
   Future<void> _saveShared(String cleaned, ShareSaveResult result) async {
     final s = ref.read(stringsProvider);
-    final fullText = result.mode == ShareSaveMode.fullText;
 
     final article = Article(
       id: const Uuid().v4(),
@@ -357,7 +358,6 @@ class _ShareHandlerState extends ConsumerState<ShareHandler>
       title: extractDomain(cleaned),
       source: SourcePlatform.fromUrl(cleaned),
       notes: result.notes,
-      isFullText: fullText,
       processingStatus: ProcessingStatus.pending,
     );
 

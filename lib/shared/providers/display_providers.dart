@@ -34,7 +34,9 @@ final filteredArticlesProvider = Provider<AsyncValue<List<Article>>>((ref) {
       final lower = query.toLowerCase();
       filtered = filtered.where((article) {
         return article.title.toLowerCase().contains(lower) ||
-            article.url.toLowerCase().contains(lower) ||
+            (article.hasSourceLink &&
+                article.url.toLowerCase().contains(lower)) ||
+            article.originalText.toLowerCase().contains(lower) ||
             article.notes.toLowerCase().contains(lower) ||
             article.retrievalText.toLowerCase().contains(lower) ||
             article.tags.any((tag) => tag.toLowerCase().contains(lower));

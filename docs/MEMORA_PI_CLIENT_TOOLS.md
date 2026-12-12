@@ -19,6 +19,21 @@ server capabilities or authenticated acceptance.
 
 See [current implementation](CURRENT_STATUS.md) and [documentation index](README.md).
 
+## Optional note editor v1 (development)
+
+The v4 client checks the model's existing device-tool capability and the separate
+`agent.noteEditor` descriptor. It requires version 1 and exactly `read_note`,
+`list_note_folders` and `propose_note`. An explicitly authorized turn sends
+`note_editing: true` with local knowledge enabled, web search disabled and no
+chat attachments. The ordinary wire format and clientTools descriptor stay
+unchanged. See [note review, storage and migration](NOTE_EDITOR.md).
+
+A read returns one bounded field and a run-scoped revision. An edit must carry
+a reference from this run and a matching revision. A proposal returns only
+status and protocol fields. The first successful proposal ends the run.
+`pending_review` indicates a device-local draft. Applying it requires the
+device's own confirmation UI. Neither messages nor tool output authorize a write.
+
 ## Legacy client prompt
 
 The Flutter asset `assets/prompts/chat/agent_system.txt` is sent only for a
@@ -30,10 +45,16 @@ hosted, attachment-free protocol-v3 run. At runtime it substitutes:
 - `langHint`: the configured answer-language instruction.
 
 The backend appends its device-tool policy and owns the tool schemas. Attachment
-runs never enable `local_knowledge`; BYOK continues to use the legacy local RAG
-path.
+runs keep device tools disabled. The current app uses hosted AI.
 
 ## Privacy and ownership
+
+On Android, ordinary `local_search` fuses on-device keyword and BGE vector
+rankings with reciprocal rank fusion. It never calls an embedding endpoint.
+Index inputs are published retrieval text, title and tags. Handwritten
+`notes` are excluded. The authorized note editor keeps its direct-match
+path. Missing, stale or incompatible vectors are ignored and keyword search
+remains available during indexing. No vectors are returned to the server.
 
 The Memora article vault is device-local, not account-partitioned. A newly
 signed-in account on the same device may deliberately start a new run against
@@ -41,8 +62,11 @@ that device vault. An existing run, opaque article reference, or receipt is
 bound to the immutable `(ownerUserId, ownerDeviceId, runId)` tuple, so account
 or device switching cannot take over earlier work.
 
-Only whitelisted memory evidence is returned to Pi. The client never returns
-the real article id, URL, notes, local path, tags, or attachment metadata.
+Ordinary tools return bounded published memory evidence and omit personal note
+text and local identifiers. In a separately authorized editor run the user may
+share specific handwritten text, page snapshots, summaries, URLs, tags, folder
+names and attachment counts with the hosted model. No tool exposes internal
+article identifiers, app file paths or attachment bytes as metadata.
 `article_ref` is random and run-scoped; it is removed before chat history, UI,
 or retrieval logs are persisted. A terminal answer maps validated `[n]`
 citations back to still-existing local article ids and then deletes the run's

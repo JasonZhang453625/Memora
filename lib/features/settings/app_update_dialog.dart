@@ -3,13 +3,32 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../shared/providers/app_update_provider.dart';
 import '../../shared/providers/locale_provider.dart';
+import '../../shared/utils/locale_strings.dart';
 import '../../shared/widgets/glass_surface.dart';
 
-Future<void> showAppUpdateDialog(BuildContext context) {
-  return showDialog<void>(
-    context: context,
-    builder: (_) => const AppUpdateDialog(),
-  );
+bool _isAppUpdateDialogOpen = false;
+
+bool get isAppUpdateDialogOpen => _isAppUpdateDialogOpen;
+
+Future<void> showAppUpdateDialog(
+  BuildContext context, {
+  bool? barrierDismissible,
+}) async {
+  if (_isAppUpdateDialogOpen) return;
+  final container = ProviderScope.containerOf(context, listen: false);
+  final isMandatory = container.read(appUpdateControllerProvider).isMandatory;
+  final allowDismiss = barrierDismissible ?? !isMandatory;
+
+  _isAppUpdateDialogOpen = true;
+  try {
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: allowDismiss,
+      builder: (_) => const AppUpdateDialog(),
+    );
+  } finally {
+    _isAppUpdateDialogOpen = false;
+  }
 }
 
 class AppUpdateDialog extends ConsumerWidget {
@@ -21,44 +40,84 @@ class AppUpdateDialog extends ConsumerWidget {
     final state = ref.watch(appUpdateControllerProvider);
     final check = state.check;
     final manifest = check?.manifest;
+    final artifact = state.effectiveArtifact;
+    final isMandatory = state.isMandatory;
+    final theme = Theme.of(context);
+    final maxContentHeight = (MediaQuery.sizeOf(context).height * 0.52).clamp(
+      200.0,
+      460.0,
+    );
 
-    return AlertDialog(
-      title: Text(s.newVersionAvailable),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (check != null && manifest != null) ...[
-              Text('${s.currentVersion}：v${check.currentVersion}'),
-              const SizedBox(height: 4),
-              Text(
-                '${s.latestVersion}：v${manifest.version} · '
-                '${_formatBytes(manifest.size)}',
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
-              if (manifest.releaseNotes.isNotEmpty) ...[
-                const SizedBox(height: 18),
-                Text(
-                  s.releaseNotes,
-                  style: Theme.of(context).textTheme.titleSmall,
-                ),
-                const SizedBox(height: 6),
-                ...manifest.releaseNotes.map(
-                  (note) => Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: Text('• $note'),
-                  ),
-                ),
-              ],
-            ],
-            const SizedBox(height: 18),
-            _UpdateProgress(state: state),
-          ],
+    return PopScope(
+      canPop: !isMandatory,
+      child: AlertDialog(
+        title: Text(
+          isMandatory ? s.mandatoryUpdateTitle : s.newVersionAvailable,
         ),
+        content: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 420,
+            maxHeight: maxContentHeight,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (isMandatory) ...[
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.errorContainer.withValues(
+                        alpha: 0.45,
+                      ),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      s.mandatoryUpdateNotice,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onErrorContainer,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                ],
+                if (check != null && manifest != null) ...[
+                  Text('${s.currentVersion}：v${check.currentVersion}'),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${s.latestVersion}：v${manifest.version} · '
+                    '${formatUpdateBytes(artifact?.size ?? manifest.size)}',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  if (manifest.releaseNotes.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    Text(
+                      s.releaseNotes,
+                      style: theme.textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 6),
+                    ...manifest.releaseNotes.map(
+                      (note) => Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Text('• $note'),
+                      ),
+                    ),
+                  ],
+                ],
+                const SizedBox(height: 16),
+                _UpdateProgress(state: state),
+              ],
+            ),
+          ),
+        ),
+        actions: _buildActions(context, ref, state),
       ),
-      actions: _buildActions(context, ref, state),
     );
   }
 
@@ -70,22 +129,35 @@ class AppUpdateDialog extends ConsumerWidget {
     final s = ref.read(stringsProvider);
     final controller = ref.read(appUpdateControllerProvider.notifier);
     final primary = Theme.of(context).colorScheme.primary;
+    final isMandatory = state.isMandatory;
+
     switch (state.phase) {
       case AppUpdatePhase.available:
         return [
-          GlassButton(
-            dimension: 40,
-            material: GlassMaterial.clear,
-            onPressed: () => Navigator.of(context).pop(),
-            child: Text(s.later),
-          ),
+          if (!isMandatory) ...[
+            GlassButton(
+              dimension: 40,
+              material: GlassMaterial.clear,
+              onPressed: () async {
+                await controller.skipCurrentVersion();
+                if (context.mounted) Navigator.of(context).pop();
+              },
+              child: Text(s.skipVersion),
+            ),
+            GlassButton(
+              dimension: 40,
+              material: GlassMaterial.clear,
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(s.later),
+            ),
+          ],
           GlassButton(
             dimension: 40,
             material: GlassMaterial.tinted,
             tintColor: primary,
             foregroundColor: Colors.white,
             onPressed: controller.startUpdate,
-            child: Text(s.updateNow),
+            child: Text(state.isCachedReady ? s.installNow : s.updateNow),
           ),
         ];
       case AppUpdatePhase.downloading:
@@ -95,19 +167,22 @@ class AppUpdateDialog extends ConsumerWidget {
             material: GlassMaterial.clear,
             onPressed: () async {
               await controller.cancelUpdate();
-              if (context.mounted) Navigator.of(context).pop();
+              if (!isMandatory && context.mounted) {
+                Navigator.of(context).pop();
+              }
             },
             child: Text(s.cancel),
           ),
         ];
       case AppUpdatePhase.awaitingInstallPermission:
         return [
-          GlassButton(
-            dimension: 40,
-            material: GlassMaterial.clear,
-            onPressed: () => Navigator.of(context).pop(),
-            child: Text(s.later),
-          ),
+          if (!isMandatory)
+            GlassButton(
+              dimension: 40,
+              material: GlassMaterial.clear,
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(s.later),
+            ),
           GlassButton(
             dimension: 40,
             material: GlassMaterial.tinted,
@@ -119,12 +194,13 @@ class AppUpdateDialog extends ConsumerWidget {
         ];
       case AppUpdatePhase.failed:
         return [
-          GlassButton(
-            dimension: 40,
-            material: GlassMaterial.clear,
-            onPressed: () => Navigator.of(context).pop(),
-            child: Text(s.later),
-          ),
+          if (!isMandatory)
+            GlassButton(
+              dimension: 40,
+              material: GlassMaterial.clear,
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(s.later),
+            ),
           GlassButton(
             dimension: 40,
             material: GlassMaterial.tinted,
@@ -142,33 +218,38 @@ class AppUpdateDialog extends ConsumerWidget {
         return const [];
     }
   }
-
-  static String _formatBytes(int bytes) {
-    final mib = bytes / (1024 * 1024);
-    return '${mib.toStringAsFixed(1)} MB';
-  }
 }
 
-class _UpdateProgress extends StatelessWidget {
+class _UpdateProgress extends ConsumerWidget {
   final AppUpdateState state;
 
   const _UpdateProgress({required this.state});
 
   @override
-  Widget build(BuildContext context) {
-    final container = ProviderScope.containerOf(context);
-    final s = container.read(stringsProvider);
+  Widget build(BuildContext context, WidgetRef ref) {
+    final s = ref.watch(stringsProvider);
+    final theme = Theme.of(context);
+
     switch (state.phase) {
       case AppUpdatePhase.downloading:
         final progress = state.downloadProgress;
+        final percentText = progress == null
+            ? s.downloadingUpdate
+            : '${s.downloadingUpdate} ${(progress * 100).round()}%';
+        final metricsText = _buildDownloadMetrics(state);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              progress == null
-                  ? s.downloadingUpdate
-                  : '${s.downloadingUpdate} ${(progress * 100).round()}%',
-            ),
+            Text(percentText),
+            if (metricsText != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                metricsText,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
             const SizedBox(height: 8),
             LinearProgressIndicator(value: progress),
           ],
@@ -181,15 +262,54 @@ class _UpdateProgress extends StatelessWidget {
         return Text(s.allowInstallDesc);
       case AppUpdatePhase.failed:
         return Text(
-          s.updateFailed,
-          style: TextStyle(color: Theme.of(context).colorScheme.error),
+          localizedUpdateError(s, state.errorCode),
+          style: TextStyle(color: theme.colorScheme.error),
         );
       case AppUpdatePhase.available:
+        if (state.errorCode != null) {
+          return Text(
+            localizedUpdateError(s, state.errorCode),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          );
+        }
+        if (state.isCachedReady) {
+          return Text(
+            s.updateReadyToInstall,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: const Color(0xFF2E9B62),
+              fontWeight: FontWeight.w600,
+            ),
+          );
+        }
+        return const SizedBox.shrink();
       case AppUpdatePhase.idle:
       case AppUpdatePhase.checking:
       case AppUpdatePhase.upToDate:
         return const SizedBox.shrink();
     }
+  }
+
+  String? _buildDownloadMetrics(AppUpdateState state) {
+    final parts = <String>[];
+    final downloaded = state.downloadedBytes;
+    final total = state.totalBytes;
+    if (downloaded != null && total != null && total > 0) {
+      parts.add('${formatUpdateBytes(downloaded)} / ${formatUpdateBytes(total)}');
+    } else if (downloaded != null && downloaded > 0) {
+      parts.add(formatUpdateBytes(downloaded));
+    }
+    final speed = state.bytesPerSecond;
+    if (speed != null && speed > 0) {
+      parts.add('${formatUpdateBytes(speed.round())}/s');
+    }
+    final eta = state.etaSeconds;
+    if (eta != null && eta > 0) {
+      parts.add('~${formatEta(eta)}');
+    }
+    if (parts.isEmpty) return null;
+    return parts.join(' · ');
   }
 }
 
@@ -212,4 +332,39 @@ class _BusyLabel extends StatelessWidget {
       ],
     );
   }
+}
+
+String formatUpdateBytes(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  if (bytes < 1024 * 1024) {
+    return '${(bytes / 1024).toStringAsFixed(0)} KB';
+  }
+  final mib = bytes / (1024 * 1024);
+  return '${mib.toStringAsFixed(1)} MB';
+}
+
+String formatEta(int seconds) {
+  if (seconds < 60) return '${seconds}s';
+  final minutes = seconds ~/ 60;
+  final remSeconds = seconds % 60;
+  return remSeconds == 0 ? '${minutes}m' : '${minutes}m ${remSeconds}s';
+}
+
+String localizedUpdateError(LocaleStrings s, String? errorCode) {
+  return switch (errorCode) {
+    'network-timeout' => s.updateErrorTimeout,
+    'insufficient-storage' => s.updateErrorStorage,
+    'verification-failed' => s.updateErrorVerification,
+    'signature-mismatch' => s.updateErrorSignature,
+    'manifest-signature-invalid' => s.updateErrorManifestSignature,
+    'install-cancelled' => s.updateErrorInstallCancelled,
+    'install-incompatible' => s.updateErrorInstallIncompatible,
+    'install-not-completed' => s.updateErrorInstallNotCompleted,
+    'install-permission-check-failed' ||
+    'permission-settings-failed' => s.updateErrorPermission,
+    'download-failed' => s.updateErrorDownload,
+    _ when errorCode != null && errorCode.startsWith('download-http-') =>
+      s.updateErrorDownload,
+    _ => s.updateFailed,
+  };
 }

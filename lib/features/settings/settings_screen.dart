@@ -32,17 +32,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final packageInfo = ref.watch(packageInfoProvider);
     final updateSubtitle = switch (updateState.phase) {
       AppUpdatePhase.checking => s.checkingForUpdates,
-      AppUpdatePhase.downloading =>
-        updateState.downloadProgress == null
-            ? s.downloadingUpdate
-            : '${s.downloadingUpdate} '
-                  '${(updateState.downloadProgress! * 100).round()}%',
+      AppUpdatePhase.downloading => _formatDownloadingSubtitle(
+        s.downloadingUpdate,
+        updateState,
+      ),
       AppUpdatePhase.verifying => s.verifyingUpdate,
       AppUpdatePhase.awaitingInstallPermission => s.allowInstallDesc,
       AppUpdatePhase.installing => s.installingUpdate,
-      AppUpdatePhase.failed when updateState.check != null => s.updateFailed,
+      AppUpdatePhase.failed when updateState.hasUpdate => localizedUpdateError(
+        s,
+        updateState.errorCode,
+      ),
       AppUpdatePhase.available =>
-        '${s.newVersionAvailable} v${updateState.check?.manifest.version ?? ''}',
+        updateState.isCachedReady
+            ? '${s.updateReadySubtitle} · v${updateState.check?.manifest.version ?? ''}'
+            : '${s.newVersionAvailable} v${updateState.check?.manifest.version ?? ''}',
       _ => packageInfo.maybeWhen(
         data: (info) => '${s.checkForUpdatesDesc} v${info.version}',
         orElse: () => s.checkForUpdatesDesc,
@@ -152,39 +156,54 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
+  String _formatDownloadingSubtitle(String label, AppUpdateState state) {
+    final parts = <String>[label];
+    final progress = state.downloadProgress;
+    if (progress != null) {
+      parts.add('${(progress * 100).round()}%');
+    }
+    final speed = state.bytesPerSecond;
+    if (speed != null && speed > 0) {
+      parts.add('${formatUpdateBytes(speed.round())}/s');
+    }
+    return parts.join(' · ');
+  }
+
   Future<void> _handleCheckForUpdates() async {
     final controller = ref.read(appUpdateControllerProvider.notifier);
     var state = ref.read(appUpdateControllerProvider);
-    if (state.check != null &&
+    if (state.phase == AppUpdatePhase.checking) {
+      return;
+    }
+    if (state.hasUpdate &&
         const {
           AppUpdatePhase.available,
           AppUpdatePhase.downloading,
           AppUpdatePhase.verifying,
           AppUpdatePhase.awaitingInstallPermission,
           AppUpdatePhase.installing,
+          AppUpdatePhase.failed,
         }.contains(state.phase)) {
-      await showDialog<void>(
-        context: context,
-        builder: (_) => const AppUpdateDialog(),
-      );
+      await showAppUpdateDialog(context);
       return;
     }
 
-    state = await controller.checkForUpdate();
+    state = await controller.checkForUpdate(manual: true);
     if (!mounted) return;
     final s = ref.read(stringsProvider);
     switch (state.phase) {
       case AppUpdatePhase.available:
-        await showDialog<void>(
-          context: context,
-          builder: (_) => const AppUpdateDialog(),
-        );
+        await showAppUpdateDialog(context);
         return;
       case AppUpdatePhase.upToDate:
         showAppSnackBar(context, message: s.alreadyLatest);
         return;
       case AppUpdatePhase.failed:
-        showAppSnackBar(context, message: s.updateCheckFailed);
+        final message = state.errorCode == 'network-timeout' ||
+                state.errorCode == 'manifest-signature-invalid'
+            ? localizedUpdateError(s, state.errorCode)
+            : s.updateCheckFailed;
+        showAppSnackBar(context, message: message);
         return;
       default:
         break;

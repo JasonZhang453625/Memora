@@ -18,9 +18,8 @@ class RetrievalComputeOutput {
 
 /// Runs retrieval computation in a background Isolate to avoid janking the UI.
 ///
-/// Network I/O (query embedding API call) and Hive reads happen on the main
-/// thread. All CPU work — cosine similarity loop, keyword scoring, RRF
-/// fusion — executes in the spawned Isolate.
+/// The caller supplies the query vector and Hive records. Cosine similarity,
+/// keyword scoring and RRF fusion execute in the spawned isolate.
 ///
 /// All parameters use only cross-isolate-safe types (String, int, double,
 /// bool, null, and nested Lists/Maps thereof). Custom objects are not

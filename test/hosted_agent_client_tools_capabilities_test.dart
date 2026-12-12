@@ -37,6 +37,25 @@ void main() {
     },
   };
 
+  test(
+    'note editing requires v4 and a complete independent note editor contract',
+    () {
+      final json = payload();
+      final agent = json['agent'] as Map;
+      final tools = ['read_note', 'list_note_folders', 'propose_note'];
+      agent['noteEditor'] = {'available': true, 'version': 1, 'tools': tools};
+      expect(HostedAiCapabilities.fromJson(json).noteEditorAvailable, isFalse);
+      agent['protocolVersion'] = 4;
+      expect(HostedAiCapabilities.fromJson(json).noteEditorAvailable, isTrue);
+      tools.add('direct_write');
+      expect(HostedAiCapabilities.fromJson(json).noteEditorAvailable, isFalse);
+      tools.removeLast();
+      tools.removeLast();
+      expect(HostedAiCapabilities.fromJson(json).noteEditorAvailable, isFalse);
+      expect(HostedAiCapabilities.fromJson(json).agentClientTools, isNotNull);
+    },
+  );
+
   test('accepts the exact protocol-v3 client-tools contract', () {
     final parsed = HostedAiCapabilities.fromJson(payload());
     final tools = hostedAgentClientToolsForModel(parsed, 'mimo-v2.5');

@@ -1,5 +1,7 @@
 import 'package:hive/hive.dart';
 
+import '../services/note_editor.dart';
+import '../services/agent_client_tool_store.dart';
 import '../models/chat_attachment.dart';
 import '../models/chat_message_record.dart';
 import '../models/chat_thread.dart';
@@ -544,7 +546,25 @@ class HiveChatRepository implements ChatRepository, ClientToolChatRepository {
 
   @override
   Future<void> deleteMessage(String id) {
-    return _serializeThreadMutation<void>(() => _requireMessages().delete(id));
+    return _serializeThreadMutation<void>(() async {
+      final messages = _requireMessages();
+      final record = messages.get(id);
+      if (record != null &&
+          record.usesDeviceClientTools &&
+          record.aiRunOwnerUserId != null &&
+          record.aiRunOwnerDeviceId != null &&
+          record.aiRunId != null) {
+        final editor = await NoteEditor.open(
+          AgentToolRunBinding(
+            ownerUserId: record.aiRunOwnerUserId!,
+            ownerDeviceId: record.aiRunOwnerDeviceId!,
+            runId: record.aiRunId!,
+          ),
+        );
+        if (editor.belongsToThread(record.threadId)) await editor.forgetRun();
+      }
+      await messages.delete(id);
+    });
   }
 
   @override
@@ -866,6 +886,7 @@ class HiveChatRepository implements ChatRepository, ClientToolChatRepository {
     capture(messages.values.where((message) => message.threadId == id));
     await store(dataDeleted: false);
     await threads.delete(id);
+    await NoteEditor.forgetThread(id);
     final messageEntries = messages
         .toMap()
         .entries
@@ -966,6 +987,7 @@ class HiveChatRepository implements ChatRepository, ClientToolChatRepository {
       ),
     );
     await threads.delete(id);
+    await NoteEditor.forgetThread(id);
 
     // Re-scan after the thread is gone. A message write that began before the
     // tombstone may have completed while its thread still existed; after this

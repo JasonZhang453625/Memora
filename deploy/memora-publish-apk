@@ -23,9 +23,12 @@ validate_release() {
   local expected_size="$3"
   local incoming="$INCOMING_ROOT/$version"
   local apk="$incoming/app-release.apk"
+  local arm64_apk="$incoming/app-arm64-v8a-release.apk"
   local manifest="$incoming/latest.json"
   local server_url="https://api.memora.wang/downloads/android/releases/v$version/Memora-v$version.apk"
-  local github_url="https://github.com/JasonZhang453625/Article-Hub/releases/download/v$version/app-release.apk"
+  local github_url="https://github.com/JasonZhang453625/memora/releases/download/v$version/app-release.apk"
+  local arm64_server_url="https://api.memora.wang/downloads/android/releases/v$version/Memora-v$version-arm64-v8a.apk"
+  local arm64_github_url="https://github.com/JasonZhang453625/memora/releases/download/v$version/app-arm64-v8a-release.apk"
   local major minor patch version_code
   IFS='.' read -r major minor patch <<< "$version"
   (( 10#$minor <= 99 && 10#$patch <= 99 )) || {
@@ -76,6 +79,27 @@ validate_release() {
       and .serverUrl == $server_url
       and .githubUrl == $github_url' \
     "$manifest" >/dev/null
+
+  # If the manifest advertises an arm64-v8a split APK, validate its bytes and URLs too.
+  if jq -e '.abis["arm64-v8a"] != null' "$manifest" >/dev/null; then
+    [[ -f "$arm64_apk" ]] || {
+      echo "manifest declares arm64-v8a artifact but $arm64_apk is missing" >&2
+      exit 66
+    }
+    local arm64_sha256 arm64_size
+    arm64_sha256=$(sha256sum "$arm64_apk" | awk '{print $1}')
+    arm64_size=$(stat -c '%s' "$arm64_apk")
+    jq -e \
+      --arg sha256 "$arm64_sha256" \
+      --argjson size "$arm64_size" \
+      --arg server_url "$arm64_server_url" \
+      --arg github_url "$arm64_github_url" \
+      '.abis["arm64-v8a"].sha256 == $sha256
+        and .abis["arm64-v8a"].size == $size
+        and .abis["arm64-v8a"].serverUrl == $server_url
+        and .abis["arm64-v8a"].githubUrl == $github_url' \
+      "$manifest" >/dev/null
+  fi
 }
 
 command="${1:-}"
@@ -104,6 +128,9 @@ case "$command" in
     if [[ ! -e "$incoming/app-release.apk" && -f "$ROOT/latest.apk" ]]; then
       cp --reflink=auto -- "$ROOT/latest.apk" "$incoming/app-release.apk"
     fi
+    if [[ ! -e "$incoming/app-arm64-v8a-release.apk" && -f "$ROOT/latest-arm64-v8a.apk" ]]; then
+      cp --reflink=auto -- "$ROOT/latest-arm64-v8a.apk" "$incoming/app-arm64-v8a-release.apk"
+    fi
     ;;
 
   verify)
@@ -123,9 +150,13 @@ case "$command" in
     release_dir="$ROOT/releases/v$version"
     release_name="Memora-v$version.apk"
     release_apk="$release_dir/$release_name"
+    arm64_incoming="$incoming/app-arm64-v8a-release.apk"
+    arm64_name="Memora-v$version-arm64-v8a.apk"
+    arm64_apk="$release_dir/$arm64_name"
     temp_manifest="$ROOT/.latest.json.$$"
     temp_latest_link="$ROOT/.latest.apk.$$"
     temp_legacy_link="$ROOT/.app-release.apk.$$"
+    temp_arm64_link="$ROOT/.latest-arm64-v8a.apk.$$"
 
     install -d -m 0755 "$ROOT/releases" "$release_dir"
     if [[ -e "$release_apk" ]]; then
@@ -138,16 +169,35 @@ case "$command" in
       install -m 0644 "$incoming/app-release.apk" "$release_apk"
     fi
 
-    trap 'rm -f "$temp_manifest" "$temp_latest_link" "$temp_legacy_link"' EXIT
+    has_arm64=false
+    if [[ -f "$arm64_incoming" ]]; then
+      has_arm64=true
+      incoming_arm64_sha256=$(sha256sum "$arm64_incoming" | awk '{print $1}')
+      if [[ -e "$arm64_apk" ]]; then
+        existing_arm64_sha256=$(sha256sum "$arm64_apk" | awk '{print $1}')
+        [[ "$existing_arm64_sha256" == "$incoming_arm64_sha256" ]] || {
+          echo "refusing to overwrite immutable release $arm64_apk" >&2
+          exit 66
+        }
+      else
+        install -m 0644 "$arm64_incoming" "$arm64_apk"
+      fi
+    fi
+
+    trap 'rm -f "$temp_manifest" "$temp_latest_link" "$temp_legacy_link" "$temp_arm64_link"' EXIT
     install -m 0644 "$incoming/latest.json" "$temp_manifest"
     ln -s "releases/v$version/$release_name" "$temp_latest_link"
     ln -s "releases/v$version/$release_name" "$temp_legacy_link"
+    if [[ "$has_arm64" == true ]]; then
+      ln -s "releases/v$version/$arm64_name" "$temp_arm64_link"
+      mv -Tf "$temp_arm64_link" "$ROOT/latest-arm64-v8a.apk"
+    fi
 
     mv -Tf "$temp_latest_link" "$ROOT/latest.apk"
     mv -Tf "$temp_legacy_link" "$ROOT/app-release.apk"
     mv -f "$temp_manifest" "$ROOT/latest.json"
     trap - EXIT
-    rm -f "$incoming/app-release.apk" "$incoming/latest.json"
+    rm -f "$incoming/app-release.apk" "$incoming/app-arm64-v8a-release.apk" "$incoming/latest.json"
     rmdir --ignore-fail-on-non-empty "$incoming"
     ;;
 

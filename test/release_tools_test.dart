@@ -65,4 +65,47 @@ void main() {
       expect(valid(), isFalse);
     },
   );
+
+  test(
+    'release verification validates arm64-v8a split APK assets when declared in manifest',
+    () {
+      final sha = 'a' * 64;
+      final arm64Sha = 'b' * 64;
+      final manifest = {
+        'version': '2.6.0',
+        'size': 1234,
+        'sha256': sha,
+        'abis': {
+          'arm64-v8a': {'size': 600, 'sha256': arm64Sha},
+        },
+      };
+      final arm64Apk = <String, dynamic>{
+        'name': 'app-arm64-v8a-release.apk',
+        'state': 'uploaded',
+        'size': 600,
+        'digest': 'sha256:$arm64Sha',
+      };
+      final release = {
+        'tag_name': 'v2.6.0',
+        'draft': false,
+        'prerelease': false,
+        'assets': [
+          {
+            'name': 'app-release.apk',
+            'state': 'uploaded',
+            'size': 1234,
+            'digest': 'sha256:$sha',
+          },
+          {'name': 'app-release.apk.sha256', 'state': 'uploaded'},
+          arm64Apk,
+          {'name': 'app-arm64-v8a-release.apk.sha256', 'state': 'uploaded'},
+          {'name': 'latest.json', 'state': 'uploaded'},
+        ],
+      };
+
+      expect(verifier.matchesRelease(release, manifest, '2.6.0'), isTrue);
+      arm64Apk['digest'] = 'sha256:wrong';
+      expect(verifier.matchesRelease(release, manifest, '2.6.0'), isFalse);
+    },
+  );
 }

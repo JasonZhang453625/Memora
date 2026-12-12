@@ -105,6 +105,7 @@ typedef RagHostedChatRunStream =
       required HostedChatLanguage language,
       required bool webSearch,
       required bool localKnowledge,
+      bool noteEditing,
       List<String>? enabledSkills,
       required List<AiTextAttachmentInput> attachments,
       required List<AiFileAttachmentInput> files,
@@ -147,6 +148,7 @@ class RagConversationRequest {
   /// When true (and a web search backend is configured), local retrieval and
   /// live web search run together and both may contribute evidence.
   final bool webSearch;
+  final bool noteEditing;
   final int contextTokenBudget;
   final int contextWindowTokens;
   final AiThinkingLevel thinkingLevel;
@@ -173,6 +175,7 @@ class RagConversationRequest {
     required this.languageHint,
     this.rewriteLanguage = HostedTaskRewriteLanguage.followQuestion,
     this.webSearch = false,
+    this.noteEditing = false,
     this.contextTokenBudget = 2200,
     this.contextWindowTokens = ChatContextWindow.defaultContextWindowTokens,
     this.thinkingLevel = AiThinkingLevel.none,
@@ -838,6 +841,7 @@ class RagConversationService {
         maxTokens: maxTokens,
         webSearch: request.webSearch,
         localKnowledge: _agentClientToolsEnabled,
+        noteEditing: request.noteEditing,
         knowledgeMode: knowledgeMode,
         hostedKnowledgeMode: request.knowledgeOnly
             ? HostedChatKnowledgeMode.only
@@ -1136,6 +1140,7 @@ class RagConversationService {
     required int maxTokens,
     required bool webSearch,
     required bool localKnowledge,
+    bool noteEditing = false,
     String? knowledgeMode,
     required HostedChatKnowledgeMode hostedKnowledgeMode,
     required HostedChatLength hostedLength,
@@ -1169,7 +1174,8 @@ class RagConversationService {
         knowledgeMode: hostedKnowledgeMode,
         length: hostedLength,
         language: hostedLanguage,
-        webSearch: webSearch && !hasPrivateEvidence,
+        webSearch: webSearch && !hasPrivateEvidence && !noteEditing,
+        noteEditing: noteEditing,
         localKnowledge: localKnowledge,
         enabledSkills: enabledSkills,
         attachments: textAttachments,

@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9FE3E0"/>
+      <stop offset="1" stop-color="#6FB6E8"/>
+    </linearGradient>
+  </defs>
+  <rect width="200" height="200" fill="url(#bg)"/>
+  <circle cx="40" cy="42" r="20" fill="#FFFFFF" opacity="0.3"/>
+  <circle cx="168" cy="70" r="9" fill="#FFFFFF" opacity="0.3"/>
+  <!-- scarf behind face -->
+  <path d="M48 168 Q100 196 152 168 L162 200 H38 Z" fill="#FFD166"/>
+  <!-- ears -->
+  <path d="M34 86 L50 22 Q54 14 62 20 L98 54 Z" fill="#F26B2B"/>
+  <path d="M166 86 L150 22 Q146 14 138 20 L102 54 Z" fill="#F26B2B"/>
+  <path d="M50 68 L56 38 L80 58 Z" fill="#3B2A33"/>
+  <path d="M150 68 L144 38 L120 58 Z" fill="#3B2A33"/>
+  <!-- head -->
+  <path d="M28 96 Q26 62 62 56 Q100 48 138 56 Q174 62 172 96 Q170 134 100 172 Q30 134 28 96 Z" fill="#F26B2B"/>
+  <!-- white cheeks -->
+  <path d="M30 104 Q56 140 100 172 Q144 140 170 104 Q146 124 118 122 Q100 128 82 122 Q54 124 30 104 Z" fill="#FFF6EA"/>
+  <!-- eyes -->
+  <ellipse cx="71" cy="98" rx="8.5" ry="11" fill="#2B2230" transform="rotate(12 71 98)"/>
+  <ellipse cx="129" cy="98" rx="8.5" ry="11" fill="#2B2230" transform="rotate(-12 129 98)"/>
+  <circle cx="74" cy="93.5" r="3.4" fill="#FFFFFF"/>
+  <circle cx="132" cy="93.5" r="3.4" fill="#FFFFFF"/>
+  <!-- brows -->
+  <path d="M58 82 Q70 76 82 82 M118 82 Q130 76 142 82" stroke="#B4481A" stroke-width="3.5" stroke-linecap="round" fill="none"/>
+  <!-- nose + smile -->
+  <ellipse cx="100" cy="148" rx="8" ry="5.5" fill="#2B2230"/>
+  <ellipse cx="97.5" cy="146" rx="2.4" ry="1.5" fill="#FFFFFF" opacity="0.7"/>
+  <path d="M100 153 V157 M100 157 Q93 163 86 158 M100 157 Q107 163 114 158" stroke="#2B2230" stroke-width="2.5" stroke-linecap="round" fill="none"/>
+  <circle cx="52" cy="120" r="8" fill="#FF8FA3" opacity="0.45"/>
+  <circle cx="148" cy="120" r="8" fill="#FF8FA3" opacity="0.45"/>
+  <!-- scarf front knot -->
+  <path d="M60 176 Q100 192 140 176 L146 192 Q100 206 54 192 Z" fill="#FFB703"/>
+  <path d="M120 188 L132 214 L116 212 Z" fill="#FFB703"/>
+  <circle cx="82" cy="186" r="2.4" fill="#FFFFFF" opacity="0.7"/>
+  <circle cx="102" cy="190" r="2.4" fill="#FFFFFF" opacity="0.7"/>
+</svg>

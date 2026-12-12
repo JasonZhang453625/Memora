@@ -1,4 +1,14 @@
 import 'dart:async';
+import 'dart:typed_data';
+import 'package:hive/hive.dart';
+import 'package:memora/data/models/ai_file_attachment_input.dart';
+import 'package:memora/data/models/ai_image_input.dart';
+import 'package:memora/data/models/ai_text_attachment_input.dart';
+import 'package:memora/data/services/agent_client_tool_store.dart';
+import 'package:memora/data/services/auth_service.dart';
+import 'package:memora/data/services/hosted_ai_capabilities.dart';
+import 'package:memora/data/services/note_editor.dart';
+import 'package:memora/shared/providers/auth_provider.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,13 +16,11 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:memora/data/models/chat_message_record.dart';
 import 'package:memora/data/models/chat_thread.dart';
-import 'package:memora/data/models/memory_document.dart';
 import 'package:memora/data/models/passage.dart';
 import 'package:memora/data/models/settings.dart';
 import 'package:memora/data/models/source_platform.dart';
 import 'package:memora/data/repositories/article_repository.dart';
 import 'package:memora/data/repositories/chat_repository.dart';
-import 'package:memora/data/services/processing_pipeline.dart';
 import 'package:memora/data/services/hosted_agent_service.dart';
 import 'package:memora/data/services/hosted_ai_service.dart';
 import 'package:memora/data/services/prompt_service.dart';
@@ -93,6 +101,227 @@ void main() {
     return chatRepository;
   }
 
+  testWidgets(
+    'editing from the plus menu grants one hosted turn and draws a real review card',
+    (tester) async {
+      Hive.registerAdapter(ChatThreadAdapter());
+      Hive.registerAdapter(ChatMessageRecordAdapter());
+      await Hive.openBox<ChatThread>(
+        HiveChatRepository.threadsBoxName,
+        bytes: Uint8List(0),
+      );
+      await Hive.openBox<ChatMessageRecord>(
+        HiveChatRepository.messagesBoxName,
+        bytes: Uint8List(0),
+      );
+      await Hive.openBox<Map>(
+        HiveChatRepository.deletionsBoxName,
+        bytes: Uint8List(0),
+      );
+      await Hive.openBox<String>(NoteEditor.boxName, bytes: Uint8List(0));
+      addTearDown(Hive.close);
+      const session = AuthSession(
+        accessToken: '',
+        refreshToken: '',
+        refreshTokenExpiresAt: null,
+        user: AuthUser(
+          id: 'local-user',
+          email: '',
+          displayName: null,
+          status: 'active',
+          plan: 'free',
+          storageUsedBytes: '0',
+        ),
+        device: AuthDevice(
+          id: 'local-device',
+          userId: 'local-user',
+          deviceName: '',
+          platform: 'android',
+          appVersion: null,
+        ),
+      );
+      const tools = HostedAgentClientToolsCapabilities(
+        version: 1,
+        models: [AppSettings.defaultHostedTextModel],
+        tools: {'local_search', 'read_article'},
+        noteEditorAvailable: true,
+        maxTotalCalls: 6,
+        maxLocalSearchCalls: 4,
+        maxReadArticleCalls: 4,
+        maxResultBytes: 65536,
+        leaseSeconds: 60,
+        waitSeconds: 600,
+        wallSeconds: 900,
+        localSearch: HostedAgentLocalSearchLimits(
+          maxResults: 5,
+          maxSnippetsPerResult: 2,
+          maxResultBytes: 16384,
+          maxResultTokens: 1200,
+        ),
+        readArticle: HostedAgentClientToolResultLimits(
+          maxResultBytes: 24576,
+          maxResultTokens: 4000,
+        ),
+      );
+      const capabilities = HostedAiCapabilities(
+        chatModels: [AppSettings.defaultHostedTextModel],
+        summaryModels: [],
+        visionModels: [],
+        agentAvailable: true,
+        agentProtocolVersion: 4,
+        agentClientTools: tools,
+      );
+      final turns = <bool>[];
+      final granted = <bool>[];
+      final conversation = RagConversationService(
+        agentClientToolsEnabled: true,
+        retrieve: (query, articles) async => fail('use device tools'),
+        complete:
+            ({
+              required String systemPrompt,
+              required String userMessage,
+              List<Map<String, String>> history = const [],
+              double temperature = 0.3,
+              int maxTokens = 800,
+            }) async => fail('use v4'),
+        hostedChatRunStream:
+            ({
+              required String question,
+              required List<Map<String, dynamic>> history,
+              required HostedChatKnowledgeMode knowledgeMode,
+              required HostedChatLength length,
+              required HostedChatLanguage language,
+              required bool webSearch,
+              required bool localKnowledge,
+              bool noteEditing = false,
+              List<String>? enabledSkills,
+              required List<AiTextAttachmentInput> attachments,
+              required List<AiFileAttachmentInput> files,
+              required List<AiImageInput> images,
+              void Function(HostedAgentEvent event)? onEvent,
+              FutureOr<void> Function(String runId)? onRunCreated,
+              required String idempotencyKey,
+            }) async* {
+              turns.add(noteEditing);
+              final runId = 'test-run-${turns.length}';
+              await onRunCreated!(runId);
+              final editor = await NoteEditor.open(
+                AgentToolRunBinding(
+                  ownerUserId: session.user.id,
+                  ownerDeviceId: session.device.id,
+                  runId: runId,
+                ),
+              );
+              granted.add(editor.enabled);
+              if (noteEditing && localKnowledge && !webSearch) {
+                await editor.execute(
+                  tool: 'propose_note',
+                  callId: 'create-note',
+                  args: {
+                    'action': 'create',
+                    'title': '第一条研究笔记',
+                    'operations': [
+                      {'type': 'set', 'field': 'text', 'text': '先核对样本区间。'},
+                    ],
+                  },
+                  articles: [],
+                  folders: [],
+                  refs: AgentClientToolStore(),
+                  maxBytes: 24576,
+                  maxTokens: 4000,
+                );
+                yield 'Review your draft.';
+              } else {
+                yield 'Ordinary reply';
+              }
+            },
+        saveLog: (_) async {},
+        promptService: _TestChatPromptService(),
+      );
+      final repository = HiveChatRepository();
+      await repository.init();
+      final vault = _InMemoryArticleRepository([]);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            hiveInitProvider.overrideWith((ref) => Completer<void>().future),
+            languageIndexProvider.overrideWithValue(1),
+            currentSessionProvider.overrideWithValue(session),
+            chatWebSearchEnabledProvider.overrideWith((ref) => true),
+            settingsProvider.overrideWith(
+              (ref) => _TestSettingsNotifier(
+                ref,
+                AppSettings(chatKnowledgeSourceIndex: 1),
+              ),
+            ),
+            chatRepositoryProvider.overrideWith((ref) async => repository),
+            articleRepositoryProvider.overrideWith((ref) async => vault),
+            hostedAiCapabilitiesProvider.overrideWith(
+              (ref) async => capabilities,
+            ),
+            hostedAgentClientToolsCapabilitiesProvider.overrideWithValue(tools),
+            hostedAgentServiceProvider.overrideWithValue(
+              HostedAgentService(
+                getSession: () => session,
+                refreshSession: () async => null,
+                model: AppSettings.defaultHostedTextModel,
+              ),
+            ),
+            chatAiGatewayProvider.overrideWithValue(
+              HostedAiService(
+                getSession: () => session,
+                refreshSession: () async => null,
+                model: AppSettings.defaultHostedTextModel,
+                purpose: HostedAiPurpose.chat,
+              ),
+            ),
+            ragConversationServiceProvider.overrideWithValue(conversation),
+          ],
+          child: const MaterialApp(home: ChatScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('chat-tools-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('编辑笔记'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('仅本轮允许'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('本轮编辑笔记'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '请新建研究笔记');
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await tester.pumpAndSettle();
+      expect(turns, [true]);
+      expect(granted, [true]);
+      expect(find.text('确认创建'), findsOneWidget);
+      expect(find.text('Review your draft.'), findsNothing);
+      expect(find.textContaining('本轮编辑笔记'), findsNothing);
+      expect(vault.getAll(), isEmpty);
+      await tester.ensureVisible(find.text('拒绝'));
+      await tester.tap(find.text('拒绝'));
+      await tester.pumpAndSettle();
+      expect(find.text('已拒绝 · 未写入'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '再解释一下');
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await tester.pumpAndSettle();
+      expect(turns, [true, false]);
+      expect(granted, [true, false]);
+      expect(vault.getAll(), isEmpty);
+      final thread = repository.getThreads().single;
+      final messages = repository.getMessages(thread.id);
+      expect(
+        messages
+            .where((m) => m.role == ChatMessageRole.assistant)
+            .first
+            .privateEvidenceUsed,
+        isTrue,
+      );
+      await tester.pumpWidget(const SizedBox());
+      await repository.deleteThread(thread.id);
+      expect(Hive.box<String>(NoteEditor.boxName).isEmpty, isTrue);
+    },
+  );
+
   testWidgets('empty knowledge base shows process-articles prompt', (
     tester,
   ) async {
@@ -142,7 +371,10 @@ void main() {
     await tester.tap(find.byIcon(Icons.send_rounded));
     await tester.pump(const Duration(milliseconds: 150));
 
-    expect(find.textContaining('Please sign in to use Memora AI'), findsOneWidget);
+    expect(
+      find.textContaining('Please sign in to use Memora AI'),
+      findsOneWidget,
+    );
   });
 
   testWidgets(
@@ -215,9 +447,7 @@ void main() {
     await pumpChat(
       tester,
       articles: [],
-      settings: AppSettings(
-        chatKnowledgeSourceIndex: 1,
-      ),
+      settings: AppSettings(chatKnowledgeSourceIndex: 1),
       conversation: conversation,
     );
 
@@ -270,9 +500,7 @@ void main() {
     await pumpChat(
       tester,
       articles: [],
-      settings: AppSettings(
-        chatKnowledgeSourceIndex: 1,
-      ),
+      settings: AppSettings(chatKnowledgeSourceIndex: 1),
       conversation: conversation,
     );
 
@@ -332,9 +560,7 @@ void main() {
         tester,
         articles: [],
         languageIndex: 1,
-        settings: AppSettings(
-          chatKnowledgeSourceIndex: 1,
-        ),
+        settings: AppSettings(chatKnowledgeSourceIndex: 1),
         conversation: conversation,
       );
 
@@ -430,9 +656,7 @@ void main() {
       await pumpChat(
         tester,
         articles: [],
-        settings: AppSettings(
-          chatKnowledgeSourceIndex: 1,
-        ),
+        settings: AppSettings(chatKnowledgeSourceIndex: 1),
         conversation: conversation,
       );
 
@@ -477,9 +701,7 @@ void main() {
       await pumpChat(
         tester,
         articles: [],
-        settings: AppSettings(
-          chatKnowledgeSourceIndex: 0,
-        ),
+        settings: AppSettings(chatKnowledgeSourceIndex: 0),
         conversation: conversation,
       );
 
@@ -546,9 +768,7 @@ void main() {
             privateEvidenceUsed: true,
           ),
         ],
-        settings: AppSettings(
-          chatKnowledgeSourceIndex: 0,
-        ),
+        settings: AppSettings(chatKnowledgeSourceIndex: 0),
         conversation: conversation,
       );
 
@@ -620,9 +840,7 @@ void main() {
             status: ChatMessageStatus.interrupted,
           ),
         ],
-        settings: AppSettings(
-          chatKnowledgeSourceIndex: 1,
-        ),
+        settings: AppSettings(chatKnowledgeSourceIndex: 1),
         conversation: conversation,
         webSearchEnabled: true,
       );
@@ -1122,9 +1340,7 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('chat-sidebar-button')));
     await tester.pumpAndSettle();
-    await tester.tap(
-      find.byKey(const ValueKey('chat-thread-animated-older')),
-    );
+    await tester.tap(find.byKey(const ValueKey('chat-thread-animated-older')));
     await tester.pump();
 
     // The conversation does not change underneath the closing drawer.
@@ -1264,10 +1480,11 @@ void main() {
           ),
           // No-op sync layer: article.add() enqueues a cloud mutation.
           syncMutationProvider.overrideWith((ref) => _NoopSyncMutation()),
-          // Fake pipeline: records the answer as full-text memory immediately.
-          processingPipelineProvider.overrideWith((ref) {
-            return _FakeProcessingPipeline(ref.read(articlesProvider.notifier));
-          }),
+          processingPipelineProvider.overrideWith(
+            (_) => throw StateError(
+              'A saved chat answer must not start AI processing',
+            ),
+          ),
         ],
         child: const MaterialApp(home: ChatScreen()),
       ),
@@ -1313,10 +1530,12 @@ void main() {
     expect(
       articles.any((a) => a.url == 'memora://chat/a1'),
       isTrue,
-      reason: 'saving an answer must create a full-text memory article',
+      reason: 'saving an answer must preserve its text in a note',
     );
     final saved = articles.firstWhere((a) => a.url == 'memora://chat/a1');
-    expect(saved.isFullText, isTrue);
+    expect(saved.isFullText, isFalse);
+    expect(saved.notes, isNotEmpty);
+    expect(saved.memory, isNull);
     expect(saved.processingStatus, ProcessingStatus.completed);
     // No question text on this record, so the app title is the fallback.
     expect(saved.title, 'Memora');
@@ -1405,34 +1624,6 @@ class _NoopSyncMutation extends SyncMutationService {
     int? baseEntityRevision,
     Map<String, dynamic>? basePayload,
   }) async {}
-}
-
-/// Pipeline double for the save-answer test: records the injected content as
-/// a completed full-text memory without touching AI/embedding services.
-class _FakeProcessingPipeline extends ProcessingPipeline {
-  _FakeProcessingPipeline(ArticlesNotifier articles)
-    : super(
-        articles: articles,
-        getSettings: () => null,
-        getFolders: () => const [],
-      );
-
-  @override
-  Future<Article?> processFile(
-    Article article,
-    String content, {
-    bool fullText = false,
-    String? fullTextFormat,
-    MemoryGeneration? fullTextGeneration,
-  }) async {
-    return article.copyWith(
-      memory: MemoryDocument.fullText(body: content, format: 'plain'),
-      isFullText: true,
-      processingStatus: ProcessingStatus.completed,
-      processingStage: Article.clearValue,
-      lastProcessedAt: DateTime.now(),
-    );
-  }
 }
 
 class _InMemoryChatRepository implements ChatRepository {

@@ -31,10 +31,14 @@ case "$1" in
     expected=$(sha256sum deploy/memora-publish-apk | cut -d' ' -f1)
     timed prepare "${ssh_args[@]}" "$remote" \
       "echo '$expected  $publisher' | sha256sum -c - && $publisher prepare $VERSION"
+    transfer_files=(.release/app-release.apk .release/latest.json)
+    if [[ -f .release/app-arm64-v8a-release.apk ]]; then
+      transfer_files+=(.release/app-arm64-v8a-release.apk)
+    fi
     for attempt in 1 2 3; do
-      if timed "transfer $attempt" timeout --kill-after=15s 360s rsync -rt --partial --stats \
+      if timed "transfer $attempt" timeout --kill-after=15s 480s rsync -rt --partial --stats \
         --ignore-times --no-whole-file --block-size=1024 --timeout=80 -e "$transport" \
-        .release/app-release.apk .release/latest.json \
+        "${transfer_files[@]}" \
         "$remote:.memora-apk-incoming/$VERSION/"; then break; fi
       if (( attempt == 3 )); then exit 1; fi
       sleep 5

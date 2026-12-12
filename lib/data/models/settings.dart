@@ -104,6 +104,12 @@ class AppSettings {
   /// manual sync via the account screen runs.
   bool cloudSyncEnabled;
 
+  /// Selected built-in avatar preset id; empty means the default avatar.
+  String avatarId;
+
+  /// Local display name used when signed out; empty means default title.
+  String localDisplayName;
+
   AppSettings({
     this.fontSize = 14.0,
     this.webZoomPercent = 100,
@@ -123,6 +129,8 @@ class AppSettings {
     this.firstLaunchMs,
     this.totalTokensUsed = 0,
     this.cloudSyncEnabled = false,
+    this.avatarId = '',
+    this.localDisplayName = '',
     List<String>? sourcePlatformOrder,
     List<String>? hiddenSourcePlatforms,
   }) : sourcePlatformOrder = normalizeSourcePlatformOrder(
@@ -132,14 +140,41 @@ class AppSettings {
          hiddenSourcePlatforms ?? const [],
        );
 
+  static const List<String> _legacyDefaultSourcePlatformOrder = [
+    'wechat',
+    'zhihu',
+    'web',
+    'x',
+    'bilibili',
+    'xiaohongshu',
+    'chatgpt',
+    'youtube',
+    'reddit',
+    'local',
+  ];
+
   static List<String> get defaultSourcePlatformOrder =>
       SourcePlatform.values.map((platform) => platform.name).toList();
 
   static List<String> normalizeSourcePlatformOrder(Iterable<String> order) {
+    final raw = order.toList(growable: false);
+    if (raw.length == _legacyDefaultSourcePlatformOrder.length) {
+      var isLegacyDefault = true;
+      for (var i = 0; i < raw.length; i++) {
+        if (raw[i] != _legacyDefaultSourcePlatformOrder[i]) {
+          isLegacyDefault = false;
+          break;
+        }
+      }
+      if (isLegacyDefault) {
+        return defaultSourcePlatformOrder;
+      }
+    }
+
     final validNames = defaultSourcePlatformOrder;
     final normalized = <String>[];
 
-    for (final name in order) {
+    for (final name in raw) {
       if (validNames.contains(name) && !normalized.contains(name)) {
         normalized.add(name);
       }
@@ -234,6 +269,8 @@ class AppSettings {
     int? firstLaunchMs,
     int? totalTokensUsed,
     bool? cloudSyncEnabled,
+    String? avatarId,
+    String? localDisplayName,
     List<String>? sourcePlatformOrder,
     List<String>? hiddenSourcePlatforms,
   }) {
@@ -261,6 +298,8 @@ class AppSettings {
       firstLaunchMs: firstLaunchMs ?? this.firstLaunchMs,
       totalTokensUsed: totalTokensUsed ?? this.totalTokensUsed,
       cloudSyncEnabled: cloudSyncEnabled ?? this.cloudSyncEnabled,
+      avatarId: avatarId ?? this.avatarId,
+      localDisplayName: localDisplayName ?? this.localDisplayName,
       sourcePlatformOrder: sourcePlatformOrder ?? this.sourcePlatformOrder,
       hiddenSourcePlatforms:
           hiddenSourcePlatforms ?? this.hiddenSourcePlatforms,
@@ -288,6 +327,8 @@ class AppSettings {
       'firstLaunchMs': firstLaunchMs,
       'totalTokensUsed': totalTokensUsed,
       'cloudSyncEnabled': cloudSyncEnabled,
+      'avatarId': avatarId,
+      'localDisplayName': localDisplayName,
       'sourcePlatformOrder': sourcePlatformOrder,
       'hiddenSourcePlatforms': hiddenSourcePlatforms,
     };
@@ -348,6 +389,10 @@ class AppSettings {
       cloudSyncEnabled: json['cloudSyncEnabled'] is bool
           ? json['cloudSyncEnabled'] as bool
           : false,
+      avatarId: json['avatarId'] is String ? json['avatarId'] as String : '',
+      localDisplayName: json['localDisplayName'] is String
+          ? json['localDisplayName'] as String
+          : '',
       sourcePlatformOrder: (json['sourcePlatformOrder'] as List?)
           ?.whereType<String>()
           .toList(),
@@ -405,6 +450,8 @@ class AppSettingsAdapter extends TypeAdapter<AppSettings> {
           fields[32] as String?,
         ),
         cloudSyncEnabled: (fields[33] as bool?) ?? false,
+        avatarId: (fields[34] as String?) ?? '',
+        localDisplayName: (fields[35] as String?) ?? '',
       )
       .._hasLegacyProviderFields = const [
         6,
@@ -427,7 +474,7 @@ class AppSettingsAdapter extends TypeAdapter<AppSettings> {
   @override
   void write(BinaryWriter writer, AppSettings obj) {
     writer
-      ..writeByte(20)
+      ..writeByte(22)
       ..writeByte(0)
       ..write(obj.fontSize)
       ..writeByte(1)
@@ -467,6 +514,10 @@ class AppSettingsAdapter extends TypeAdapter<AppSettings> {
       ..writeByte(32)
       ..write(obj.hostedVisionModel)
       ..writeByte(33)
-      ..write(obj.cloudSyncEnabled);
+      ..write(obj.cloudSyncEnabled)
+      ..writeByte(34)
+      ..write(obj.avatarId)
+      ..writeByte(35)
+      ..write(obj.localDisplayName);
   }
 }

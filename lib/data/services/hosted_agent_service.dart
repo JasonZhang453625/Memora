@@ -1321,6 +1321,7 @@ class HostedAgentService {
     required HostedChatLanguage language,
     required bool webSearch,
     required bool localKnowledge,
+    bool noteEditing = false,
     List<String>? enabledSkills,
     List<AiTextAttachmentInput> attachments = const [],
     List<AiFileAttachmentInput> files = const [],
@@ -1337,6 +1338,7 @@ class HostedAgentService {
       language: language,
       webSearch: webSearch,
       localKnowledge: localKnowledge,
+      noteEditing: noteEditing,
       enabledSkills: enabledSkills,
       attachments: attachments,
       files: files,
@@ -1355,6 +1357,7 @@ class HostedAgentService {
     required HostedChatLanguage language,
     required bool webSearch,
     required bool localKnowledge,
+    bool noteEditing = false,
     required List<String>? enabledSkills,
     required List<AiTextAttachmentInput> attachments,
     required List<AiFileAttachmentInput> files,
@@ -1383,7 +1386,18 @@ class HostedAgentService {
         normalizedAttachments.isNotEmpty ||
         normalizedFiles.isNotEmpty ||
         images.isNotEmpty;
-    final effectiveWebSearch = hasPrivateEvidence ? false : webSearch;
+    if (noteEditing &&
+        (!localKnowledge ||
+            normalizedAttachments.isNotEmpty ||
+            normalizedFiles.isNotEmpty ||
+            images.isNotEmpty)) {
+      throw const FormatException(
+        'Note editing requires an attachment-free device run.',
+      );
+    }
+    final effectiveWebSearch = hasPrivateEvidence || noteEditing
+        ? false
+        : webSearch;
     var normalizedSkills = _validatedSelectedSkills(enabledSkills);
     final mentionedNames = skillMentionNames(normalizedQuestion);
     if (mentionedNames.isNotEmpty) {
@@ -1409,6 +1423,7 @@ class HostedAgentService {
       'language': language.wireName,
       'web_search': effectiveWebSearch,
       'local_knowledge': localKnowledge,
+      if (noteEditing) 'note_editing': true,
       if (normalizedAttachments.isNotEmpty)
         'attachments': normalizedAttachments,
       if (normalizedFiles.isNotEmpty) 'files': normalizedFiles,

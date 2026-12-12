@@ -57,6 +57,32 @@ void main() {
   );
 
   test(
+    'migrating legacy note bodies keeps authored whitespace and earlier remarks exactly once',
+    () async {
+      final box = await Hive.openBox<Article>(HiveArticleRepository.boxName);
+      await box.put(
+        'n',
+        Article(
+          id: 'n',
+          title: 'n',
+          url: 'memora://note/n',
+          source: SourcePlatform.local,
+          memory: MemoryDocument.fullText(body: '  original body  '),
+          notes: 'remark',
+          isFullText: true,
+        ),
+      );
+      await box.close();
+      final repo = HiveArticleRepository();
+      await repo.init();
+      final note = repo.getById('n')!;
+      expect(note.notes, '  original body  \n\nremark');
+      expect(note.link, isEmpty);
+      expect(note.memory, isNull);
+      expect(Article.fromJson(note.toJson()).notes, note.notes);
+    },
+  );
+  test(
     'repository init migrates legacy full text and remains idempotent',
     () async {
       final box = await Hive.openBox<Article>(HiveArticleRepository.boxName);
@@ -77,8 +103,8 @@ void main() {
       final firstRepository = HiveArticleRepository();
       await firstRepository.init();
       final first = firstRepository.getById('full-text');
-      expect(first?.memory?.kind, MemoryKind.fullText);
-      expect(first?.memory?.format, 'markdown');
+      expect(first?.memory, isNull);
+      expect(first?.originalText, '完整正文');
       expect(first?.summary, isNull);
 
       await Hive.box<Article>(HiveArticleRepository.boxName).close();
@@ -86,7 +112,7 @@ void main() {
       await secondRepository.init();
       final second = secondRepository.getById('full-text');
 
-      expect(second?.memory?.toJson(), first?.memory?.toJson());
+      expect(second?.originalText, first?.originalText);
       expect(second?.summary, isNull);
     },
   );

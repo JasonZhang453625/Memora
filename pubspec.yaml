@@ -13,7 +13,7 @@ description: "Save and organize articles from modern content platforms."
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 2.7.3+20703
+version: 2.8.0+20800
 
 environment:
   sdk: ^3.11.1
@@ -55,6 +55,7 @@ dependencies:
   path: ^1.9.1
   pdfrx: ^2.4.7
   flutter_math_fork: ^0.7.4
+  flutter_svg: ^2.3.4
 
 dev_dependencies:
   flutter_test:
@@ -79,6 +80,7 @@ flutter:
 
   assets:
     - assets/branding/
+    - assets/avatars/
     - assets/prompts/folder/
     - assets/prompts/summary/
     - assets/prompts/tags/

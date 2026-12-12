@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../data/models/source_platform.dart';
 import '../../../shared/providers/locale_provider.dart';
 import '../../../shared/utils/url_helpers.dart';
+import '../../../shared/widgets/source_icon.dart';
 
 class UrlInputField extends ConsumerWidget {
   final TextEditingController controller;
@@ -25,91 +26,73 @@ class UrlInputField extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(stringsProvider);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return Row(
       children: [
-        TextFormField(
-          controller: controller,
-          decoration: InputDecoration(
-            labelText: s.urlLabel,
-            hintText: s.urlHint,
-            prefixIcon: const Icon(Icons.link),
-            suffixIcon: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  icon: const Icon(Icons.content_paste),
-                  tooltip: s.pasteFromClipboard,
-                  onPressed: () async {
-                    try {
-                      final data = await Clipboard.getData('text/plain');
-                      final text = data?.text;
-                      if (text != null && text.isNotEmpty) {
-                        controller.text = sharedUrl(text) ?? text;
-                        onChanged(controller.text);
-                      }
-                    } catch (_) {
-                      onPasteError?.call();
-                    }
-                  },
-                ),
-              ],
+        Transform.rotate(
+          angle: -0.78,
+          child: Icon(
+            Icons.link_rounded,
+            size: 24,
+            color: Theme.of(context).iconTheme.color,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: TextFormField(
+            controller: controller,
+            decoration: InputDecoration(
+              isCollapsed: true,
+              filled: false,
+              border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
+              errorBorder: InputBorder.none,
+              focusedErrorBorder: InputBorder.none,
+
+              hintText: s.isChinese ? '粘贴链接…' : 'Paste a link…',
+              hintStyle: Theme.of(context).textTheme.bodyLarge,
+            ),
+            keyboardType: TextInputType.url,
+            autocorrect: false,
+            onChanged: onChanged,
+            validator: (value) =>
+                value != null &&
+                    value.trim().isNotEmpty &&
+                    !isValidUrl(cleanUrl(value))
+                ? s.pleaseEnterValidUrl
+                : null,
+          ),
+        ),
+        if (detectedPlatform != SourcePlatform.web)
+          Tooltip(
+            message: detectedPlatform.displayName,
+            child: SourceIcon.platform(
+              detectedPlatform,
+              size: 18,
             ),
           ),
-          keyboardType: TextInputType.url,
-          autocorrect: false,
-          onChanged: onChanged,
-          validator: (value) {
-            if (value == null || value.trim().isEmpty) {
-              return s.pleaseEnterUrl;
+        TextButton.icon(
+          style: TextButton.styleFrom(
+            foregroundColor: Theme.of(context).iconTheme.color,
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+          ),
+          icon: const Icon(Icons.content_paste_rounded, size: 21),
+          label: Text(s.isChinese ? '粘贴' : 'Paste'),
+          onPressed: () async {
+            try {
+              final data = await Clipboard.getData('text/plain');
+              if (!context.mounted) return;
+              final text = data?.text;
+              if (text == null || text.trim().isEmpty) {
+                onPasteError?.call();
+                return;
+              }
+              controller.text = sharedUrl(text) ?? text;
+              onChanged(controller.text);
+            } catch (_) {
+              onPasteError?.call();
             }
-            if (!isValidUrl(cleanUrl(value))) {
-              return s.pleaseEnterValidUrl;
-            }
-            return null;
           },
-        ),
-        AnimatedSwitcher(
-          duration: const Duration(milliseconds: 220),
-          switchInCurve: Curves.easeOutCubic,
-          switchOutCurve: Curves.easeOutCubic,
-          child: detectedPlatform == SourcePlatform.web
-              ? const SizedBox.shrink()
-              : Padding(
-                  key: ValueKey(detectedPlatform),
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: detectedPlatform.accentColor.withValues(
-                        alpha: 0.1,
-                      ),
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          detectedPlatform.icon,
-                          size: 18,
-                          color: detectedPlatform.accentColor,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          '${s.detected}: ${detectedPlatform.displayName}',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: detectedPlatform.accentColor,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
         ),
       ],
     );

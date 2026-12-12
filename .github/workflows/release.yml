@@ -113,16 +113,25 @@ jobs:
             ~/.gradle/caches/modules-2
           key: gradle-linux-j17-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/wrapper/*', 'pubspec.lock') }}
           restore-keys: gradle-linux-j17-
-      - name: Build unsigned APK
+      - name: Build unsigned APKs (arm64-v8a + universal)
         env:
           MEMORA_UNSIGNED_APK: 'true'
-        run: flutter build apk --release --no-pub
+        run: |
+          set -euo pipefail
+          mkdir -p build/unsigned
+          flutter build apk --release --target-platform android-arm64 --no-pub
+          cp build/app/outputs/flutter-apk/app-release.apk build/unsigned/app-arm64-v8a-release.apk
+          flutter build apk --release --no-pub
+          cp build/app/outputs/flutter-apk/app-release.apk build/unsigned/app-release.apk
       - name: Check signing with disposable CI key
         if: github.ref == 'refs/heads/main'
         env:
           VERSION: ${{ needs.validate.outputs.version }}
           CODE: ${{ needs.validate.outputs.code }}
-        run: bash deploy/sign-apk.sh --test build/app/outputs/flutter-apk/app-release.apk "$VERSION" "$CODE"
+        run: |
+          set -euo pipefail
+          bash deploy/sign-apk.sh --test build/unsigned/app-release.apk "$VERSION" "$CODE" signed/app-release.apk
+          bash deploy/sign-apk.sh --test build/unsigned/app-arm64-v8a-release.apk "$VERSION" "$CODE" signed/app-arm64-v8a-release.apk
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true'
         with:
@@ -134,7 +143,9 @@ jobs:
         if: github.ref_type == 'tag'
         with:
           name: unsigned-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: |
+            build/unsigned/app-release.apk
+            build/unsigned/app-arm64-v8a-release.apk
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
@@ -160,11 +171,16 @@ jobs:
           KEY_PROPERTIES_B64: ${{ secrets.KEY_PROPERTIES_B64 }}
           VERSION: ${{ needs.validate.outputs.version }}
           CODE: ${{ needs.validate.outputs.code }}
-        run: bash deploy/sign-apk.sh unsigned/app-release.apk "$VERSION" "$CODE"
+        run: |
+          set -euo pipefail
+          bash deploy/sign-apk.sh unsigned/app-release.apk "$VERSION" "$CODE" signed/app-release.apk
+          bash deploy/sign-apk.sh unsigned/app-arm64-v8a-release.apk "$VERSION" "$CODE" signed/app-arm64-v8a-release.apk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-apk
-          path: signed/app-release.apk
+          path: |
+            signed/app-release.apk
+            signed/app-arm64-v8a-release.apk
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -192,22 +208,32 @@ jobs:
           VERSION: ${{ needs.validate.outputs.version }}
           VERSION_CODE: ${{ needs.validate.outputs.code }}
           TAG: ${{ github.ref_name }}
+          MANIFEST_ED25519_PRIVATE_KEY_B64: ${{ secrets.MANIFEST_ED25519_PRIVATE_KEY_B64 }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p .release
           cp signed/app-release.apk .release/app-release.apk
+          cp signed/app-arm64-v8a-release.apk .release/app-arm64-v8a-release.apk
 
           SHA256=$(sha256sum .release/app-release.apk | awk '{print $1}')
           SIZE=$(stat -c '%s' .release/app-release.apk)
+          ARM64_SHA256=$(sha256sum .release/app-arm64-v8a-release.apk | awk '{print $1}')
+          ARM64_SIZE=$(stat -c '%s' .release/app-arm64-v8a-release.apk)
           PUBLISHED_AT=$(git show -s --format=%cI HEAD)
           PREV_TAG=$(git tag --sort=-version:refname | grep -Fxv "$TAG" | head -n 1 || true)
           if [[ -z "$PREV_TAG" ]]; then
             RELEASE_NOTES='[]'
           else
-            RELEASE_NOTES=$(git log --format='%s' "${PREV_TAG}..HEAD" | jq -R -s 'split("\n") | map(select(length > 0))')
+            RAW_NOTES=$(git log --format='%s' "${PREV_TAG}..HEAD")
+            CURATED_NOTES=$(printf '%s\n' "$RAW_NOTES" | grep -Ev '^(Merge |chore(\(release\))?:|ci(\([^)]*\))?:)' | head -n 15 || true)
+            if [[ -z "$CURATED_NOTES" ]]; then
+              CURATED_NOTES=$(printf '%s\n' "$RAW_NOTES" | head -n 15)
+            fi
+            RELEASE_NOTES=$(printf '%s\n' "$CURATED_NOTES" | jq -R -s 'split("\n") | map(select(length > 0))')
           fi
           printf '%s  app-release.apk\n' "$SHA256" > .release/app-release.apk.sha256
+          printf '%s  app-arm64-v8a-release.apk\n' "$ARM64_SHA256" > .release/app-arm64-v8a-release.apk.sha256
 
           jq -n \
             --arg version "$VERSION" \
@@ -217,9 +243,37 @@ jobs:
             --arg serverUrl "https://api.memora.wang/downloads/android/releases/$TAG/Memora-$TAG.apk" \
             --arg githubUrl "https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG/app-release.apk" \
             --argjson size "$SIZE" \
+            --arg arm64Sha256 "$ARM64_SHA256" \
+            --argjson arm64Size "$ARM64_SIZE" \
+            --arg arm64ServerUrl "https://api.memora.wang/downloads/android/releases/$TAG/Memora-$TAG-arm64-v8a.apk" \
+            --arg arm64GithubUrl "https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG/app-arm64-v8a-release.apk" \
             --argjson releaseNotes "$RELEASE_NOTES" \
-            '{schemaVersion: 1, platform: "android", channel: "stable", version: $version, versionCode: $versionCode, publishedAt: $publishedAt, size: $size, sha256: $sha256, releaseNotes: $releaseNotes, mandatory: false, serverUrl: $serverUrl, githubUrl: $githubUrl}' \
+            '{schemaVersion: 1, platform: "android", channel: "stable", version: $version, versionCode: $versionCode, publishedAt: $publishedAt, size: $size, sha256: $sha256, releaseNotes: $releaseNotes, mandatory: false, serverUrl: $serverUrl, githubUrl: $githubUrl, abis: {"arm64-v8a": {size: $arm64Size, sha256: $arm64Sha256, serverUrl: $arm64ServerUrl, githubUrl: $arm64GithubUrl}}}' \
             > .release/latest.json
+
+          if [[ -n "${MANIFEST_ED25519_PRIVATE_KEY_B64:-}" ]]; then
+            node -e '
+              const fs = require("fs");
+              const crypto = require("crypto");
+              const manifest = JSON.parse(fs.readFileSync(".release/latest.json", "utf8"));
+              delete manifest.signature;
+              const sortValue = (v) => {
+                if (Array.isArray(v)) return v.map(sortValue);
+                if (v && typeof v === "object") {
+                  return Object.keys(v).sort().reduce((acc, k) => {
+                    acc[k] = sortValue(v[k]);
+                    return acc;
+                  }, {});
+                }
+                return v;
+              };
+              const canonical = JSON.stringify(sortValue(manifest));
+              const pem = Buffer.from(process.env.MANIFEST_ED25519_PRIVATE_KEY_B64, "base64");
+              const key = crypto.createPrivateKey({ key: pem, format: "der", type: "pkcs8" });
+              manifest.signature = crypto.sign(null, Buffer.from(canonical, "utf8"), key).toString("base64");
+              fs.writeFileSync(".release/latest.json", JSON.stringify(manifest, null, 2) + "\n");
+            '
+          fi
 
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
           echo "size=$SIZE" >> "$GITHUB_OUTPUT"
@@ -249,11 +303,16 @@ jobs:
             gh release create "$TAG" --verify-tag --draft --title "Memora $TAG" --notes-file .release/release-body.md
           fi
           if [[ $(gh release view "$TAG" --json isDraft --jq .isDraft) == true ]]; then
-            gh release upload "$TAG" .release/app-release.apk .release/app-release.apk.sha256 .release/latest.json --clobber
+            gh release upload "$TAG" \
+              .release/app-release.apk \
+              .release/app-release.apk.sha256 \
+              .release/app-arm64-v8a-release.apk \
+              .release/app-arm64-v8a-release.apk.sha256 \
+              .release/latest.json --clobber
           fi
           id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
           gh api "repos/$GITHUB_REPOSITORY/releases/$id" > "$RUNNER_TEMP/release.json"
-          for file in app-release.apk app-release.apk.sha256 latest.json; do
+          for file in app-release.apk app-release.apk.sha256 app-arm64-v8a-release.apk app-arm64-v8a-release.apk.sha256 latest.json; do
             digest=$(sha256sum ".release/$file" | cut -d' ' -f1)
             jq -e --arg file "$file" --arg hash "sha256:$digest" \
               'any(.assets[]; .name==$file and .state=="uploaded" and .digest==$hash)' "$RUNNER_TEMP/release.json"
@@ -323,7 +382,8 @@ jobs:
           for url in \
             "https://api.memora.wang/downloads/android/latest.apk" \
             "https://api.memora.wang/downloads/android/app-release.apk" \
-            "https://api.memora.wang/downloads/android/releases/v$VERSION/Memora-v$VERSION.apk"; do
+            "https://api.memora.wang/downloads/android/releases/v$VERSION/Memora-v$VERSION.apk" \
+            "https://api.memora.wang/downloads/android/releases/v$VERSION/Memora-v$VERSION-arm64-v8a.apk"; do
             status=$(curl --fail --silent --show-error --location --range 0-0 \
               "$url" -o /dev/null -w '%{http_code}')
             test "$status" = 206

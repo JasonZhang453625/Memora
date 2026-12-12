@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFE0EC"/>
+      <stop offset="1" stop-color="#E9C8FF"/>
+    </linearGradient>
+  </defs>
+  <rect width="200" height="200" fill="url(#bg)"/>
+  <circle cx="164" cy="38" r="22" fill="#FFFFFF" opacity="0.4"/>
+  <path d="M30 60 l3 8 8 3 -8 3 -3 8 -3 -8 -8 -3 8 -3 Z" fill="#FFFFFF" opacity="0.8"/>
+  <path d="M168 120 l2 6 6 2 -6 2 -2 6 -2 -6 -6 -2 6 -2 Z" fill="#FFFFFF" opacity="0.8"/>
+  <!-- ears: left upright, right floppy -->
+  <ellipse cx="74" cy="56" rx="16" ry="44" fill="#FFFFFF" transform="rotate(-10 74 56)"/>
+  <ellipse cx="75" cy="58" rx="8" ry="32" fill="#FFB6CB" transform="rotate(-10 75 58)"/>
+  <path d="M118 90 Q118 38 142 24 Q168 14 164 44 Q160 62 140 94 Z" fill="#FFFFFF"/>
+  <path d="M130 84 Q132 50 146 38 Q156 32 154 48 Q150 60 140 84 Z" fill="#FFB6CB"/>
+  <!-- body -->
+  <ellipse cx="100" cy="206" rx="52" ry="40" fill="#FFFFFF"/>
+  <!-- head -->
+  <ellipse cx="100" cy="122" rx="56" ry="48" fill="#FFFFFF"/>
+  <!-- eyes -->
+  <ellipse cx="76" cy="118" rx="8.5" ry="11" fill="#3A2A44"/>
+  <ellipse cx="124" cy="118" rx="8.5" ry="11" fill="#3A2A44"/>
+  <circle cx="79.5" cy="113.5" r="3.5" fill="#FFFFFF"/>
+  <circle cx="127.5" cy="113.5" r="3.5" fill="#FFFFFF"/>
+  <circle cx="73" cy="123" r="1.7" fill="#FFFFFF"/>
+  <circle cx="121" cy="123" r="1.7" fill="#FFFFFF"/>
+  <!-- cheeks -->
+  <circle cx="58" cy="136" r="9" fill="#FF9DB5" opacity="0.55"/>
+  <circle cx="142" cy="136" r="9" fill="#FF9DB5" opacity="0.55"/>
+  <!-- nose, mouth, teeth -->
+  <path d="M94 130 Q100 126 106 130 Q100 137 94 130 Z" fill="#FF7B97"/>
+  <path d="M100 135 V139 M100 139 Q94 146 88 141 M100 139 Q106 146 112 141" stroke="#7A4A5A" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+  <rect x="95" y="144" width="10" height="10" rx="2.5" fill="#FFFFFF" stroke="#E7C8D2" stroke-width="1.6"/>
+  <!-- carrot -->
+  <g transform="translate(-16 -10)">
+    <path d="M150 168 L184 150 L168 188 Z" fill="#FF9A3C"/>
+    <path d="M164 166 L172 170 M160 176 L168 180" stroke="#E27818" stroke-width="2" stroke-linecap="round"/>
+    <path d="M184 150 Q190 140 198 142 Q196 150 186 154 Z M184 150 Q184 138 192 132 Q196 140 188 152 Z" fill="#5BC15B"/>
+  </g>
+</svg>

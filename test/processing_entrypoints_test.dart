@@ -132,6 +132,66 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+  testWidgets('batch summary skips handwritten text, even with AI enabled', (
+    tester,
+  ) async {
+    c.dispose();
+    setupProviders(configured: true);
+    repo.item = Article(
+      id: 'hand',
+      title: '手记',
+      url: '',
+      source: SourcePlatform.local,
+      notes: '  这是手写正文。\n',
+    );
+    await tester.binding.setSurfaceSize(const Size(428, 1060));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: c,
+        child: const MaterialApp(home: OperationsScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('所有记忆已处理完毕。'), findsOneWidget);
+    expect(find.textContaining('全部处理 ('), findsNothing);
+    expect(find.textContaining('全部重新生成 ('), findsNothing);
+    expect(repo.item.notes, '  这是手写正文。\n');
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a saved page without a summary is eligible only for backfill', (
+    tester,
+  ) async {
+    c.dispose();
+    setupProviders(configured: true);
+    repo.item = repo.item.copyWith(
+      originalText: '原文',
+      memory: Article.clearValue,
+      notes: '  另存的文字  ',
+    );
+    await tester.binding.setSurfaceSize(const Size(428, 1060));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: c,
+        child: const MaterialApp(home: OperationsScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('全部重新生成 ('), findsNothing);
+    await tester.tap(find.text('全部处理 (1)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(repo.item.processingStatus, ProcessingStatus.pending);
+    expect(repo.item.regenerateMemory, isFalse);
+    expect(repo.item.originalText, '原文');
+    expect(repo.item.notes, '  另存的文字  ');
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('regenerate all is disabled without a gateway', (tester) async {
     await tester.binding.setSurfaceSize(const Size(428, 1060));
     addTearDown(() => tester.binding.setSurfaceSize(null));

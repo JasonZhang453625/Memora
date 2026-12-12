@@ -55,7 +55,7 @@ void main() {
     );
     await tester.tapAt(memoryButtonCenter);
     await tester.pump();
-    container.read(selectedSourceProvider.notifier).state = 'youtube';
+    container.read(selectedSourceProvider.notifier).state = 'x';
     container.read(selectedFilterGroupProvider.notifier).state = 'custom';
     container.read(selectedFolderIdProvider.notifier).state = 'folder';
     await tester.pump();

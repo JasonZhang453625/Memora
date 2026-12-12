@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#BDE9FF"/>
+      <stop offset="1" stop-color="#4FA3E8"/>
+    </linearGradient>
+  </defs>
+  <rect width="200" height="200" fill="url(#bg)"/>
+  <circle cx="34" cy="36" r="18" fill="#FFFFFF" opacity="0.35"/>
+  <!-- bubbles -->
+  <circle cx="30" cy="84" r="6" fill="none" stroke="#FFFFFF" stroke-width="2.4" opacity="0.85"/>
+  <circle cx="44" cy="62" r="3.4" fill="none" stroke="#FFFFFF" stroke-width="2" opacity="0.85"/>
+  <circle cx="172" cy="96" r="5" fill="none" stroke="#FFFFFF" stroke-width="2.2" opacity="0.85"/>
+  <!-- water spout -->
+  <path d="M112 66 Q108 46 94 38 M112 66 Q116 44 130 36 M112 66 V34" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" fill="none"/>
+  <circle cx="92" cy="32" r="4" fill="#FFFFFF"/>
+  <circle cx="132" cy="30" r="4" fill="#FFFFFF"/>
+  <circle cx="112" cy="26" r="4.4" fill="#FFFFFF"/>
+  <!-- tail -->
+  <path d="M42 122 Q12 118 8 84 Q28 88 40 100 Q32 76 50 62 Q58 86 60 106 Z" fill="#3E8FE0"/>
+  <!-- body -->
+  <path d="M26 128 Q26 70 104 70 Q176 70 178 128 Q178 172 104 172 Q26 172 26 128 Z" fill="#5BB6F5"/>
+  <!-- belly -->
+  <path d="M40 140 Q104 192 172 138 Q166 170 104 170 Q50 170 40 140 Z" fill="#E2F5FF"/>
+  <path d="M70 156 H96 M92 164 H118 M118 156 H140" stroke="#B9DDF2" stroke-width="2.4" stroke-linecap="round"/>
+  <!-- flipper -->
+  <path d="M88 138 Q76 164 100 164 Q112 150 104 134 Z" fill="#3E8FE0"/>
+  <!-- eye -->
+  <circle cx="136" cy="112" r="9.5" fill="#1F2A4A"/>
+  <circle cx="139.4" cy="108.4" r="3.6" fill="#FFFFFF"/>
+  <circle cx="133" cy="116" r="1.8" fill="#FFFFFF"/>
+  <path d="M122 98 Q134 92 146 98" stroke="#2E78C6" stroke-width="3.4" stroke-linecap="round" fill="none"/>
+  <!-- cheek + smile -->
+  <circle cx="150" cy="124" r="7" fill="#FF9DB0" opacity="0.55"/>
+  <path d="M130 132 Q142 146 162 128" stroke="#1F2A4A" stroke-width="3" stroke-linecap="round" fill="none"/>
+  <!-- waves -->
+  <path d="M0 176 Q25 164 50 176 T100 176 T150 176 T200 176 V200 H0 Z" fill="#2E78C6" opacity="0.85"/>
+  <path d="M0 188 Q25 178 50 188 T100 188 T150 188 T200 188 V200 H0 Z" fill="#1F5FAF"/>
+</svg>

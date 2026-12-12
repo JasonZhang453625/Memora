@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../shared/providers/pipeline_provider.dart';
 import 'dart:convert';
 import 'dart:developer' as developer;
 import 'dart:math' as math;
@@ -26,7 +27,6 @@ import '../../shared/providers/attachment_providers.dart';
 import '../../shared/providers/auth_provider.dart';
 import '../../shared/providers/locale_provider.dart';
 import '../../shared/providers/passage_providers.dart';
-import '../../shared/providers/pipeline_provider.dart';
 import '../../shared/providers/settings_providers.dart';
 import '../../shared/utils/ai_error_messages.dart';
 import '../../shared/utils/locale_strings.dart';
@@ -44,8 +44,10 @@ import 'chat_settings_sheet.dart';
 import 'chat_skills_sheet.dart';
 import '../../shared/utils/skill_mentions.dart';
 import 'chat_tools_sheet.dart';
+import 'note_review_card.dart';
+import '../../data/services/note_editor.dart';
 
-enum _ChatToolAction { image, file, skill }
+enum _ChatToolAction { image, file, skill, notes }
 
 /// Builds only complete user/assistant history pairs for hosted chat.
 ///
@@ -156,6 +158,7 @@ class _AnswerRunControl {
   bool cancelRequested = false;
   bool agentRequestStarted = false;
   bool durableRunExpected = false;
+  String? editorOwner;
 
   _AnswerRunControl(this.localRunId);
 }
@@ -170,6 +173,14 @@ class ChatScreen extends ConsumerStatefulWidget {
 class _ChatScreenState extends ConsumerState<ChatScreen>
     with WidgetsBindingObserver {
   final _controller = TextEditingController();
+  String? _editorOwner;
+  String? get _ownerKey {
+    final session = ref.read(currentSessionProvider);
+    return session == null
+        ? null
+        : '${session.user.id}\u0000${session.device.id}';
+  }
+
   final _inputFocusNode = FocusNode(debugLabel: 'chat-input');
   final _toolsParkingFocusNode = FocusNode(
     debugLabel: 'chat-tools-parking',
@@ -496,6 +507,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return;
     }
     final s = ref.read(stringsProvider);
+    final editorOwner = overrideQuery == null ? _editorOwner : null;
+    if (editorOwner != null &&
+        (editorOwner != _ownerKey ||
+            drafts.isNotEmpty ||
+            ref.read(hostedAgentClientToolsCapabilitiesProvider) == null ||
+            ref
+                    .read(hostedAiCapabilitiesProvider)
+                    .valueOrNull
+                    ?.noteEditorAvailable !=
+                true)) {
+      showAppSnackBar(
+        context,
+        message: s.isChinese
+            ? '请移除聊天附件并重新开启笔记编辑。'
+            : 'Remove chat attachments and enable note editing again.',
+      );
+      return;
+    }
     final query = typedQuery.isEmpty
         ? s.chatAttachmentDefaultPrompt
         : typedQuery;
@@ -554,9 +583,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     setState(() {
       _loading = true;
       _attachmentDrafts.removeWhere(drafts.contains);
+      _editorOwner = null;
     });
     final runId = ++_answerRunId;
-    final runControl = _AnswerRunControl(runId);
+    final runControl = _AnswerRunControl(runId)..editorOwner = editorOwner;
     _answerRunControls[runId] = runControl;
     final sessions = ref.read(chatSessionsProvider.notifier);
     ChatMessageRecord? pending;
@@ -767,6 +797,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final agentClientTools = usesHostedAgent
         ? ref.read(hostedAgentClientToolsCapabilitiesProvider)
         : null;
+    final noteEditing = runControl.editorOwner != null;
+    if (noteEditing &&
+        (runControl.editorOwner != _ownerKey ||
+            agentClientTools == null ||
+            ref
+                    .read(hostedAiCapabilitiesProvider)
+                    .valueOrNull
+                    ?.noteEditorAvailable !=
+                true)) {
+      await finish(
+        pending.copyWith(
+          status: ChatMessageStatus.failed,
+          content: s.isChinese
+              ? '本次笔记授权已失效，请重新开启。'
+              : 'Enable note editing again.',
+        ),
+      );
+      return;
+    }
     final agentImageCapabilities = usesHostedAgent
         ? ref.read(hostedAgentImageInputCapabilitiesProvider)
         : null;
@@ -1081,12 +1130,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           chatLanguage: hostedChatLanguageForIndex(
             activeSettings.languageIndex,
           ),
-          webSearch: ref.read(chatWebSearchEnabledProvider),
+          webSearch: !noteEditing && ref.read(chatWebSearchEnabledProvider),
+          noteEditing: noteEditing,
           attachmentContext: preparedAttachments.textContext,
           textAttachments: preparedAttachments.textInputs,
           imageInputs: preparedAttachments.imageInputs,
           fileInputs: preparedAttachments.fileInputs,
           privateEvidenceContext:
+              noteEditing ||
               threadPrivateEvidenceContext ||
               chatRequestHasPrivateEvidence(
                 currentUser: userMessage,
@@ -1099,6 +1150,22 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           runControl.serverRunId = serverRunId;
           liveServerRunId = serverRunId;
           _liveServerRunIds.add(serverRunId);
+          NoteEditor? editor;
+          if (noteEditing &&
+              !runControl.cancelRequested &&
+              _ownerKey == runControl.editorOwner) {
+            editor = await NoteEditor.open(
+              AgentToolRunBinding(
+                ownerUserId: activePending.aiRunOwnerUserId!,
+                ownerDeviceId: activePending.aiRunOwnerDeviceId!,
+                runId: serverRunId,
+              ),
+            );
+            if (!runControl.cancelRequested &&
+                _ownerKey == runControl.editorOwner) {
+              await editor.authorize(pending.threadId);
+            }
+          }
           final attached = await sessions.attachServerRun(
             messageId: pending.id,
             expectedRequestKey: pending.aiRunRequestKey,
@@ -1110,6 +1177,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             runId: serverRunId,
           );
           if (attached == null) {
+            if (editor != null && editor.belongsToThread(pending.threadId)) {
+              await editor.forgetRun();
+            }
             // Delete/retry won the repository CAS. Never resurrect or
             // overwrite that state: persist a deletion compensation when the
             // thread is gone, otherwise cancel this superseded run directly.
@@ -1167,7 +1237,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               await _persistCompletedTurnPrivateEvidence(
                 assistantMessage: activePending,
                 userMessage: userMessage,
-                serverPrivateEvidence: result.privateEvidenceUsed,
+                serverPrivateEvidence:
+                    noteEditing || result.privateEvidenceUsed,
               );
           await finish(
             activePending.copyWith(
@@ -1187,7 +1258,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               await _persistCompletedTurnPrivateEvidence(
                 assistantMessage: activePending,
                 userMessage: userMessage,
-                serverPrivateEvidence: result.privateEvidenceUsed,
+                serverPrivateEvidence:
+                    noteEditing || result.privateEvidenceUsed,
               );
           await finish(
             activePending.copyWith(
@@ -1835,6 +1907,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
           return ChatToolsSheet(
             s: s,
+            onEditNotes:
+                !_loading &&
+                    hostedAgent != null &&
+                    sheetRef
+                            .watch(hostedAiCapabilitiesProvider)
+                            .valueOrNull
+                            ?.noteEditorAvailable ==
+                        true &&
+                    sheetRef.watch(
+                          hostedAgentClientToolsCapabilitiesProvider,
+                        ) !=
+                        null
+                ? () => Navigator.of(context).pop(_ChatToolAction.notes)
+                : null,
             onAddImage: () => Navigator.of(context).pop(_ChatToolAction.image),
             onAddFile: () => Navigator.of(context).pop(_ChatToolAction.file),
             onOpenSkills: hostedAgent == null
@@ -1848,6 +1934,44 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     await route.completed;
     if (!mounted) return;
     switch (action) {
+      case _ChatToolAction.notes:
+        final owner = _ownerKey;
+        final s = ref.read(stringsProvider);
+        if (_attachmentDrafts.isNotEmpty) {
+          showAppSnackBar(
+            context,
+            message: s.isChinese
+                ? '请先移除聊天附件。'
+                : 'Remove chat attachments first.',
+          );
+          break;
+        }
+        final allow = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(s.isChinese ? '本轮编辑笔记' : 'Edit notes for this turn'),
+            content: Text(
+              s.isChinese
+                  ? 'AI 可以搜索笔记并读取相关正文、原文、总结、链接和分类。这些内容会发送给托管模型，本轮不联网搜索。每次保存都需要你在卡片中确认。'
+                  : 'AI can search notes and send relevant text, originals, summaries, links and filing details to the hosted model. Web search is off. You review every change before saving.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: Text(s.cancel),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: Text(s.isChinese ? '仅本轮允许' : 'Allow this turn'),
+              ),
+            ],
+          ),
+        );
+        if (mounted && allow == true && owner == _ownerKey) {
+          setState(() => _editorOwner = owner);
+          _inputFocusNode.requestFocus();
+        }
+        break;
       case _ChatToolAction.image:
         await _pickImageAttachments();
         break;
@@ -1990,9 +2114,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     ref.read(retrievalLogServiceProvider).recordCitationClick(logId, articleId);
   }
 
-  /// Saves an assistant answer as a full-text memory: the answer text becomes
-  /// the memory body, and the pipeline runs the tags/folder stages (no AI
-  /// re-summarization of the answer).
+  /// Save the answer as note text, retaining the message URI for deduplication.
+  /// This capture has no external source to summarize.
   Future<void> _saveAnswerToMemory(ChatMessage message) async {
     final s = ref.read(stringsProvider);
     final text = message.text.trim();
@@ -2017,18 +2140,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         url: _chatMemoryUrl(message.id),
         title: _truncateTitle(title),
         source: SourcePlatform.local,
-        isFullText: true,
-        processingStatus: ProcessingStatus.pending,
+        notes: text,
       );
-      // Full-text path: inject the answer text directly as the memory body,
-      // then run only the tags/folder stages synchronously. Processing before
-      // adding keeps the record out of the processing queue (which would try
-      // to re-fetch the memora:// URL); when `add` fires the queue scan the
-      // article is already completed and gets skipped.
-      final processed = await ref
-          .read(processingPipelineProvider)
-          .processFile(article, text, fullText: true);
-      await ref.read(articlesProvider.notifier).add(processed ?? article);
+      await ref.read(articlesProvider.notifier).add(article);
       if (mounted) {
         showAppSnackBar(context, message: s.saveAnswerSuccess);
       }
@@ -2052,11 +2166,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _startNewThread() async {
+    _editorOwner = null;
     await ref.read(chatSessionsProvider.notifier).startNewThread();
     _controller.clear();
   }
 
   Future<void> _selectThread(String threadId) async {
+    _editorOwner = null;
     if (!mounted) return;
     // Set the target without rebuilding the current conversation. The
     // provider update below mounts the selected thread with an entry tween;
@@ -2066,6 +2182,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _deleteThread(String threadId) async {
+    _editorOwner = null;
     final controls = _answerRunControls.values
         .where((control) => control.threadId == threadId)
         .toList(growable: false);
@@ -2125,9 +2242,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     });
     final articles = ref.watch(articlesProvider).valueOrNull ?? [];
     final articlesById = {for (final article in articles) article.id: article};
-    final hasKnowledge = articles.any(
-      (a) => a.hasPublishedMemory,
-    );
+    final hasKnowledge = articles.any((a) => a.hasPublishedMemory);
     final s = ref.watch(stringsProvider);
     final chatAsync = ref.watch(chatSessionsProvider);
     final chatState = chatAsync.valueOrNull;
@@ -2251,7 +2366,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                               itemCount: messages.length,
                               itemBuilder: (context, index) {
                                 final message = messages[index];
-                                return ChatBubble(
+                                final record = chatState.messages[index];
+                                final bubble = ChatBubble(
                                   key: ValueKey(
                                     'chat-message-reveal-${message.id}',
                                   ),
@@ -2273,6 +2389,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                   onBrowseKnowledge: () {
                                     context.go(AppRoutes.knowledge);
                                   },
+                                );
+                                if (!record.usesDeviceClientTools ||
+                                    record.aiRunId == null ||
+                                    record.status !=
+                                        ChatMessageStatus.completed) {
+                                  return bubble;
+                                }
+                                return ChatNoteCards(
+                                  key: ValueKey('note-turn-${record.aiRunId}'),
+                                  record: record,
+                                  fallback: bubble,
                                 );
                               },
                             ),
@@ -2303,24 +2430,39 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                         : null,
                     onOpenTools: _showChatTools,
                     toolsAnchorKey: _toolsAnchorKey,
-                    topAccessory: Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: AnimatedOpacity(
-                        opacity: _showJumpToBottom ? 1 : 0,
-                        duration: const Duration(milliseconds: 200),
-                        curve: Curves.easeOut,
-                        child: IgnorePointer(
-                          ignoring: !_showJumpToBottom,
-                          child: _ChatTopButton(
-                            surfaceKey: const ValueKey('chat-jump-surface'),
-                            buttonKey: const ValueKey('chat-jump-button'),
-                            icon: Icons.arrow_downward_rounded,
-                            tooltip: s.chatJumpToBottom,
-                            onPressed: _showJumpToBottom ? _jumpToBottom : null,
+                    topAccessory: _editorOwner != null
+                        ? InputChip(
+                            avatar: const Icon(Icons.edit_note_rounded),
+                            label: Text(
+                              s.isChinese
+                                  ? '本轮编辑笔记 · 保存前确认'
+                                  : 'Edit notes · Review before saving',
+                            ),
+                            onDeleted: () =>
+                                setState(() => _editorOwner = null),
+                          )
+                        : Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: AnimatedOpacity(
+                              opacity: _showJumpToBottom ? 1 : 0,
+                              duration: const Duration(milliseconds: 200),
+                              curve: Curves.easeOut,
+                              child: IgnorePointer(
+                                ignoring: !_showJumpToBottom,
+                                child: _ChatTopButton(
+                                  surfaceKey: const ValueKey(
+                                    'chat-jump-surface',
+                                  ),
+                                  buttonKey: const ValueKey('chat-jump-button'),
+                                  icon: Icons.arrow_downward_rounded,
+                                  tooltip: s.chatJumpToBottom,
+                                  onPressed: _showJumpToBottom
+                                      ? _jumpToBottom
+                                      : null,
+                                ),
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                    ),
                   ),
                 ),
                 Positioned(

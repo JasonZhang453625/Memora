@@ -1,6 +1,9 @@
 import 'dart:convert';
 
 import '../models/memory_document.dart';
+import '../models/folder.dart';
+import '../models/note_proposal.dart';
+import 'note_editor.dart';
 import '../models/passage.dart';
 import 'agent_client_tool_api.dart';
 import 'agent_client_tool_store.dart';
@@ -42,7 +45,109 @@ class AgentClientToolExecutor {
     required List<Article> articles,
     required HostedAgentClientToolsCapabilities capabilities,
     AgentToolGenerationGuard? guard,
-  }) {
+    NoteEditor? editor,
+    List<Folder> folders = const [],
+  }) async {
+    if (NoteProposal.tools.contains(call.tool)) {
+      if (!capabilities.noteEditorAvailable || editor == null) {
+        throw const FormatException('Note editor unavailable.');
+      }
+      final bound = editor;
+      guard?.call();
+      if (bound.binding.storageKey != binding.storageKey) {
+        throw const FormatException('Note editor owner mismatch.');
+      }
+      return bound.execute(
+        tool: call.tool,
+        callId: call.callId,
+        args: call.arguments,
+        articles: articles,
+        folders: folders,
+        refs: _store,
+        guard: guard,
+        maxBytes: _min(
+          call.remainingResultBytes,
+          _min(
+            capabilities.readArticle.maxResultBytes,
+            localMaxReadResultBytes,
+          ),
+        ),
+        maxTokens: _min(
+          capabilities.readArticle.maxResultTokens,
+          localMaxReadResultTokens,
+        ),
+      );
+    }
+    if (call.tool == 'local_search' &&
+        capabilities.noteEditorAvailable &&
+        editor?.enabled == true &&
+        editor!.binding.storageKey == binding.storageKey) {
+      final query = (call.arguments['query'] as String).toLowerCase().trim();
+      final matches = <(int, Article)>[];
+      for (final article in articles) {
+        final title = article.title.toLowerCase();
+        final link = article.link.toLowerCase();
+        final score = title == query || link == query
+            ? 4
+            : title.contains(query) || link.contains(query)
+            ? 3
+            : article.tags.any((t) => t.toLowerCase().contains(query))
+            ? 2
+            : article.notes.toLowerCase().contains(query) ||
+                  article.retrievalText.toLowerCase().contains(query) ||
+                  article.originalText.toLowerCase().contains(query)
+            ? 1
+            : 0;
+        if (score > 0) matches.add((score, article));
+      }
+      if (matches.isNotEmpty) {
+        matches.sort(
+          (a, b) => b.$1 != a.$1
+              ? b.$1.compareTo(a.$1)
+              : b.$2.updatedAt.compareTo(a.$2.updatedAt),
+        );
+        final response = _emptySearchResult();
+        final results = response['results'] as List;
+        final limits = capabilities.localSearch;
+        for (final (_, article) in matches.take(
+          _min(limits.maxResults, localMaxResults),
+        )) {
+          guard?.call();
+          final title = _truncateRunes(_safeTitle(article), 160);
+          final reference = await _store.createArticleReference(
+            binding: binding,
+            articleId: article.id,
+            title: title,
+          );
+          guard?.call();
+          results.add({
+            'article_ref': reference.articleRef,
+            'title': title,
+            'snippets': [
+              {
+                'kind': 'modified',
+                'text': article.updatedAt.toUtc().toIso8601String(),
+              },
+            ],
+          });
+          response['status'] = 'ok';
+          if (!_fits(
+            response,
+            _min(
+              call.remainingResultBytes,
+              _min(limits.maxResultBytes, localMaxResultBytes),
+            ),
+            _min(limits.maxResultTokens, localMaxResultTokens),
+          )) {
+            results.removeLast();
+            break;
+          }
+        }
+        if (results.isEmpty) return _emptySearchResult();
+        response['truncated'] = results.length < matches.length;
+        return response;
+      }
+    }
     final eligible = articles
         .where((article) => article.hasPublishedMemory)
         .toList(growable: false);

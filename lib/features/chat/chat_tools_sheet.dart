@@ -10,6 +10,7 @@ class ChatToolsSheet extends StatelessWidget {
   final VoidCallback? onAddImage;
   final VoidCallback? onAddFile;
   final VoidCallback? onOpenSkills;
+  final VoidCallback? onEditNotes;
 
   const ChatToolsSheet({
     super.key,
@@ -17,6 +18,7 @@ class ChatToolsSheet extends StatelessWidget {
     this.onAddImage,
     this.onAddFile,
     this.onOpenSkills,
+    this.onEditNotes,
   });
 
   @override
@@ -28,6 +30,13 @@ class ChatToolsSheet extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           GlassMenuLabel(s.chatTools),
+          if (onEditNotes != null)
+            GlassMenuItem(
+              key: const ValueKey('chat-tools-note-button'),
+              icon: Icons.edit_note_rounded,
+              label: s.isChinese ? '编辑笔记' : 'Edit notes',
+              onTap: onEditNotes,
+            ),
           GlassMenuItem(
             key: const ValueKey('chat-tools-image-button'),
             icon: Icons.image_outlined,

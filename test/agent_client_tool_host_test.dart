@@ -1,5 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:hive/hive.dart';
+import 'package:memora/data/models/folder.dart';
+import 'package:memora/data/services/note_editor.dart';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -28,6 +33,74 @@ import 'package:memora/shared/widgets/agent_client_tool_host.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets(
+    'a v4 editor call stages only a review and submits no note contents',
+    (tester) async {
+      Hive.registerAdapter(FolderAdapter());
+      await Hive.openBox<Folder>('folders', bytes: Uint8List(0));
+      await Hive.openBox<String>(NoteEditor.boxName, bytes: Uint8List(0));
+      addTearDown(Hive.close);
+      final editor = await NoteEditor.open(_binding);
+      await editor.authorize('thread-1');
+      Map<String, dynamic> proposal(String status) => {
+        ..._call(status: status),
+        'tool': 'propose_note',
+        'arguments': {
+          'action': 'create',
+          'title': 'Draft title',
+          'operations': [
+            {'type': 'set', 'field': 'text', 'text': 'Only on this device'},
+          ],
+        },
+      };
+      Map<String, dynamic>? submitted;
+      final client = MockClient((request) async {
+        if (request.url.path.endsWith('/pending')) {
+          return _pendingResponse(
+            calls: submitted == null ? [proposal('pending')] : const [],
+          );
+        }
+        if (request.url.path.endsWith('/claim')) {
+          return http.Response(
+            jsonEncode({...proposal('claimed'), 'claimToken': _claimToken(1)}),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/result')) {
+          submitted = jsonDecode(request.body)['result'];
+          return _acceptedResult();
+        }
+        return http.Response('{}', 500);
+      });
+      final repository = _HostChatRepository(
+        thread: _thread(),
+        message: _message(
+          status: ChatMessageStatus.sending,
+          runId: 'run-1',
+        ).copyWith(aiRunProtocolVersion: 4),
+      );
+      await http.runWithClient(() async {
+        final harness = await _mountHost(
+          tester,
+          repository: repository,
+          store: _MemoryAgentClientToolStore(),
+          retrieval: _FakeRetrievalService(),
+          initialArticles: [],
+          initialCapabilities: _editorCapabilities,
+        );
+        await _pumpUntil(tester, () => submitted != null);
+        expect(submitted, {
+          'schemaVersion': 1,
+          'status': 'pending_review',
+          'truncated': false,
+        });
+        expect(editor.drafts.single.after.notes, 'Only on this device');
+        expect(harness.container.read(articlesProvider).requireValue, isEmpty);
+        await _unmount(tester);
+      }, () => client);
+    },
+  );
 
   testWidgets(
     'SSE wake triggers authoritative pending before the poll fallback',
@@ -1139,6 +1212,8 @@ Future<_HostHarness> _mountHost(
             initialArticles: initialArticles,
           ),
         ),
+        if (initialCapabilities?.noteEditorAvailable == true)
+          hiveInitProvider.overrideWith((ref) async {}),
         agentClientToolStoreProvider.overrideWithValue(store),
         retrievalServiceProvider.overrideWithValue(retrieval),
         if (lookup != null)
@@ -1203,6 +1278,30 @@ const _binding = AgentToolRunBinding(
   ownerUserId: 'user-1',
   ownerDeviceId: 'device-1',
   runId: 'run-1',
+);
+
+const _editorCapabilities = HostedAgentClientToolsCapabilities(
+  version: 1,
+  models: ['mimo-v2.5'],
+  tools: {'local_search', 'read_article'},
+  noteEditorAvailable: true,
+  maxTotalCalls: 6,
+  maxLocalSearchCalls: 4,
+  maxReadArticleCalls: 4,
+  maxResultBytes: 65536,
+  leaseSeconds: 60,
+  waitSeconds: 600,
+  wallSeconds: 900,
+  localSearch: HostedAgentLocalSearchLimits(
+    maxResults: 5,
+    maxSnippetsPerResult: 2,
+    maxResultBytes: 16384,
+    maxResultTokens: 1200,
+  ),
+  readArticle: HostedAgentClientToolResultLimits(
+    maxResultBytes: 24576,
+    maxResultTokens: 4000,
+  ),
 );
 
 const _capabilities = HostedAgentClientToolsCapabilities(

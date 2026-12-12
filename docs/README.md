@@ -13,6 +13,7 @@
 
 ## 接口与交付
 
+- [统一笔记与对话编辑卡片](NOTE_EDITOR.md)
 - [Pi 客户端工具契约](MEMORA_PI_CLIENT_TOOLS.md)
 - [账号与同步 v3 交接要求](SERVER_AUTH_SYNC_AGENT_PROMPT.md)
 - [APK 下载契约](APK_DISTRIBUTION_SERVER.md)

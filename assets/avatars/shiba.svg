@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#C9F2D8"/>
+      <stop offset="1" stop-color="#FFE3A3"/>
+    </linearGradient>
+  </defs>
+  <rect width="200" height="200" fill="url(#bg)"/>
+  <circle cx="166" cy="36" r="22" fill="#FFFFFF" opacity="0.4"/>
+  <circle cx="26" cy="130" r="12" fill="#FFFFFF" opacity="0.3"/>
+  <!-- body + collar -->
+  <ellipse cx="100" cy="206" rx="60" ry="40" fill="#E8A24C"/>
+  <path d="M60 176 Q100 200 140 176 L150 200 H50 Z" fill="#E55D5D"/>
+  <circle cx="100" cy="184" r="7" fill="#FFD166"/>
+  <!-- ears -->
+  <path d="M44 100 L42 38 Q43 28 52 34 L94 62 Z" fill="#E8A24C"/>
+  <path d="M156 100 L158 38 Q157 28 148 34 L106 62 Z" fill="#E8A24C"/>
+  <path d="M54 82 L54 50 L80 68 Z" fill="#FFB8A8"/>
+  <path d="M146 82 L146 50 L120 68 Z" fill="#FFB8A8"/>
+  <!-- head -->
+  <ellipse cx="100" cy="112" rx="62" ry="52" fill="#E8A24C"/>
+  <!-- cream face -->
+  <path d="M100 86 Q70 84 52 112 Q44 138 72 152 Q100 164 128 152 Q156 138 148 112 Q130 84 100 86 Z" fill="#FFF1DC"/>
+  <path d="M100 86 Q92 100 100 112 Q108 100 100 86 Z" fill="#FFF1DC"/>
+  <!-- eyebrow spots -->
+  <ellipse cx="76" cy="84" rx="7" ry="4.5" fill="#FFF1DC"/>
+  <ellipse cx="124" cy="84" rx="7" ry="4.5" fill="#FFF1DC"/>
+  <!-- eyes (happy) -->
+  <ellipse cx="76" cy="104" rx="7.5" ry="9.5" fill="#2B2220"/>
+  <ellipse cx="124" cy="104" rx="7.5" ry="9.5" fill="#2B2220"/>
+  <circle cx="79" cy="100.5" r="3" fill="#FFFFFF"/>
+  <circle cx="127" cy="100.5" r="3" fill="#FFFFFF"/>
+  <!-- cheeks -->
+  <circle cx="58" cy="128" r="8" fill="#FF9DB0" opacity="0.5"/>
+  <circle cx="142" cy="128" r="8" fill="#FF9DB0" opacity="0.5"/>
+  <!-- nose, mouth, tongue -->
+  <path d="M100 138 V144" stroke="#2B2220" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M88 142 Q94 150 100 144 Q106 150 112 142" stroke="#2B2220" stroke-width="2.8" stroke-linecap="round" fill="none"/>
+  <path d="M95 148 Q100 164 106 148 Z" fill="#FF7B8F"/>
+  <path d="M100 150 V157" stroke="#E0566E" stroke-width="1.6" stroke-linecap="round"/>
+  <ellipse cx="100" cy="127" rx="9" ry="6.5" fill="#2B2220"/>
+  <ellipse cx="97" cy="125" rx="2.6" ry="1.6" fill="#FFFFFF" opacity="0.7"/>
+</svg>

@@ -125,7 +125,11 @@ class _AutoSyncHostState extends ConsumerState<AutoSyncHost>
           final pending = await ref
               .read(syncOutboxProvider)
               .count(accountId: accountId);
-          if (pending > 0) _scheduleSync(_minInterval);
+          // A reconnect or a new edit may already have scheduled a nearer
+          // attempt while count() waited for Hive. Keep that wake-up.
+          if (pending > 0 && _scheduledSync?.isActive != true) {
+            _scheduleSync(_minInterval);
+          }
         }
       }
     }

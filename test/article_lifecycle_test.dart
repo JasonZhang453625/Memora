@@ -21,6 +21,9 @@ import 'package:memora/data/services/hosted_task_run_service.dart';
 import 'package:memora/data/services/http_client.dart';
 import 'package:memora/data/services/index_service.dart';
 import 'package:memora/data/services/metadata_service.dart';
+import 'package:memora/data/services/note_importer.dart';
+import 'package:memora/data/services/local_file_importer.dart';
+import 'package:memora/data/services/local_image_importer.dart';
 import 'package:memora/data/services/processing_pipeline.dart';
 import 'package:memora/data/services/processing_queue.dart';
 import 'package:memora/data/services/retrieval_service.dart';
@@ -292,12 +295,80 @@ void main() {
       expect(result?.memory?.format, ext == 'md' ? 'markdown' : 'plain');
     });
   }
-  test('batch import queues unique links in the selected mode', () async {
+  test(
+    'unified capture keeps link, text, images, PDF, TXT and Markdown under one id',
+    () async {
+      final documents = <({String name, String path})>[];
+      for (final ext in ['txt', 'md', 'pdf']) {
+        final file = await File(
+          '${tmp.path}/my-file.$ext',
+        ).writeAsString('content');
+        documents.add((name: 'my-file.$ext', path: file.path));
+      }
+      final image = await File(
+        '${tmp.path}/img.jpg',
+      ).writeAsBytes([1, 2, 3, 4]);
+      final note = await NoteImporter().prepare(
+        link: 'https://example.org/a',
+        text: '  手写文字\n',
+        title: '标题',
+        customTitle: true,
+        tags: ['tag'],
+        documents: documents,
+        images: [
+          LocalImageCandidate(
+            path: image.path,
+            fileName: 'img.jpg',
+            mimeType: 'image/jpeg',
+          ),
+        ],
+      );
+      await articles.add(note);
+      final restored = Article.fromJson(
+        (await mutations(note.id)).single.payload!,
+      );
+      expect(restored.link, note.url);
+      expect(restored.notes, '  手写文字\n');
+      expect(restored.processingStatus, ProcessingStatus.pending);
+      expect(restored.attachments, hasLength(4));
+      expect(restored.imageAttachments, hasLength(1));
+      for (final file in restored.attachments) {
+        expect(file.hasUploadFingerprint, isTrue);
+        expect(
+          AttachmentStore.belongsToArticle(note.id, file.localPath),
+          isTrue,
+        );
+        expect(await AttachmentStore().resolve(file.localPath), isNotNull);
+      }
+      expect(restored.attachments.last.mimeType, 'application/pdf');
+    },
+  );
+  test(
+    'a Markdown note derives its title and preserves code for summarization',
+    () async {
+      const raw =
+          '# 组合风险\n\n\u0060\u0060\u0060dart\nfinal value = 12;\n\u0060\u0060\u0060';
+      final file = await File('${tmp.path}/draft.md').writeAsString(raw);
+      final note = await NoteImporter().prepare(
+        link: '',
+        text: '仅我可见',
+        title: '',
+        customTitle: false,
+        tags: [],
+        documents: [(name: 'draft.md', path: file.path)],
+      );
+      expect(note.title, '组合风险');
+      expect(await LocalFileImporter().reExtract(note), raw);
+      expect(note.notes, '仅我可见');
+      expect(note.processingStatus, ProcessingStatus.pending);
+    },
+  );
+  test('batch import queues unique links for automatic summaries', () async {
     final urls = parseUrlList('https://example.org/a https://example.org/b');
-    expect(await articles.addMany([...urls, urls.first], fullText: true), 2);
+    expect(await articles.addMany([...urls, urls.first]), 2);
     expect(
       repo.getAll().every(
-        (a) => a.isFullText && a.processingStatus == ProcessingStatus.pending,
+        (a) => !a.isFullText && a.processingStatus == ProcessingStatus.pending,
       ),
       isTrue,
     );
@@ -318,28 +389,31 @@ void main() {
     expect(await articles.addMany(urls), 0);
     expect(repo.getAll().length, 2);
   });
-  test('hosted pipeline merges tags and keeps an explicitly chosen folder', () async {
-    final a = sample(
-      'ownership',
-    ).copyWith(tags: ['my-tag'], folderId: 'manual');
-    await articles.add(a);
-    final p = ProcessingPipeline(
-      articles: articles,
-      getSettings: () => AppSettings(),
-      getFolders: () => [
-        Folder(id: 'manual', name: 'Personal'),
-        Folder(id: 'automatic', name: 'Auto'),
-      ],
-      aiGateway: hostedAi,
-    );
-    ai.finish.complete();
-    await p.processFile(a, 'body');
-    final stored = repo.getById(a.id)!;
-    expect(stored.tags, ['my-tag', 'generated']);
-    expect(stored.folderId, 'manual');
-    expect(stored.suggestedFolderId, 'automatic');
-    p.dispose();
-  });
+  test(
+    'hosted pipeline merges tags and keeps an explicitly chosen folder',
+    () async {
+      final a = sample(
+        'ownership',
+      ).copyWith(tags: ['my-tag'], folderId: 'manual');
+      await articles.add(a);
+      final p = ProcessingPipeline(
+        articles: articles,
+        getSettings: () => AppSettings(),
+        getFolders: () => [
+          Folder(id: 'manual', name: 'Personal'),
+          Folder(id: 'automatic', name: 'Auto'),
+        ],
+        aiGateway: hostedAi,
+      );
+      ai.finish.complete();
+      await p.processFile(a, 'body');
+      final stored = repo.getById(a.id)!;
+      expect(stored.tags, ['my-tag', 'generated']);
+      expect(stored.folderId, 'manual');
+      expect(stored.suggestedFolderId, 'automatic');
+      p.dispose();
+    },
+  );
   test('clearing a folder also clears the pending outbox payload', () async {
     final folders = c.read(foldersProvider.notifier);
     await folders.add(Folder(id: 'f', name: 'Inbox'));
@@ -385,7 +459,8 @@ void main() {
       true,
     );
     final done = a.copyWith(memory: MemoryDocument.fullText(body: 'body'));
-    expect(Article.fromJson(done.toJson()).isFullText, true);
+    expect(Article.fromJson(done.toJson()).originalText, 'body');
+    expect(Article.fromJson(done.toJson()).isFullText, false);
   });
   test(
     'local search includes memory text, tool search excludes private notes',

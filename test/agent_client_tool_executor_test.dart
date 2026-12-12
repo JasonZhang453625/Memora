@@ -2,6 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:memora/data/repositories/passage_repository.dart';
+import 'package:memora/data/services/sync_apply_service.dart';
+import 'package:memora/data/services/sync_outbox_service.dart';
+import 'package:memora/data/services/sync_protocol.dart';
+import 'package:memora/shared/providers/passage_providers.dart';
+import 'package:memora/shared/providers/sync_providers.dart';
 import 'package:hive/hive.dart';
 import 'package:memora/data/models/memory_document.dart';
 import 'package:memora/data/models/passage.dart';
@@ -12,6 +19,7 @@ import 'package:memora/data/services/agent_client_tool_store.dart';
 import 'package:memora/data/services/embedding_service.dart';
 import 'package:memora/data/services/hosted_ai_capabilities.dart';
 import 'package:memora/data/services/index_service.dart';
+import 'package:memora/data/services/note_editor.dart';
 import 'package:memora/data/services/retrieval_service.dart';
 
 void main() {
@@ -24,6 +32,7 @@ void main() {
     runId: 'run-a',
   );
   const capabilities = HostedAgentClientToolsCapabilities(
+    noteEditorAvailable: true,
     version: 1,
     models: ['mimo-v2.5'],
     tools: {'local_search', 'read_article'},
@@ -96,6 +105,193 @@ void main() {
     await Hive.close();
     await directory.delete(recursive: true);
   });
+
+  test(
+    'edited note survives outbox, sync apply, Hive restart and real local_search',
+    () async {
+      Hive.registerAdapter(ArticleAdapter());
+      Hive.registerAdapter(SourcePlatformAdapter());
+      final container = ProviderContainer(
+        overrides: [
+          hiveInitProvider.overrideWith((ref) async {}),
+          embeddingServiceProvider.overrideWithValue(null),
+        ],
+      );
+      final notifier = container.read(articlesProvider.notifier);
+      await container.read(articleRepositoryProvider.future);
+      final note = Article(
+        id: 'note-id',
+        url: '',
+        source: SourcePlatform.local,
+        title: '周会纪要',
+        hasCustomTitle: true,
+        tags: ['项目'],
+        folderId: 'folder-1',
+        notes: '保密备注',
+        originalText: '网页原文',
+        memory: MemoryDocument.legacyMarkdown(body: '公开的 AI 总结'),
+      );
+      await notifier.add(note);
+      await notifier.updateDetails(
+        note,
+        note.copyWith(notes: '讨论重点\\n下周测试深海传感器 · 保密备注'),
+      );
+      const account = 'test-account';
+      final pending = await container
+          .read(syncOutboxProvider)
+          .pending(accountId: account);
+      final record = pending.single;
+      expect(record.collection, SyncCollections.articles);
+      final event = {
+        'collection': record.collection,
+        'itemId': record.itemId,
+        'op': record.operation.name,
+        'revision': 1,
+        'protocolVersion': SyncProtocol.protocolVersion,
+        'payloadFormat': SyncProtocol.payloadFormat,
+        'payload': SyncProtocol.wrapPayload(
+          accountId: account,
+          collection: record.collection,
+          itemId: record.itemId,
+          data: record.payload!,
+        ),
+      };
+      container.dispose();
+      await Hive.close();
+      Hive.init('${directory.path}/second-device');
+      final applied = await SyncApplyService(outbox: SyncOutboxService())
+          .applyEvents([
+            jsonDecode(jsonEncode(event)) as Map<String, dynamic>,
+          ], accountId: account);
+      expect(applied.applied, 1);
+      await Hive.close();
+      final repo = HiveArticleRepository();
+      await repo.init();
+      final restored = repo.search('深海传感器').single;
+      expect(restored.memory?.body, '公开的 AI 总结');
+      expect(restored.originalText, '网页原文');
+      expect(restored.link, isEmpty);
+      expect(restored.hasCustomTitle, isTrue);
+      expect(restored.title, note.title);
+      expect(restored.tags, note.tags);
+      expect(restored.folderId, note.folderId);
+      expect(restored.notes, contains('深海传感器'));
+      expect(repo.search('旧计划'), isEmpty);
+      expect(repo.search('保密备注'), hasLength(1));
+      expect(repo.search('memora://'), isEmpty);
+
+      final secondStore = AgentClientToolStore();
+      await secondStore.init();
+      final embedding = _CountingEmbeddingService();
+      final local = AgentClientToolExecutor(
+        store: secondStore,
+        retrieval: RetrievalService(
+          embedding: embedding,
+          index: IndexService(),
+        ),
+      );
+      Future<Map<String, dynamic>> run(
+        String tool,
+        Map<String, dynamic> args,
+      ) => local.execute(
+        binding: binding,
+        call: call(tool, args),
+        articles: repo.getAll(),
+        capabilities: capabilities,
+      );
+      expect(
+        (await run('local_search', {'query': '深海传感器'}))['status'],
+        'empty',
+      );
+      final result = await run('local_search', {'query': '公开的 AI 总结'});
+      expect(result['status'], 'ok');
+      expect(jsonEncode(result), contains('公开的 AI 总结'));
+      final reference = (result['results'] as List).single['article_ref'];
+      final read = await run('read_article', {'article_ref': reference});
+      expect(jsonEncode(read), contains('公开的 AI 总结'));
+      for (final response in [result, read]) {
+        expect(jsonEncode(response), isNot(contains('保密备注')));
+        expect(jsonEncode(response), isNot(contains('memora://')));
+      }
+      expect((await run('local_search', {'query': '保密备注'}))['status'], 'empty');
+      final journal = await NoteEditor.open(binding);
+      await journal.authorize('thread');
+      await expectLater(
+        run('read_note', {'article_ref': reference, 'field': 'text'}),
+        throwsFormatException,
+      );
+      final privateRead = await local.execute(
+        binding: binding,
+        call: call('read_note', {'article_ref': reference, 'field': 'text'}),
+        articles: repo.getAll(),
+        capabilities: capabilities,
+        editor: journal,
+      );
+      expect(privateRead['text'], restored.notes);
+      expect(embedding.calls, 0);
+    },
+  );
+
+  test(
+    'note editor can find a handwritten note, read it and stage only a local draft',
+    () async {
+      final journal = await NoteEditor.open(binding);
+      final note = Article(
+        id: 'sample-note',
+        title: '第一篇',
+        url: '',
+        source: SourcePlatform.local,
+        notes: '小行星轨道稳定性。',
+      );
+      Future<Map<String, dynamic>> run(
+        String name,
+        Map<String, dynamic> args,
+      ) async {
+        final output = await executor.execute(
+          binding: binding,
+          call: call(name, args),
+          articles: [note],
+          capabilities: capabilities,
+          editor: journal,
+        );
+        validateAgentClientToolResult(
+          tool: name,
+          argumentsJson: jsonEncode(args),
+          result: output,
+        );
+        return output;
+      }
+
+      expect(
+        (await run('propose_note', {
+          'action': 'create',
+          'title': '无授权',
+        }))['status'],
+        'denied',
+      );
+      await journal.authorize('thread');
+      final search = await run('local_search', {'query': '轨道'});
+      expect(jsonEncode(search), isNot(contains('稳定性')));
+      final reference = (search['results'] as List).single['article_ref'];
+      final read = await run('read_note', {
+        'article_ref': reference,
+        'field': 'text',
+      });
+      expect(read['text'], note.notes);
+      final result = await run('propose_note', {
+        'action': 'edit',
+        'article_ref': reference,
+        'revision': read['revision'],
+        'operations': [
+          {'field': 'text', 'type': 'append', 'text': '继续观察。'},
+        ],
+      });
+      expect(result['status'], 'pending_review');
+      expect(journal.drafts.single.after.notes, '小行星轨道稳定性。继续观察。');
+      expect(note.notes, '小行星轨道稳定性。');
+      expect(jsonEncode(result), isNot(contains('继续观察')));
+    },
+  );
 
   test('local_search emits only whitelisted bounded evidence', () async {
     final result = await executor.execute(

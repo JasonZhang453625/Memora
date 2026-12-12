@@ -11,6 +11,7 @@ import '../../../shared/providers/settings_providers.dart';
 import '../../../shared/widgets/account_update_button.dart';
 import '../../../shared/widgets/glass_search_field.dart';
 import '../../../shared/widgets/glass_surface.dart';
+import '../../../shared/widgets/source_icon.dart';
 import 'filter_management_dialog.dart';
 
 class SearchFilterBar extends ConsumerStatefulWidget {
@@ -124,7 +125,7 @@ class _SearchFilterBarState extends ConsumerState<SearchFilterBar> {
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   child: _SourceChip(
                     label: platform.displayName,
-                    icon: platform.icon,
+                    leading: SourceIcon.platform(platform, size: 15),
                     color: platform.accentColor,
                     chipBg: chipBg,
                     isSelected: selectedSource == platform.name,
@@ -254,7 +255,8 @@ class _SearchFilterBarState extends ConsumerState<SearchFilterBar> {
 
 class _SourceChip extends StatelessWidget {
   final String label;
-  final IconData icon;
+  final IconData? icon;
+  final Widget? leading;
   final Color color;
   final Color chipBg;
   final bool isSelected;
@@ -262,12 +264,13 @@ class _SourceChip extends StatelessWidget {
 
   const _SourceChip({
     required this.label,
-    required this.icon,
+    this.icon,
+    this.leading,
     required this.color,
     required this.chipBg,
     required this.isSelected,
     required this.onTap,
-  });
+  }) : assert(icon != null || leading != null);
 
   @override
   Widget build(BuildContext context) {
@@ -287,7 +290,7 @@ class _SourceChip extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 16, color: iconColor),
+          leading ?? Icon(icon, size: 16, color: iconColor),
           const SizedBox(width: 7),
           Text(
             label,

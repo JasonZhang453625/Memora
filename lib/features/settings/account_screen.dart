@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../config/backend_config.dart';
 import '../../config/routes.dart';
+import '../../data/services/auth_service.dart';
 import '../../shared/providers/locale_provider.dart';
 import '../../shared/providers/settings_providers.dart';
 import '../../shared/providers/auth_provider.dart';
@@ -14,6 +15,8 @@ import '../../shared/widgets/delayed_reveal.dart';
 import '../../shared/widgets/agent_client_tool_host.dart';
 import '../../shared/widgets/glass_controls.dart';
 import '../../shared/widgets/glass_surface.dart';
+import 'avatar_picker_sheet.dart';
+import 'subscription_screen.dart';
 
 class AccountScreen extends ConsumerWidget {
   const AccountScreen({super.key});
@@ -31,6 +34,17 @@ class AccountScreen extends ConsumerWidget {
 
     final isLoggedIn = ref.watch(isLoggedInProvider);
     final email = ref.watch(currentEmailProvider);
+    final user = ref.watch(currentUserProvider);
+    final effectiveTier = ref.watch(currentEffectiveTierProvider);
+    final subscription = ref.watch(currentSubscriptionProvider);
+    final remoteDisplayName = ref.watch(currentDisplayNameProvider);
+    final localDisplayName = ref.watch(localDisplayNameProvider).trim();
+    final customName = isLoggedIn
+        ? (remoteDisplayName ?? '')
+        : localDisplayName;
+    final accountHeading = customName.isNotEmpty
+        ? customName
+        : (isLoggedIn && email != null ? email : s.accountTitle);
     final authAvailable = BackendConfig.isConfigured;
 
     return Scaffold(
@@ -48,15 +62,111 @@ class AccountScreen extends ConsumerWidget {
                 child: Column(
                   children: [
                     const SizedBox(height: 8),
-                    const AccountAvatar(size: 72),
-                    const SizedBox(height: 12),
-                    Text(
-                      isLoggedIn && email != null ? email : s.accountTitle,
-                      style: theme.textTheme.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
+                    Semantics(
+                      button: true,
+                      label: _l(context, zh: '更换头像', en: 'Change avatar'),
+                      child: GestureDetector(
+                        key: const ValueKey('account-avatar-button'),
+                        onTap: () => showAvatarPickerSheet(context),
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            const AccountAvatar(size: 72),
+                            Positioned(
+                              right: -2,
+                              bottom: -2,
+                              child: Container(
+                                padding: const EdgeInsets.all(5),
+                                decoration: BoxDecoration(
+                                  color: theme.colorScheme.primary,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: theme.scaffoldBackgroundColor,
+                                    width: 2,
+                                  ),
+                                ),
+                                child: const Icon(
+                                  Icons.edit_rounded,
+                                  size: 12,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 12),
+                    Semantics(
+                      button: true,
+                      label: _l(
+                        context,
+                        zh: '更改账号名称',
+                        en: 'Edit account name',
+                      ),
+                      child: InkWell(
+                        key: const ValueKey('account-name-button'),
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => _showEditNameDialog(
+                          context,
+                          ref,
+                          isLoggedIn: isLoggedIn,
+                          currentCustomName: customName,
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 4,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  accountHeading,
+                                  textAlign: TextAlign.center,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.headlineSmall?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Icon(
+                                Icons.edit_rounded,
+                                size: 16,
+                                color: isDark
+                                    ? Colors.white54
+                                    : const Color(0xFF6C8594),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (isLoggedIn &&
+                        customName.isNotEmpty &&
+                        email != null &&
+                        email.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        email,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: isDark
+                              ? Colors.white54
+                              : const Color(0xFF6C8594),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    MembershipBadge(
+                      key: const ValueKey('account-membership-badge'),
+                      tier: effectiveTier,
+                      onTap: () =>
+                          context.push(AppRoutes.settingsSubscription),
+                    ),
+                    const SizedBox(height: 8),
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -100,52 +210,18 @@ class AccountScreen extends ConsumerWidget {
                 ),
               ),
 
-              const SizedBox(height: 24),
+              const SizedBox(height: 20),
 
-              // ── Medals ──
-              Center(
-                child: GlassCard(
-                  borderRadius: 24,
-                  showShadow: false,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 24,
-                    vertical: 16,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _MedalIcon(
-                        icon: Icons.emoji_events_rounded,
-                        color: const Color(0xFFFFD700),
-                        label: '🥇',
-                        isDark: isDark,
-                      ),
-                      const SizedBox(width: 20),
-                      _MedalIcon(
-                        icon: Icons.emoji_events_rounded,
-                        color: const Color(0xFFC0C0C0),
-                        label: '🥈',
-                        isDark: isDark,
-                      ),
-                      const SizedBox(width: 20),
-                      _MedalIcon(
-                        icon: Icons.emoji_events_rounded,
-                        color: const Color(0xFFCD7F32),
-                        label: '🥉',
-                        isDark: isDark,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 4),
-              Center(
-                child: Text(
-                  s.futureMembership,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: isDark ? Colors.white38 : const Color(0xFF8AA1AF),
-                  ),
-                ),
+              // ── Membership & Subscription Entry ──
+              _SubscriptionEntryCard(
+                tier: effectiveTier,
+                isLoggedIn: isLoggedIn,
+                expiresAt: subscription?.expiresAt ?? user?.planExpiresAt,
+                isExpiredPaid: isLoggedIn && (subscription?.isExpiredPaid ?? false),
+                theme: theme,
+                isDark: isDark,
+                localize: (zh, en) => _l(context, zh: zh, en: en),
+                onTap: () => context.push(AppRoutes.settingsSubscription),
               ),
 
               const SizedBox(height: 16),
@@ -286,6 +362,40 @@ class AccountScreen extends ConsumerWidget {
   String _l(BuildContext context, {required String zh, required String en}) {
     final code = Localizations.localeOf(context).languageCode.toLowerCase();
     return code.startsWith('zh') ? zh : en;
+  }
+
+  Future<void> _showEditNameDialog(
+    BuildContext context,
+    WidgetRef ref, {
+    required bool isLoggedIn,
+    required String currentCustomName,
+  }) async {
+    final saved = await showDialog<String>(
+      context: context,
+      builder: (ctx) => _EditAccountNameDialog(
+        initialName: currentCustomName,
+        isLoggedIn: isLoggedIn,
+        onSubmit: (value) async {
+          if (isLoggedIn) {
+            await ref
+                .read(authControllerProvider.notifier)
+                .updateDisplayName(value);
+          } else {
+            await ref
+                .read(settingsProvider.notifier)
+                .setLocalDisplayName(value);
+          }
+        },
+      ),
+    );
+    if (saved == null || !context.mounted) return;
+    final cleared = saved.trim().isEmpty;
+    showAppSnackBar(
+      context,
+      message: cleared
+          ? _l(context, zh: '已恢复默认账号名称', en: 'Account name reset')
+          : _l(context, zh: '账号名称已更新', en: 'Account name updated'),
+    );
   }
 
   String _formatNumber(int n) {
@@ -653,40 +763,291 @@ class _StatCard extends StatelessWidget {
   }
 }
 
-class _MedalIcon extends StatelessWidget {
-  final IconData icon;
-  final Color color;
-  final String label;
+class _SubscriptionEntryCard extends StatelessWidget {
+  final String tier;
+  final bool isLoggedIn;
+  final String? expiresAt;
+  final bool isExpiredPaid;
+  final ThemeData theme;
   final bool isDark;
+  final String Function(String zh, String en) localize;
+  final VoidCallback onTap;
 
-  const _MedalIcon({
-    required this.icon,
-    required this.color,
-    required this.label,
+  const _SubscriptionEntryCard({
+    required this.tier,
+    required this.isLoggedIn,
+    required this.expiresAt,
+    required this.isExpiredPaid,
+    required this.theme,
     required this.isDark,
+    required this.localize,
+    required this.onTap,
   });
+
+  String _formatDate(String? iso) {
+    if (iso == null || iso.isEmpty) {
+      return localize('长期有效', 'No expiration');
+    }
+    final dt = DateTime.tryParse(iso)?.toLocal();
+    if (dt == null) return iso;
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${dt.year}-${two(dt.month)}-${two(dt.day)}';
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 44,
-          height: 44,
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.15),
-            shape: BoxShape.circle,
+    final style = MembershipTierStyle.of(tier);
+    final isPaid = style.tier != 'free';
+    final subtitle = !isLoggedIn
+        ? localize('查看会员权益与每日 AI 额度方案', 'Explore plans & daily AI quotas')
+        : isPaid
+        ? localize(
+            '有效期至 ${_formatDate(expiresAt)} · 点击管理或续费',
+            'Valid until ${_formatDate(expiresAt)} · Manage plan',
+          )
+        : isExpiredPaid
+        ? localize('会员已过期 · 点击续费恢复更高额度', 'Plan expired · Renew for higher quotas')
+        : localize('升级 Plus / Pro 解锁更高每日 AI 额度', 'Upgrade for higher daily AI quotas');
+
+    final ctaText = isPaid
+        ? localize('管理订阅', 'Manage')
+        : localize('升级会员', 'Upgrade');
+
+    return GlassCard(
+      borderRadius: 24,
+      showShadow: false,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: const ValueKey('account-subscription-entry'),
+          borderRadius: BorderRadius.circular(24),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            child: Row(
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: LinearGradient(
+                      colors: style.gradient,
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                  ),
+                  child: Icon(style.icon, size: 22, color: Colors.white),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        localize(style.zhLabel, style.enLabel),
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: isDark
+                              ? Colors.white60
+                              : const Color(0xFF5D7685),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: style.accent.withValues(alpha: isDark ? 0.22 : 0.12),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        ctaText,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: isDark && !isPaid
+                              ? Colors.white70
+                              : style.accent,
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        size: 16,
+                        color: isDark && !isPaid
+                            ? Colors.white70
+                            : style.accent,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
-          child: Center(child: Icon(icon, size: 22, color: color)),
         ),
-        const SizedBox(height: 4),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 16,
-            color: isDark ? Colors.white70 : Colors.black87,
+      ),
+    );
+  }
+}
+
+class _EditAccountNameDialog extends StatefulWidget {
+  final String initialName;
+  final bool isLoggedIn;
+  final Future<void> Function(String value) onSubmit;
+
+  const _EditAccountNameDialog({
+    required this.initialName,
+    required this.isLoggedIn,
+    required this.onSubmit,
+  });
+
+  @override
+  State<_EditAccountNameDialog> createState() => _EditAccountNameDialogState();
+}
+
+class _EditAccountNameDialogState extends State<_EditAccountNameDialog> {
+  late final TextEditingController _controller;
+  bool _saving = false;
+  String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialName);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  String _l(BuildContext context, {required String zh, required String en}) {
+    final code = Localizations.localeOf(context).languageCode.toLowerCase();
+    return code.startsWith('zh') ? zh : en;
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    final trimmed = _controller.text.trim();
+    if (trimmed.characters.length > AuthService.displayNameMaxLength) {
+      setState(() {
+        _errorText = _l(
+          context,
+          zh: '名称最多 ${AuthService.displayNameMaxLength} 个字符',
+          en: 'Name must be at most ${AuthService.displayNameMaxLength} characters',
+        );
+      });
+      return;
+    }
+
+    setState(() {
+      _saving = true;
+      _errorText = null;
+    });
+
+    try {
+      await widget.onSubmit(trimmed);
+      if (mounted) {
+        Navigator.of(context).pop(trimmed);
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _errorText = error.toString();
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AlertDialog(
+      title: Text(_l(context, zh: '更改账号名称', en: 'Edit account name')),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            controller: _controller,
+            autofocus: true,
+            enabled: !_saving,
+            maxLength: AuthService.displayNameMaxLength,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _save(),
+            decoration: InputDecoration(
+              hintText: _l(
+                context,
+                zh: '输入账号名称（留空可恢复默认）',
+                en: 'Enter name (leave blank to reset)',
+              ),
+              errorText: _errorText,
+              suffixIcon: _controller.text.isEmpty || _saving
+                  ? null
+                  : IconButton(
+                      icon: const Icon(Icons.clear_rounded, size: 18),
+                      onPressed: () => setState(() {
+                        _controller.clear();
+                        _errorText = null;
+                      }),
+                    ),
+            ),
+            onChanged: (_) {
+              if (_errorText != null) {
+                setState(() => _errorText = null);
+              } else {
+                setState(() {});
+              }
+            },
           ),
+          if (!widget.isLoggedIn)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                _l(
+                  context,
+                  zh: '未登录时仅保存在本机，登录后可同步管理云端名称。',
+                  en: 'Saved locally while signed out.',
+                ),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.of(context).pop(),
+          child: Text(_l(context, zh: '取消', en: 'Cancel')),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          child: _saving
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Text(_l(context, zh: '保存', en: 'Save')),
         ),
       ],
     );

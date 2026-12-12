@@ -4,22 +4,17 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:uuid/uuid.dart';
-import '../../data/models/passage.dart';
+import '../../data/services/note_importer.dart';
 import '../../data/models/source_platform.dart';
 import '../../data/services/metadata_service.dart';
-import '../../data/services/local_file_importer.dart';
 import '../../data/services/local_image_importer.dart';
 import '../../data/services/attachment_store.dart';
 import '../../shared/providers/passage_providers.dart';
 import '../../shared/providers/locale_provider.dart';
-import '../../shared/providers/pipeline_provider.dart';
 import '../../shared/utils/url_helpers.dart';
-import '../../shared/utils/file_content_utils.dart';
 import '../../shared/utils/snackbar_helpers.dart';
 import '../../shared/widgets/animated_dropdown.dart';
 import '../../shared/widgets/glass_surface.dart';
-import '../shell/share_save_sheet.dart';
 import 'widgets/url_input_field.dart';
 import 'widgets/tag_input.dart';
 
@@ -46,21 +41,25 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
   String? _fetchedCoverUrl;
   bool _fetchingMetadata = false;
   bool _saving = false;
+  bool _expanded = false;
+  bool _hasBody = false;
+  final List<PlatformFile> _files = [];
+  String? _automaticTitle;
+  bool get _hasAttachment => _files.isNotEmpty || _selectedImages.isNotEmpty;
   Timer? _fetchDebounce;
   String _lastFetchedUrl = '';
   String? _selectedFolderId;
-  ShareSaveMode _saveMode = ShareSaveMode.aiMemory;
   List<PlatformFile> _selectedImages = [];
   bool _imagePrivacyAccepted = false;
 
   @override
   void initState() {
     super.initState();
-    final initial = widget.initialUrl;
+    final initial = widget.initialUrl?.trim();
     if (initial != null && initial.isNotEmpty) {
       _urlController.text = initial;
       _detectedPlatform = SourcePlatform.fromUrl(initial);
-      _fetchMetadata(initial);
+      _fetchMetadata(cleanUrl(initial));
     }
   }
 
@@ -78,6 +77,11 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
   void _onUrlChanged(String url) {
     setState(() {
       _detectedPlatform = SourcePlatform.fromUrl(url);
+      if (_titleController.text == _automaticTitle) _titleController.clear();
+      _automaticTitle = null;
+      _fetchedCoverUrl = null;
+      _lastFetchedUrl = '';
+      _fetchingMetadata = false;
     });
     _fetchDebounce?.cancel();
     final cleaned = cleanUrl(url.trim());
@@ -93,8 +97,9 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
     setState(() => _fetchingMetadata = true);
     try {
       final meta = await _metadataService.fetch(url);
-      if (!mounted) return;
+      if (!mounted || url != _lastFetchedUrl) return;
       if (meta.title != null && _titleController.text.trim().isEmpty) {
+        _automaticTitle = meta.title;
         _titleController.text = meta.title!;
       }
       if (meta.imageUrl != null) {
@@ -103,63 +108,56 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
     } catch (_) {
       // Metadata fetch is best-effort; the user can still save manually.
     } finally {
-      if (mounted) setState(() => _fetchingMetadata = false);
+      if (mounted && url == _lastFetchedUrl) {
+        setState(() => _fetchingMetadata = false);
+      }
     }
   }
 
   Future<void> _save() async {
-    if (_selectedImages.isEmpty && !_formKey.currentState!.validate()) return;
+    if (!_formKey.currentState!.validate()) return;
+    final body = _notesController.text;
+    final url = cleanUrl(_urlController.text);
+    if (!_hasAttachment && url.isEmpty && body.trim().isEmpty) {
+      final s = ref.read(stringsProvider);
+      showAppSnackBar(
+        context,
+        message: s.isChinese
+            ? '请粘贴链接、输入内容或添加附件'
+            : 'Add a link, text or attachment.',
+      );
+      return;
+    }
     if (_saving) return;
+    final tag = _tagController.text.trim();
+    if (tag.isNotEmpty && !_tags.contains(tag)) _tags = [..._tags, tag];
+    _tagController.clear();
     setState(() => _saving = true);
 
     try {
-      if (_selectedImages.isNotEmpty) {
-        final candidates = _selectedImages
-            .map(
-              (file) => LocalImageCandidate(
-                path: file.path!,
-                fileName: file.name,
-                mimeType: mimeFromPath(file.name)!,
-              ),
-            )
-            .toList();
-        final preparedImageArticle = await LocalImageImporter().prepare(
-          images: candidates,
-          title: _titleController.text,
-          notes: _notesController.text.trim(),
-          tags: _tags,
-          folderId: _selectedFolderId,
-          fullText: _saveMode == ShareSaveMode.fullText,
-          processImages: ref.read(imageUnderstandingServiceProvider) != null,
-        );
-        await ref.read(articlesProvider.notifier).add(preparedImageArticle);
-        if (mounted) Navigator.of(context).pop();
-        return;
-      }
-
-      final cleanedUrl = cleanUrl(_urlController.text.trim());
-      final title = _titleController.text.trim().isEmpty
-          ? cleanedUrl
-          : _titleController.text.trim();
-      final fullText = _saveMode == ShareSaveMode.fullText;
-
-      final article = Article(
-        id: const Uuid().v4(),
-        url: cleanedUrl,
+      final title = _titleController.text.trim();
+      final notifier = ref.read(articlesProvider.notifier);
+      final article = await NoteImporter().prepare(
+        link: url,
+        text: body,
         title: title,
-        source: _detectedPlatform,
-        tags: _tags,
-        notes: _notesController.text.trim(),
+        customTitle: title.isNotEmpty && title != _automaticTitle,
+        tags: List.of(_tags),
         coverImageUrl: _fetchedCoverUrl,
         folderId: _selectedFolderId,
-        isFullText: fullText,
-        processingStatus: ProcessingStatus.pending,
+        images: [
+          for (final file in _selectedImages)
+            LocalImageCandidate(
+              path: file.path!,
+              fileName: file.name,
+              mimeType: mimeFromPath(file.name)!,
+            ),
+        ],
+        documents: [
+          for (final file in _files) (path: file.path!, name: file.name),
+        ],
       );
-
-      final notifier = ref.read(articlesProvider.notifier);
       await notifier.add(article);
-
-      // Capture pipeline BEFORE popping — ref is invalid after pop.
       if (mounted) {
         Navigator.of(context).pop();
       }
@@ -249,14 +247,12 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => _BulkImportSheet(mode: _saveMode),
+      builder: (_) => const _BulkImportSheet(),
     );
     if (urls == null || urls.isEmpty) return;
 
     try {
-      final count = await ref
-          .read(articlesProvider.notifier)
-          .addMany(urls, fullText: _saveMode == ShareSaveMode.fullText);
+      final count = await ref.read(articlesProvider.notifier).addMany(urls);
       if (!mounted) return;
       final s = ref.read(stringsProvider);
       showAppSnackBar(
@@ -273,100 +269,23 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
     }
   }
 
-  Future<void> _importFile() async {
+  Future<void> _pickFile() async {
     final s = ref.read(stringsProvider);
     try {
       final result = await FilePicker.platform.pickFiles(
         type: FileType.custom,
         allowedExtensions: const ['txt', 'md', 'pdf'],
+        allowMultiple: true,
       );
-      if (result == null || result.files.isEmpty) return;
-      final file = result.files.single;
-      if (file.path == null) return;
-
-      final path = file.path!;
-      final lower = file.name.toLowerCase();
-      final isPdf = lower.endsWith('.pdf');
-
-      final notifier = ref.read(articlesProvider.notifier);
-      final fullText = _saveMode == ShareSaveMode.fullText;
-
-      if (isPdf) {
-        if (kIsWeb) {
-          if (mounted) {
-            showAppSnackBar(context, message: s.pdfNotSupportedOnWeb);
-          }
-          return;
-        }
-        if (mounted) {
-          showAppSnackBar(context, message: s.pdfExtracting);
-        }
-        final importer = LocalFileImporter();
-        final prepared = await importer.prepare(
-          sourcePath: path,
-          notes: _notesController.text.trim(),
-          folderId: _selectedFolderId,
+      if (!mounted || result == null) return;
+      final existing = _files.map((f) => f.path).toSet();
+      setState(() {
+        _files.addAll(
+          result.files.where((f) => f.path != null && existing.add(f.path)),
         );
-        if (prepared.content.trim().isEmpty) {
-          if (mounted) {
-            showAppSnackBar(context, message: s.pdfNoTextFound);
-          }
-          return;
-        }
-        await notifier.add(
-          prepared.article.copyWith(isFullText: fullText, tags: _tags),
-        );
-        if (mounted) {
-          Navigator.of(context).pop();
-        }
-        // The application queue resumes the saved attachment from disk.
-        return;
-      }
-
-      final raw = await File(path).readAsString();
-      final isMd = lower.endsWith('.md');
-      final mdTitle = extractMarkdownTitle(raw);
-      final title = isMd && mdTitle.isNotEmpty
-          ? mdTitle
-          : file.name.replaceAll(RegExp(r'\.[^.]+$'), '');
-      final content = isMd && !fullText ? markdownToPlainText(raw) : raw;
-
-      if (content.trim().isEmpty) {
-        if (mounted) {
-          showAppSnackBar(context, message: s.fileReadError);
-        }
-        return;
-      }
-
-      final titleWithoutExt = title.replaceAll(RegExp(r'\.[^.]+$'), '');
-      final id = const Uuid().v4();
-      final localPath = await AttachmentStore().saveForArticle(
-        articleId: id,
-        sourcePath: path,
-        preferredName: file.name,
-      );
-      final article = Article(
-        id: id,
-        url: 'file://$path',
-        title: titleWithoutExt.isNotEmpty ? titleWithoutExt : file.name,
-        source: SourcePlatform.local,
-        notes: _notesController.text.trim(),
-        folderId: _selectedFolderId,
-        isFullText: fullText,
-        tags: _tags,
-        localFilePath: localPath,
-        localMimeType: isMd ? 'text/markdown' : 'text/plain',
-        processingStatus: ProcessingStatus.pending,
-      );
-
-      await notifier.add(article);
-
-      if (mounted) {
-        Navigator.of(context).pop();
-      }
+      });
     } catch (e) {
-      if (!mounted) return;
-      showAppSnackBar(context, message: '${s.fileReadError}: $e');
+      if (mounted) showAppSnackBar(context, message: '${s.fileReadError}: $e');
     }
   }
 
@@ -374,158 +293,382 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
   Widget build(BuildContext context) {
     final s = ref.watch(stringsProvider);
     final theme = Theme.of(context);
-
+    final dark = theme.brightness == Brightness.dark;
+    final ink = dark ? theme.colorScheme.onSurface : const Color(0xff081e45);
+    final muted = dark
+        ? theme.colorScheme.onSurfaceVariant
+        : const Color(0xff52617c);
+    const cyan = Color(0xff00bff7);
+    final hasUrl = _urlController.text.trim().isNotEmpty;
+    final panel = BoxDecoration(
+      color: dark
+          ? theme.colorScheme.surfaceContainer
+          : const Color(0xd9fcfcff),
+      borderRadius: BorderRadius.circular(19),
+      border: Border.all(
+        color: dark ? Colors.white12 : const Color(0xffe2ebf6),
+      ),
+      boxShadow: const [
+        BoxShadow(
+          color: Color(0x0b375e96),
+          blurRadius: 14,
+          offset: Offset(0, 6),
+        ),
+      ],
+    );
+    final hint = theme.textTheme.bodyLarge!.copyWith(
+      fontSize: 16,
+      fontWeight: FontWeight.w500,
+      color: muted,
+    );
+    final plainNote = !hasUrl && !_hasAttachment && _hasBody;
+    final manual =
+        _tags.isNotEmpty ||
+        _selectedFolderId != null ||
+        (_titleController.text.trim().isNotEmpty &&
+            _titleController.text != _automaticTitle);
     return Scaffold(
+      backgroundColor: dark
+          ? theme.scaffoldBackgroundColor
+          : const Color(0xfff0f6fd),
       appBar: AppBar(
-        title: Text(s.addArticle),
+        backgroundColor: Colors.transparent,
+        toolbarHeight: 72,
+        leadingWidth: 64,
+        foregroundColor: ink,
+        leading: const BackButton(),
+        centerTitle: false,
+        titleSpacing: 10,
+        title: Text(
+          s.addArticle,
+          style: TextStyle(
+            color: ink,
+            fontSize: 23,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
         actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 6),
-            child: GlassButton(
-              iconOnly: true,
-              dimension: 38,
-              material: GlassMaterial.clear,
-              tooltip: s.selectImages,
-              onPressed: _saving ? null : _pickImages,
-              child: const Icon(Icons.add_photo_alternate_outlined, size: 19),
-            ),
+          PopupMenuButton<String>(
+            enabled: !_saving,
+            icon: const Icon(Icons.more_horiz_rounded, size: 26),
+            onSelected: (value) {
+              if (value == 'bulk') {
+                _openBulkImport();
+                return;
+              }
+            },
+            itemBuilder: (_) => [
+              PopupMenuItem(value: 'bulk', child: Text(s.addMultipleUrls)),
+            ],
           ),
-          Padding(
-            padding: const EdgeInsets.only(right: 6),
-            child: GlassButton(
-              iconOnly: true,
-              dimension: 38,
-              material: GlassMaterial.clear,
-              tooltip: s.importFile,
-              onPressed: _importFile,
-              child: const Icon(Icons.attach_file_rounded, size: 19),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(right: 6),
-            child: GlassButton(
-              iconOnly: true,
-              dimension: 38,
-              material: GlassMaterial.clear,
-              tooltip: s.addMultipleUrls,
-              onPressed: _openBulkImport,
-              child: const Icon(Icons.playlist_add_rounded, size: 19),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: GlassButton(
-              dimension: 36,
-              material: GlassMaterial.tinted,
-              tintColor: theme.colorScheme.primary,
-              foregroundColor: Colors.white,
-              onPressed: _saving ? null : _save,
-              child: Text(s.save),
-            ),
-          ),
+          const SizedBox(width: 6),
         ],
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: Form(
-          key: _formKey,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (_selectedImages.isEmpty)
-                UrlInputField(
-                  controller: _urlController,
-                  onChanged: _onUrlChanged,
-                  detectedPlatform: _detectedPlatform,
-                  onPasteError: () {
-                    if (!mounted) return;
-                    showAppSnackBar(context, message: s.clipboardReadError);
-                  },
-                )
-              else
-                _SelectedImagesPanel(
-                  images: _selectedImages,
-                  onAdd: _pickImages,
-                  onRemove: _removeImage,
-                  onReorder: _reorderImages,
-                ),
-              const SizedBox(height: 16),
-              TextFormField(
-                controller: _titleController,
-                decoration: InputDecoration(
-                  labelText: s.titleOptional,
-                  hintText: _fetchingMetadata ? s.fetchingTitle : s.enterTitle,
-                  prefixIcon: const Icon(Icons.title),
-                  suffixIcon: _fetchingMetadata
-                      ? const Padding(
-                          padding: EdgeInsets.all(12),
-                          child: SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                        )
-                      : null,
-                ),
-              ),
-              const SizedBox(height: 16),
-              _SaveModePicker(
-                mode: _saveMode,
-                onChanged: (mode) => setState(() => _saveMode = mode),
-              ),
-              const SizedBox(height: 16),
-              TagInput(
-                controller: _tagController,
-                tags: _tags,
-                onAdd: (tag) {
-                  setState(() {
-                    if (!_tags.contains(tag)) {
-                      _tags = [..._tags, tag];
-                    }
-                  });
-                },
-                onRemove: (tag) {
-                  setState(() {
-                    _tags = _tags.where((t) => t != tag).toList();
-                  });
-                },
-              ),
-              const SizedBox(height: 16),
-              TextFormField(
-                controller: _notesController,
-                decoration: InputDecoration(
-                  labelText: s.shareThoughtsLabel,
-                  hintText: s.shareThoughtsHint,
-                  prefixIcon: const Icon(Icons.notes),
-                ),
-                maxLines: 3,
-              ),
-              const SizedBox(height: 16),
-              _FolderDropdown(
-                selectedFolderId: _selectedFolderId,
-                onChanged: (id) => setState(() => _selectedFolderId = id),
-              ),
-              const SizedBox(height: 24),
-              SizedBox(
-                width: double.infinity,
-                child: GlassButton(
-                  dimension: 48,
-                  material: GlassMaterial.tinted,
-                  tintColor: theme.colorScheme.primary,
-                  foregroundColor: Colors.white,
-                  onPressed: _saving ? null : _save,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
+      body: SafeArea(
+        top: false,
+        child: Column(
+          children: [
+            Expanded(
+              child: SingleChildScrollView(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                child: Form(
+                  key: _formKey,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const Icon(Icons.save_rounded, size: 19),
-                      const SizedBox(width: 8),
-                      Text(s.saveArticle),
+                      if (_selectedImages.isNotEmpty)
+                        _SelectedImagesPanel(
+                          images: _selectedImages,
+                          onAdd: _pickImages,
+                          onRemove: _removeImage,
+                          onReorder: _reorderImages,
+                        ),
+                      for (final file in _files)
+                        ListTile(
+                          leading: const Icon(Icons.insert_drive_file_outlined),
+                          title: Text(
+                            file.name,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          trailing: IconButton(
+                            tooltip: s.isChinese ? '移除附件' : 'Remove attachment',
+                            onPressed: _saving
+                                ? null
+                                : () => setState(() => _files.remove(file)),
+                            icon: const Icon(Icons.close),
+                          ),
+                        ),
+                      Container(
+                        constraints: const BoxConstraints(minHeight: 62),
+                        decoration: panel,
+                        padding: const EdgeInsets.fromLTRB(14, 5, 9, 5),
+                        alignment: Alignment.center,
+                        child: Theme(
+                          data: theme.copyWith(
+                            iconTheme: IconThemeData(color: ink),
+                            textTheme: theme.textTheme.copyWith(
+                              bodyLarge: hint,
+                            ),
+                          ),
+                          child: UrlInputField(
+                            controller: _urlController,
+                            onChanged: _onUrlChanged,
+                            detectedPlatform: _detectedPlatform,
+                            onPasteError: () {
+                              if (mounted) {
+                                showAppSnackBar(
+                                  context,
+                                  message: s.clipboardReadError,
+                                );
+                              }
+                            },
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Container(
+                        decoration: panel,
+                        padding: const EdgeInsets.fromLTRB(9, 18, 9, 3),
+                        child: Column(
+                          children: [
+                            SizedBox(
+                              height: MediaQuery.sizeOf(context).height < 700
+                                  ? 120
+                                  : 158,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                ),
+                                child: TextField(
+                                  controller: _notesController,
+                                  onChanged: (text) {
+                                    final hasBody = text.trim().isNotEmpty;
+                                    if (hasBody != _hasBody) {
+                                      setState(() => _hasBody = hasBody);
+                                    }
+                                  },
+                                  expands: true,
+                                  maxLines: null,
+                                  textAlignVertical: TextAlignVertical.top,
+                                  cursorColor: cyan,
+                                  style: TextStyle(fontSize: 17, color: ink),
+                                  decoration: InputDecoration(
+                                    isCollapsed: true,
+                                    filled: false,
+                                    border: InputBorder.none,
+                                    enabledBorder: InputBorder.none,
+                                    focusedBorder: InputBorder.none,
+                                    errorBorder: InputBorder.none,
+                                    focusedErrorBorder: InputBorder.none,
+
+                                    hintText: hasUrl || _hasAttachment
+                                        ? (s.isChinese
+                                              ? '写下你想记住的内容（可选）…'
+                                              : 'Add an optional note…')
+                                        : s.isChinese
+                                        ? '写下你想记住的内容…'
+                                        : 'Write what you want to remember…',
+                                    hintStyle: hint.copyWith(fontSize: 17),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            Row(
+                              children: [
+                                IconButton(
+                                  tooltip: s.selectImages,
+                                  onPressed: _saving ? null : _pickImages,
+                                  icon: const Icon(Icons.image_outlined),
+                                  color: ink,
+                                ),
+                                IconButton(
+                                  tooltip: s.importFile,
+                                  onPressed: _saving ? null : _pickFile,
+                                  icon: const Icon(Icons.attach_file_rounded),
+                                  color: ink,
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(7, 16, 7, 22),
+                        child: Row(
+                          children: [
+                            Icon(
+                              plainNote
+                                  ? Icons.article_outlined
+                                  : Icons.auto_awesome_rounded,
+                              size: 22,
+                              color: cyan,
+                            ),
+                            const SizedBox(width: 11),
+                            Expanded(
+                              child: Text(
+                                s.isChinese
+                                    ? (plainNote
+                                          ? '文字按原样保存。'
+                                          : 'AI 自动总结链接和附件，保留你写的文字。')
+                                    : (plainNote
+                                          ? 'Your text is saved as written.'
+                                          : 'AI summarizes links and files. Your text stays unchanged.'),
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  color: muted,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      DecoratedBox(
+                        decoration: panel,
+                        child: Column(
+                          children: [
+                            Material(
+                              color: Colors.transparent,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(19),
+                                onTap: () =>
+                                    setState(() => _expanded = !_expanded),
+                                child: Container(
+                                  constraints: const BoxConstraints(
+                                    minHeight: 54,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 10,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.tune_rounded,
+                                        size: 23,
+                                        color: ink,
+                                      ),
+                                      const SizedBox(width: 16),
+                                      Expanded(
+                                        child: Text(
+                                          s.isChinese
+                                              ? '标题、标签与文件夹'
+                                              : 'Title, tags & folder',
+                                          style: TextStyle(
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.w700,
+                                            color: ink,
+                                          ),
+                                        ),
+                                      ),
+                                      if (!manual && !_expanded && !plainNote)
+                                        Text(
+                                          s.isChinese ? '自动整理' : 'Auto',
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            color: muted,
+                                          ),
+                                        ),
+                                      const SizedBox(width: 6),
+                                      Icon(
+                                        _expanded
+                                            ? Icons.keyboard_arrow_up
+                                            : Icons.keyboard_arrow_down,
+                                        color: muted,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if (_expanded)
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  14,
+                                  8,
+                                  14,
+                                  16,
+                                ),
+                                child: Column(
+                                  children: [
+                                    TextFormField(
+                                      controller: _titleController,
+                                      decoration: InputDecoration(
+                                        labelText: s.titleOptional,
+                                        hintText: _fetchingMetadata
+                                            ? s.fetchingTitle
+                                            : s.enterTitle,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 16),
+                                    TagInput(
+                                      controller: _tagController,
+                                      tags: _tags,
+                                      onAdd: (tag) {
+                                        if (!_tags.contains(tag)) {
+                                          setState(
+                                            () => _tags = [..._tags, tag],
+                                          );
+                                        }
+                                      },
+                                      onRemove: (tag) => setState(
+                                        () => _tags = _tags
+                                            .where((t) => t != tag)
+                                            .toList(),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 16),
+                                    _FolderDropdown(
+                                      selectedFolderId: _selectedFolderId,
+                                      onChanged: (id) => setState(
+                                        () => _selectedFolderId = id,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
                 ),
               ),
-            ],
-          ),
+            ),
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                15,
+                8,
+                15,
+                MediaQuery.viewInsetsOf(context).bottom > 0 ? 8 : 16,
+              ),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: cyan,
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size(0, 52),
+                    shape: const StadiumBorder(),
+                    textStyle: theme.textTheme.titleMedium!.copyWith(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  onPressed: _saving ? null : _save,
+                  icon: _saving
+                      ? const SizedBox.square(
+                          dimension: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.bookmark_border_rounded, size: 24),
+                  label: Text(s.saveArticle),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -673,129 +816,6 @@ class _SelectedImagesPanel extends ConsumerWidget {
   }
 }
 
-class _SaveModePicker extends ConsumerWidget {
-  final ShareSaveMode mode;
-  final ValueChanged<ShareSaveMode> onChanged;
-
-  const _SaveModePicker({required this.mode, required this.onChanged});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final s = ref.watch(stringsProvider);
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: _ModeOption(
-                selected: mode == ShareSaveMode.fullText,
-                icon: Icons.article_outlined,
-                title: s.saveModeFullText,
-                description: s.saveModeFullTextDesc,
-                isDark: isDark,
-                onTap: () => onChanged(ShareSaveMode.fullText),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _ModeOption(
-                selected: mode == ShareSaveMode.aiMemory,
-                icon: Icons.auto_awesome_rounded,
-                title: s.saveModeAiMemory,
-                description: s.saveModeAiMemoryDesc,
-                isDark: isDark,
-                onTap: () => onChanged(ShareSaveMode.aiMemory),
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-}
-
-class _ModeOption extends StatelessWidget {
-  final bool selected;
-  final IconData icon;
-  final String title;
-  final String description;
-  final bool isDark;
-  final VoidCallback onTap;
-
-  const _ModeOption({
-    required this.selected,
-    required this.icon,
-    required this.title,
-    required this.description,
-    required this.isDark,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final primary = theme.colorScheme.primary;
-
-    return GestureDetector(
-      onTap: onTap,
-      child: GlassCard(
-        borderRadius: 20,
-        material: GlassMaterial.clear,
-        tintColor: selected
-            ? primary.withValues(alpha: isDark ? 0.24 : 0.14)
-            : null,
-        padding: const EdgeInsets.all(14),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    icon,
-                    size: 22,
-                    color: selected ? primary : theme.colorScheme.onSurface,
-                  ),
-                  const Spacer(),
-                  if (selected)
-                    Icon(
-                      Icons.check_circle_rounded,
-                      size: 18,
-                      color: primary,
-                    ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Text(
-                title,
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  color: selected ? primary : null,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                description,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  height: 1.3,
-                  color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _FolderDropdown extends ConsumerWidget {
   final String? selectedFolderId;
   final ValueChanged<String?> onChanged;
@@ -851,8 +871,7 @@ class _FolderDropdown extends ConsumerWidget {
 /// Bottom sheet for pasting multiple URLs at once. Pops with the parsed,
 /// validated, de-duplicated URL list (or null if cancelled).
 class _BulkImportSheet extends ConsumerStatefulWidget {
-  const _BulkImportSheet({required this.mode});
-  final ShareSaveMode mode;
+  const _BulkImportSheet();
 
   @override
   ConsumerState<_BulkImportSheet> createState() => _BulkImportSheetState();
@@ -903,7 +922,7 @@ class _BulkImportSheetState extends ConsumerState<_BulkImportSheet> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '${s.bulkImportTitle} · ${widget.mode == ShareSaveMode.fullText ? s.saveModeFullText : s.saveModeAiMemory}',
+              s.bulkImportTitle,
               style: Theme.of(context).textTheme.titleLarge,
             ),
             const SizedBox(height: 4),

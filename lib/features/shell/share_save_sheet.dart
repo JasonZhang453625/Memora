@@ -4,26 +4,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../shared/providers/locale_provider.dart';
 import '../../shared/utils/url_helpers.dart';
 
-/// Save mode chosen when sharing a URL into the app.
-enum ShareSaveMode {
-  /// Keep full extracted page body as the knowledge text (no AI summary).
-  fullText,
-
-  /// Run the AI summary pipeline (default).
-  aiMemory,
-}
-
 /// Result returned by [ShareSaveSheet] when the user confirms.
 class ShareSaveResult {
-  final ShareSaveMode mode;
   final String notes;
 
-  const ShareSaveResult({required this.mode, required this.notes});
+  const ShareSaveResult({required this.notes});
 }
 
 /// Bottom sheet shown when a URL is shared into the app.
 ///
-/// Lets the user pick [ShareSaveMode] and jot down thoughts (→ [Article.notes]).
+/// Optional text remains separate from the automatically generated summary.
 class ShareSaveSheet extends ConsumerStatefulWidget {
   final String url;
   final int imageCount;
@@ -59,7 +49,6 @@ class ShareSaveSheet extends ConsumerStatefulWidget {
 }
 
 class _ShareSaveSheetState extends ConsumerState<ShareSaveSheet> {
-  ShareSaveMode _mode = ShareSaveMode.aiMemory;
   late final TextEditingController _thoughtsController;
 
   @override
@@ -75,16 +64,13 @@ class _ShareSaveSheetState extends ConsumerState<ShareSaveSheet> {
   }
 
   void _submit() {
-    Navigator.of(
-      context,
-    ).pop(ShareSaveResult(mode: _mode, notes: _thoughtsController.text.trim()));
+    Navigator.of(context).pop(ShareSaveResult(notes: _thoughtsController.text));
   }
 
   @override
   Widget build(BuildContext context) {
     final s = ref.watch(stringsProvider);
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
     final domain = widget.imageCount > 0
         ? '${s.selectImages}  ${widget.imageCount}/9'
@@ -124,30 +110,10 @@ class _ShareSaveSheetState extends ConsumerState<ShareSaveSheet> {
               overflow: TextOverflow.ellipsis,
             ),
             const SizedBox(height: 18),
-            Row(
-              children: [
-                Expanded(
-                  child: _ModeCard(
-                    selected: _mode == ShareSaveMode.fullText,
-                    icon: Icons.article_outlined,
-                    title: s.saveModeFullText,
-                    description: s.saveModeFullTextDesc,
-                    isDark: isDark,
-                    onTap: () => setState(() => _mode = ShareSaveMode.fullText),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _ModeCard(
-                    selected: _mode == ShareSaveMode.aiMemory,
-                    icon: Icons.auto_awesome_rounded,
-                    title: s.saveModeAiMemory,
-                    description: s.saveModeAiMemoryDesc,
-                    isDark: isDark,
-                    onTap: () => setState(() => _mode = ShareSaveMode.aiMemory),
-                  ),
-                ),
-              ],
+            Text(
+              s.isChinese
+                  ? 'AI 自动总结分享的内容，保留你写的文字。'
+                  : 'AI summarizes the shared content and preserves your text.',
             ),
             if (widget.imageCount > 0) ...[
               const SizedBox(height: 12),
@@ -197,78 +163,6 @@ class _ShareSaveSheetState extends ConsumerState<ShareSaveSheet> {
               ],
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ModeCard extends StatelessWidget {
-  final bool selected;
-  final IconData icon;
-  final String title;
-  final String description;
-  final bool isDark;
-  final VoidCallback onTap;
-
-  const _ModeCard({
-    required this.selected,
-    required this.icon,
-    required this.title,
-    required this.description,
-    required this.isDark,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final primary = theme.colorScheme.primary;
-    final borderColor = selected
-        ? primary
-        : theme.colorScheme.outline.withValues(alpha: 0.6);
-    final bg = selected
-        ? primary.withValues(alpha: isDark ? 0.18 : 0.08)
-        : theme.colorScheme.surface;
-
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(18),
-        child: Ink(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: borderColor, width: selected ? 1.6 : 1),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Icon(
-                icon,
-                size: 22,
-                color: selected ? primary : theme.colorScheme.onSurface,
-              ),
-              const SizedBox(height: 10),
-              Text(
-                title,
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  color: selected ? primary : null,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                description,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  height: 1.3,
-                  color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
-                ),
-              ),
-            ],
-          ),
         ),
       ),
     );

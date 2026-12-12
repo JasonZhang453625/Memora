@@ -1,114 +1,87 @@
 import 'package:flutter/material.dart';
 
 enum SourcePlatform {
+  web,
+  local,
+  x,
   wechat,
   zhihu,
-  web,
-  x,
   bilibili,
-  xiaohongshu,
-  chatgpt,
-  youtube,
-  reddit,
-  local;
+  xiaohongshu;
 
   String get displayName {
     switch (this) {
+      case SourcePlatform.web:
+        return 'Web';
+      case SourcePlatform.local:
+        return 'Local';
+      case SourcePlatform.x:
+        return 'X';
       case SourcePlatform.wechat:
         return 'WeChat';
       case SourcePlatform.zhihu:
         return 'Zhihu';
-      case SourcePlatform.web:
-        return 'Web';
-      case SourcePlatform.x:
-        return 'X';
       case SourcePlatform.bilibili:
         return 'Bilibili';
       case SourcePlatform.xiaohongshu:
         return 'Rednote';
-      case SourcePlatform.chatgpt:
-        return 'ChatGPT';
-      case SourcePlatform.youtube:
-        return 'YouTube';
-      case SourcePlatform.reddit:
-        return 'Reddit';
-      case SourcePlatform.local:
-        return 'Local';
     }
   }
 
   String get shortLabel {
     switch (this) {
+      case SourcePlatform.web:
+        return 'Web';
+      case SourcePlatform.local:
+        return '本地';
+      case SourcePlatform.x:
+        return 'X';
       case SourcePlatform.wechat:
         return 'WX';
       case SourcePlatform.zhihu:
         return '知乎';
-      case SourcePlatform.web:
-        return 'Web';
-      case SourcePlatform.x:
-        return 'X';
       case SourcePlatform.bilibili:
         return 'B站';
       case SourcePlatform.xiaohongshu:
         return '小红书';
-      case SourcePlatform.chatgpt:
-        return 'GPT';
-      case SourcePlatform.youtube:
-        return 'YT';
-      case SourcePlatform.reddit:
-        return 'RD';
-      case SourcePlatform.local:
-        return '本地';
     }
   }
 
   IconData get icon {
     switch (this) {
+      case SourcePlatform.web:
+        return Icons.language_rounded;
+      case SourcePlatform.local:
+        return Icons.folder_rounded;
+      case SourcePlatform.x:
+        return Icons.alternate_email_rounded;
       case SourcePlatform.wechat:
         return Icons.forum_rounded;
       case SourcePlatform.zhihu:
         return Icons.psychology_alt_rounded;
-      case SourcePlatform.web:
-        return Icons.language_rounded;
-      case SourcePlatform.x:
-        return Icons.alternate_email_rounded;
       case SourcePlatform.bilibili:
         return Icons.smart_display_rounded;
       case SourcePlatform.xiaohongshu:
         return Icons.auto_awesome_rounded;
-      case SourcePlatform.chatgpt:
-        return Icons.bolt_rounded;
-      case SourcePlatform.youtube:
-        return Icons.play_circle_fill_rounded;
-      case SourcePlatform.reddit:
-        return Icons.chat_bubble_rounded;
-      case SourcePlatform.local:
-        return Icons.image_rounded;
     }
   }
 
   Color get accentColor {
     switch (this) {
-      case SourcePlatform.wechat:
-        return const Color(0xFF09B83E);
-      case SourcePlatform.zhihu:
-        return const Color(0xFF1677FF);
       case SourcePlatform.web:
         return const Color(0xFF00AEEF);
+      case SourcePlatform.local:
+        return const Color(0xFF7C4DFF);
       case SourcePlatform.x:
         return const Color(0xFF0F172A);
+      case SourcePlatform.wechat:
+        return const Color(0xFF07C160);
+      case SourcePlatform.zhihu:
+        return const Color(0xFF0084FF);
       case SourcePlatform.bilibili:
         return const Color(0xFFFB7299);
       case SourcePlatform.xiaohongshu:
-        return const Color(0xFFFF355D);
-      case SourcePlatform.chatgpt:
-        return const Color(0xFF10A37F);
-      case SourcePlatform.youtube:
-        return const Color(0xFFFF0033);
-      case SourcePlatform.reddit:
-        return const Color(0xFFFF5700);
-      case SourcePlatform.local:
-        return const Color(0xFF7C4DFF);
+        return const Color(0xFFFF2442);
     }
   }
 
@@ -150,18 +123,6 @@ enum SourcePlatform {
 
     if (_matchesAny(host, const ['xiaohongshu.com', 'xhslink.com'])) {
       return SourcePlatform.xiaohongshu;
-    }
-
-    if (_matchesAny(host, const ['chatgpt.com', 'openai.com'])) {
-      return SourcePlatform.chatgpt;
-    }
-
-    if (_matchesAny(host, const ['youtube.com', 'youtu.be'])) {
-      return SourcePlatform.youtube;
-    }
-
-    if (_matchesAny(host, const ['reddit.com', 'redd.it'])) {
-      return SourcePlatform.reddit;
     }
 
     return SourcePlatform.web;

@@ -8,7 +8,7 @@
 
 ## 已知仓库与版本
 
-- App 仓库：`git@github.com:JasonZhang453625/Article-Hub.git`
+- App 仓库：`git@github.com:JasonZhang453625/memora.git`
 - App 分支：`main`
 - Landing 仓库：`git@github.com:JasonZhang453625/Memora-Landing-Page.git`
 - Landing 分支：`master`

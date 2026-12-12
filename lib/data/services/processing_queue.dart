@@ -83,6 +83,9 @@ class ProcessingQueue {
   }
 
   Future<void> _drain() async {
+    // A null result defers this job until another resume (e.g. a synced
+    // attachment without a local file). Do not spin or block later jobs.
+    final deferred = <String>{};
     try {
       while (true) {
         Article? next;
@@ -90,7 +93,8 @@ class ProcessingQueue {
           final isQueued =
               article.processingStatus == ProcessingStatus.pending ||
               article.processingStatus == ProcessingStatus.processing;
-          if (!_runningIds.contains(article.id) &&
+          if (!deferred.contains(article.id) &&
+              !_runningIds.contains(article.id) &&
               isQueued &&
               _canProcess(article)) {
             next = article;
@@ -101,9 +105,13 @@ class ProcessingQueue {
 
         _runningIds.add(next.id);
         try {
-          await _process(next);
+          if (await _process(next) == null) deferred.add(next.id);
         } catch (error, stackTrace) {
-          AppLog.error('queue', 'article ${next.id} crashed the queue: $error', stackTrace);
+          AppLog.error(
+            'queue',
+            'article ${next.id} crashed the queue: $error',
+            stackTrace,
+          );
           // The pipeline normally persists its own failures. This fallback
           // prevents an unexpected exception from leaving a pending record in
           // an infinite restart loop.

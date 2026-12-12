@@ -20,6 +20,7 @@ import '../features/settings/other_screen.dart';
 import '../features/settings/source_platforms_screen.dart';
 import '../features/settings/account_screen.dart';
 import '../features/settings/login_screen.dart';
+import '../features/settings/subscription_screen.dart';
 import '../features/settings/sync_conflicts_screen.dart';
 import '../features/shell/app_shell.dart';
 
@@ -37,6 +38,7 @@ class AppRoutes {
   static const String diagnostics = '/diagnostics';
   static const String settingsAccount = '/settings/account';
   static const String settingsLogin = '/settings/login';
+  static const String settingsSubscription = '/settings/subscription';
   static const String settingsSyncConflicts = '/settings/sync-conflicts';
   static const String addArticle = '/add';
   static const String summary = '/summary';
@@ -112,7 +114,10 @@ bool _isAuthCallbackUri(Uri uri) {
   );
 }
 
+final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
+
 final appRouter = GoRouter(
+  navigatorKey: rootNavigatorKey,
   initialLocation: AppRoutes.chat,
   routes: [
     GoRoute(
@@ -265,6 +270,11 @@ final appRouter = GoRouter(
       path: AppRoutes.settingsLogin,
       pageBuilder: (context, state) =>
           _buildPage(state: state, child: const LoginScreen()),
+    ),
+    GoRoute(
+      path: AppRoutes.settingsSubscription,
+      pageBuilder: (context, state) =>
+          _buildPage(state: state, child: const SubscriptionScreen()),
     ),
     GoRoute(
       path: AppRoutes.settingsSyncConflicts,
