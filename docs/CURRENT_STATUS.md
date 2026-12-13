@@ -47,6 +47,6 @@
 
 后续应分别补充 Hosted 登录执行/恢复/取消、进程终止后的队列恢复、双设备同步冲突、附件真机流程以及 APK 安装升级记录。公网 health 不能替代这些验收。
 
-Flutter 是本仓库；Landing 是独立 Git 工作区，主仓库保存 gitlink 且当前没有 `.gitmodules`；后端是生产 `/opt/memora-backend` 中的独立仓库。本地 scratchpad 副本不能替代生产事实。
+Flutter 是本仓库；Landing 是独立 Git 工作区，主仓库保存 gitlink 且当前没有 `.gitmodules`；后端源码真源为私有仓库 `JasonZhang453625/Memora-Backend`，生产 `/opt/memora-backend` 通过只读 Deploy Key 与 GitHub Actions CI/CD 同步部署。本地 scratchpad 副本不能替代生产事实。
 
 [返回文档导航](README.md)

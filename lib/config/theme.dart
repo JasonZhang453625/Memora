@@ -135,10 +135,10 @@ class AppTheme {
   }
 
   // ---------- DARK THEME ----------
-  static const Color _darkSurface = Color(0xFF121A22);
-  static const Color _darkCard = Color(0xFF1A2530);
+  static const Color _darkSurface = Color(0xFF090C10);
+  static const Color _darkCard = Color(0xFF131820);
   static const Color _darkOnSurface = Color(0xFFE0E8EE);
-  static const Color _darkOutline = Color(0xFF2A3A48);
+  static const Color _darkOutline = Color(0xFF232C37);
   static const Color _darkSubtext = Color(0xFF8FA3B1);
 
   static ThemeData get darkTheme {

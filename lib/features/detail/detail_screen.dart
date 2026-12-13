@@ -5,7 +5,9 @@ import '../../shared/providers/locale_provider.dart';
 import '../../shared/providers/passage_providers.dart';
 import '../../shared/utils/date_formatter.dart';
 import '../../shared/utils/snackbar_helpers.dart';
+import '../../shared/widgets/animated_dropdown.dart';
 import '../../shared/widgets/source_icon.dart';
+import '../add_passage/widgets/tag_input.dart';
 
 class DetailScreen extends ConsumerStatefulWidget {
   final Article article;
@@ -215,61 +217,29 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                     controller: _titleController,
                     decoration: InputDecoration(
                       labelText: s.title,
-                      prefixIcon: const Icon(Icons.title),
+                      hintText: s.enterTitle,
                     ),
                   ),
                   const SizedBox(height: 16),
 
-                  TextFormField(
+                  TagInput(
                     controller: _tagController,
-                    decoration: InputDecoration(
-                      labelText: s.addTag,
-                      prefixIcon: const Icon(Icons.tag),
-                      suffixIcon: IconButton(
-                        icon: const Icon(Icons.add),
-                        onPressed: () {
-                          final text = _tagController.text.trim();
-                          if (text.isNotEmpty && !_tags.contains(text)) {
-                            setState(() {
-                              _tags = [..._tags, text];
-                              _hasChanges = true;
-                            });
-                            _tagController.clear();
-                          }
-                        },
-                      ),
-                    ),
-                    onFieldSubmitted: (value) {
-                      final text = value.trim();
-                      if (text.isNotEmpty && !_tags.contains(text)) {
+                    tags: _tags,
+                    onAdd: (tag) {
+                      if (!_tags.contains(tag)) {
                         setState(() {
-                          _tags = [..._tags, text];
+                          _tags = [..._tags, tag];
                           _hasChanges = true;
                         });
-                        _tagController.clear();
                       }
                     },
+                    onRemove: (tag) {
+                      setState(() {
+                        _tags = _tags.where((t) => t != tag).toList();
+                        _hasChanges = true;
+                      });
+                    },
                   ),
-                  if (_tags.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 8),
-                      child: Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
-                        children: _tags.map((tag) {
-                          return Chip(
-                            label: Text(tag),
-                            deleteIcon: const Icon(Icons.close, size: 16),
-                            onDeleted: () {
-                              setState(() {
-                                _tags = _tags.where((t) => t != tag).toList();
-                                _hasChanges = true;
-                              });
-                            },
-                          );
-                        }).toList(),
-                      ),
-                    ),
                   const SizedBox(height: 16),
 
                   _FolderDropdown(
@@ -340,21 +310,34 @@ class _FolderDropdown extends ConsumerWidget {
       loading: () => const SizedBox.shrink(),
       error: (_, e) => const SizedBox.shrink(),
       data: (folders) {
-        return DropdownButtonFormField<String?>(
-          initialValue: selectedFolderId,
-          decoration: InputDecoration(
-            labelText: s.folder,
-            prefixIcon: const Icon(Icons.folder_rounded),
-          ),
-          items: [
-            DropdownMenuItem<String?>(value: null, child: Text(s.noFolder)),
-            for (final folder in folders)
-              DropdownMenuItem<String?>(
-                value: folder.id,
-                child: Text(folder.name),
+        final folderNames = <String?, String>{
+          null: s.noFolder,
+          for (final folder in folders) folder.id: folder.name,
+        };
+        final options = <String?>[null, ...folders.map((f) => f.id)];
+        final current = folderNames.containsKey(selectedFolderId)
+            ? selectedFolderId
+            : null;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(left: 4, bottom: 6),
+              child: Text(
+                s.folder,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
+            ),
+            AnimatedDropdownButton<String?>(
+              value: current,
+              options: options,
+              labelOf: (id) => folderNames[id] ?? s.noFolder,
+              onChanged: onChanged,
+            ),
           ],
-          onChanged: onChanged,
         );
       },
     );

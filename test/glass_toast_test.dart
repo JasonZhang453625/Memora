@@ -159,7 +159,7 @@ void main() {
     final cardFinder = find.byType(GlassToastCard);
     expect(cardFinder, findsOneWidget);
     final rect = tester.getRect(cardFinder);
-    expect(rect.bottom, greaterThan(500));
+    expect(rect.bottom, closeTo(442, 2));
 
     final surface = tester.widget<GlassSurface>(
       find.descendant(of: cardFinder, matching: find.byType(GlassSurface)),

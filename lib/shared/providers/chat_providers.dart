@@ -93,6 +93,20 @@ class PersistedUserMessage {
   const PersistedUserMessage({required this.threadId, required this.message});
 }
 
+class EditUserMessageResult {
+  final String threadId;
+  final ChatMessageRecord userMessage;
+  final List<ChatMessageRecord> priorMessages;
+  final List<ChatMessageRecord> removedMessages;
+
+  const EditUserMessageResult({
+    required this.threadId,
+    required this.userMessage,
+    required this.priorMessages,
+    required this.removedMessages,
+  });
+}
+
 class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
   final Ref _ref;
   final Uuid _uuid;
@@ -1068,6 +1082,117 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
       ),
     );
     return message;
+  }
+
+  /// Updates an existing user message in place and removes all subsequent
+  /// messages in the same thread so the conversation can regenerate cleanly
+  /// from that turn.
+  ///
+  /// Returns null if the thread or message no longer exists, the target is not
+  /// a user message, or any trailing message has an active/unresolved run.
+  Future<EditUserMessageResult?> editUserMessageAndTruncate({
+    required String threadId,
+    required String messageId,
+    required String newContent,
+    List<ChatAttachment> addedAttachments = const [],
+  }) async {
+    await _ensureLoaded();
+    final thread = _repo.getThread(threadId);
+    if (thread == null) return null;
+
+    final existing = _repo.getMessages(threadId);
+    final index = existing.indexWhere((m) => m.id == messageId);
+    if (index == -1) return null;
+    final target = existing[index];
+    if (target.role != ChatMessageRole.user) return null;
+
+    final priorMessages = existing.sublist(0, index);
+    final trailingMessages = existing.sublist(index + 1);
+
+    // Refuse to truncate while a trailing assistant message still owns an
+    // active or unresolved server run.
+    for (final trailing in trailingMessages) {
+      if (trailing.status == ChatMessageStatus.sending ||
+          trailing.hasUnresolvedAiRunCreate ||
+          trailing.errorCode == 'hosted_cancel_requested') {
+        return null;
+      }
+    }
+
+    final mergedAttachments = addedAttachments.isEmpty
+        ? null
+        : [...target.attachments, ...addedAttachments];
+    final updatedUser = target.edited(
+      content: newContent,
+      attachments: mergedAttachments,
+    );
+
+    // Collect attachment storage ids owned exclusively by removed trailing
+    // messages so we can reclaim disk space after deletion.
+    final keptAttachmentIds = <String>{
+      for (final msg in [...priorMessages, updatedUser]) ...[
+        for (final att in msg.attachments) att.id,
+        ...msg.attachmentIdsForCleanup,
+      ],
+    };
+    final removedAttachmentIds = <String>{};
+    for (final removed in trailingMessages) {
+      for (final att in removed.attachments) {
+        if (!keptAttachmentIds.contains(att.id)) {
+          removedAttachmentIds.add(att.id);
+        }
+      }
+      for (final id in removed.attachmentIdsForCleanup) {
+        if (!keptAttachmentIds.contains(id)) {
+          removedAttachmentIds.add(id);
+        }
+      }
+    }
+
+    for (final removed in trailingMessages) {
+      await _repo.deleteMessage(removed.id);
+    }
+    await _repo.putMessage(updatedUser);
+
+    final now = DateTime.now().toUtc();
+    final shouldUpdateTitle =
+        index == 0 && thread.title == chatTitleFromMessage(target.content);
+    await _repo.updateThreadIfExists(
+      threadId,
+      title: shouldUpdateTitle ? chatTitleFromMessage(newContent) : null,
+      activityAt: now,
+      lastMessagePreview: chatPreviewFromMessage(newContent),
+    );
+
+    final latest = _current;
+    final nextMessages = latest.activeThreadId == threadId
+        ? [...priorMessages, updatedUser]
+        : latest.messages;
+    state = AsyncValue.data(
+      ChatSessionState(
+        threads: List.unmodifiable(_repo.getThreads()),
+        activeThreadId: latest.activeThreadId,
+        messages: List.unmodifiable(nextMessages),
+      ),
+    );
+
+    if (removedAttachmentIds.isNotEmpty) {
+      unawaited(
+        _ref
+            .read(chatAttachmentServiceProvider)
+            .deletePersistedIds(removedAttachmentIds.toList(growable: false))
+            .catchError((Object error, StackTrace stackTrace) {
+              AppLog.warn('chat.editAttachmentCleanup', error, stackTrace);
+            }),
+      );
+    }
+
+    return EditUserMessageResult(
+      threadId: threadId,
+      userMessage: updatedUser,
+      priorMessages: List.unmodifiable(priorMessages),
+      removedMessages: List.unmodifiable(trailingMessages),
+    );
   }
 
   /// Upserts [updated] and refreshes in-memory state. Used to turn a pending

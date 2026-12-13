@@ -449,8 +449,12 @@ class _GlassToasterViewportState extends State<GlassToasterViewport> {
     final visible = entries.take(visibleCount).toList(growable: false);
     final zh = Localizations.maybeLocaleOf(context)?.languageCode == 'zh';
 
+    final bottomOffset = viewInsets.bottom > 0
+        ? viewInsets.bottom + 16.0
+        : padding.bottom + 158.0;
+
     return Positioned(
-      bottom: math.max(padding.bottom, viewInsets.bottom) + 12.0,
+      bottom: bottomOffset,
       left: 16.0,
       right: 16.0,
       child: Center(

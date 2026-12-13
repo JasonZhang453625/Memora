@@ -27,6 +27,11 @@ class ChatBubble extends ConsumerWidget {
   final ValueChanged<ChatMessage> onRetry;
   final Future<void> Function(ChatMessage) onSave;
   final VoidCallback onBrowseKnowledge;
+  final bool showUserActions;
+  final bool isEditing;
+  final VoidCallback? onUserBubbleTap;
+  final VoidCallback? onCopyUserMessage;
+  final VoidCallback? onEditUserMessage;
 
   const ChatBubble({
     super.key,
@@ -38,6 +43,11 @@ class ChatBubble extends ConsumerWidget {
     required this.onRetry,
     required this.onSave,
     required this.onBrowseKnowledge,
+    this.showUserActions = false,
+    this.isEditing = false,
+    this.onUserBubbleTap,
+    this.onCopyUserMessage,
+    this.onEditUserMessage,
   });
 
   @override
@@ -105,6 +115,7 @@ class ChatBubble extends ConsumerWidget {
     }
 
     if (isUser) {
+      final reducedMotion = MediaQuery.disableAnimationsOf(context);
       // User questions animate in as well: a quick fade + slight rise, so
       // sending a message doesn't snap it into place.
       return TweenAnimationBuilder<double>(
@@ -118,39 +129,116 @@ class ChatBubble extends ConsumerWidget {
             child: child,
           ),
         ),
-        child: Align(
-          alignment: Alignment.centerRight,
-          child: Container(
-            margin: const EdgeInsets.only(bottom: 25),
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            constraints: BoxConstraints(
-              maxWidth: MediaQuery.sizeOf(context).width * 0.82,
-            ),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.primary,
-              borderRadius: BorderRadius.circular(
-                18,
-              ).copyWith(bottomRight: const Radius.circular(4)),
-            ),
+        child: Padding(
+          padding: EdgeInsets.only(bottom: showUserActions ? 16 : 25),
+          child: Align(
+            alignment: Alignment.centerRight,
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                if (message.attachments.isNotEmpty) ...[
-                  _ChatMessageAttachments(
-                    attachments: message.attachments,
-                    foregroundColor: theme.colorScheme.onPrimary,
-                  ),
-                  if (message.text.trim().isNotEmpty)
-                    const SizedBox(height: 10),
-                ],
-                if (message.text.trim().isNotEmpty)
-                  SelectableText(
-                    message.text,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onPrimary,
-                      fontSize: 16,
+                GestureDetector(
+                  key: ValueKey('chat-user-bubble-${message.id}'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onUserBubbleTap,
+                  child: AnimatedContainer(
+                    duration: reducedMotion
+                        ? Duration.zero
+                        : const Duration(milliseconds: 180),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                    constraints: BoxConstraints(
+                      maxWidth: MediaQuery.sizeOf(context).width * 0.82,
+                    ),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.primary,
+                      borderRadius: BorderRadius.circular(
+                        18,
+                      ).copyWith(bottomRight: const Radius.circular(4)),
+                      border: isEditing
+                          ? Border.all(
+                              color: theme.colorScheme.onPrimary.withValues(
+                                alpha: 0.7,
+                              ),
+                              width: 1.5,
+                            )
+                          : null,
+                      boxShadow: isEditing
+                          ? [
+                              BoxShadow(
+                                color: theme.colorScheme.primary.withValues(
+                                  alpha: 0.35,
+                                ),
+                                blurRadius: 12,
+                                offset: const Offset(0, 2),
+                              ),
+                            ]
+                          : null,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (message.attachments.isNotEmpty) ...[
+                          _ChatMessageAttachments(
+                            attachments: message.attachments,
+                            foregroundColor: theme.colorScheme.onPrimary,
+                          ),
+                          if (message.text.trim().isNotEmpty)
+                            const SizedBox(height: 10),
+                        ],
+                        if (message.text.trim().isNotEmpty)
+                          SelectableText(
+                            message.text,
+                            onTap: onUserBubbleTap,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: theme.colorScheme.onPrimary,
+                              fontSize: 16,
+                            ),
+                          ),
+                      ],
                     ),
                   ),
+                ),
+                AnimatedSwitcher(
+                  duration: reducedMotion
+                      ? Duration.zero
+                      : const Duration(milliseconds: 180),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  transitionBuilder: (child, animation) => SizeTransition(
+                    sizeFactor: animation,
+                    axisAlignment: -1.0,
+                    child: FadeTransition(opacity: animation, child: child),
+                  ),
+                  child: showUserActions
+                      ? Padding(
+                          key: ValueKey('chat-user-actions-${message.id}'),
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _UserMessageActionButton(
+                                key: ValueKey('chat-user-copy-${message.id}'),
+                                icon: Icons.copy_rounded,
+                                tooltip: s.isChinese ? '复制' : 'Copy',
+                                onPressed: message.text.trim().isNotEmpty
+                                    ? onCopyUserMessage
+                                    : null,
+                              ),
+                              const SizedBox(width: 6),
+                              _UserMessageActionButton(
+                                key: ValueKey('chat-user-edit-${message.id}'),
+                                icon: Icons.edit_outlined,
+                                tooltip: s.isChinese ? '编辑' : 'Edit',
+                                onPressed: onEditUserMessage,
+                              ),
+                            ],
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
               ],
             ),
           ),
@@ -1033,6 +1121,50 @@ class _ToolCallList extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: rows,
+      ),
+    );
+  }
+}
+
+class _UserMessageActionButton extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onPressed;
+
+  const _UserMessageActionButton({
+    super.key,
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final enabled = onPressed != null;
+    final iconColor = theme.colorScheme.onSurfaceVariant.withValues(
+      alpha: enabled ? 0.85 : 0.35,
+    );
+
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: tooltip,
+      child: Material(
+        color: dark
+            ? Colors.white.withValues(alpha: 0.08)
+            : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(10),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onPressed,
+          child: SizedBox(
+            width: 34,
+            height: 34,
+            child: Icon(icon, size: 17, color: iconColor),
+          ),
+        ),
       ),
     );
   }

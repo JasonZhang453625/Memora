@@ -8,7 +8,7 @@
 |---|---|---|
 | Flutter 客户端 | 本仓库；收集、知识化、Hive 存储、检索、对话、账号与同步客户端 | Android 应用 |
 | 官网 | `landing-page/` 中的独立 Astro 仓库 | `https://memora.wang` |
-| 后端 | 生产 `/opt/memora-backend` 中的独立 TypeScript/Fastify 仓库；认证、同步、托管 AI、配额与管理后台 | `https://api.memora.wang`，接口文档 `/docs`，管理后台 `/admin` |
+| 后端 | 私有仓库 `JasonZhang453625/Memora-Backend`（同级本地克隆，生产 `/opt/memora-backend` 通过只读 Deploy Key 同步）；TypeScript/Fastify，负责认证、同步、托管 AI、配额与管理后台 | `https://api.memora.wang`，接口文档 `/docs`，管理后台 `/admin` |
 | 发布链路 | `.github/workflows/release.yml`、`tools/`、`deploy/`；构建签名 APK、发布双源下载并部署官网 | GitHub Release 与国内下载源 |
 
 `landing-page/` 在主仓库中是 gitlink，当前没有 `.gitmodules`，应在其目录内操作独立仓库。发布 CI 会单独检出 `JasonZhang453625/Memora-Landing-Page`，不能把主仓库中的指针当作实际部署版本。
@@ -79,9 +79,9 @@ Hive 使用手写 `TypeAdapter`。已有类型编号和字段编号保持稳定�
 
 服务器连接信息保存在本机忽略文件 `.codex/access.local.md`，需要远程操作时读取。使用其中的 SSH 目标与身份，探测采用 `BatchMode=yes`，保留严格主机密钥校验；连接信息和密钥不写入项目文档。
 
-后端变更先核对相关源码、Git 状态和运行版本，按需使用隔离副本开发。部署前读取当前部署脚本及相关 Compose 配置，只更新本次涉及的服务，保留生产配置、证书、数据库卷、备份和其他未提交修改。部署需在用户授权范围内执行，已有授权无需重复询问。
+后端以私有 GitHub 仓库 `JasonZhang453625/Memora-Backend` 为唯一源码真源（在同级目录本地克隆开发，不再直接修改生产 `/opt/memora-backend` 或手工提交）。PR 触发 `.github/workflows/ci.yml`（`npm ci`、`lint`、`build`、`vitest`）；合并/推送至 `main` 触发 `.github/workflows/deploy.yml`，校验通过后经受限 SSH 入口 `/usr/local/sbin/memora-deploy-backend` 调用 `/opt/memora-backend/scripts/release-backend.sh --sha <SHA>`，通过只读 Deploy Key 拉取指定提交、保留回滚镜像、仅重启 `api` 容器并校验 `/health`（纯文档改动自动跳过部署）。涉及生产配置（`.env`、证书、`Caddyfile`、数据库卷、备份）变更或排查时，按需连接服务器核对并只更新涉及的服务。
 
-数据库结构变更使用 Prisma 迁移；涉及生产数据时准备与变更相称的备份和回滚方案。不要用手工改生产表替代结构迁移。
+数据库结构变更使用 Prisma 迁移（`release-backend.sh` 检测到 `prisma/migrations` 变化时会自动先执行 `scripts/backup-postgres.sh`）；涉及高风险生产数据变更时仍需额外核对备份与回滚方案。不要用手工改生产表替代结构迁移。
 
 接口变更同步更新受影响的客户端、后端和测试；若新客户端依赖后端新能力，先部署兼容的后端。验证范围按修改选择，后端测试与构建不能替代真实账号和设备验收。
 

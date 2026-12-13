@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 import 'package:hive/hive.dart';
 import 'package:memora/data/models/ai_file_attachment_input.dart';
 import 'package:memora/data/models/ai_image_input.dart';
@@ -11,6 +10,7 @@ import 'package:memora/data/services/note_editor.dart';
 import 'package:memora/shared/providers/auth_provider.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -1436,12 +1436,9 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('chat-sidebar-button')));
     await tester.pumpAndSettle();
     final olderTile = find.byKey(const ValueKey('chat-thread-older'));
-    await tester.tap(
-      find.descendant(
-        of: olderTile,
-        matching: find.byIcon(Icons.delete_outline_rounded),
-      ),
-    );
+    await tester.longPress(olderTile);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('chat-thread-delete-action')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Delete'));
     await tester.pumpAndSettle();
@@ -1690,6 +1687,252 @@ void main() {
     // No question text on this record, so the app title is the fallback.
     expect(saved.title, 'Memora');
   });
+
+  testWidgets(
+    'tapping a user bubble toggles copy/edit actions, copies text, and cancels edit restoring unsent draft',
+    (tester) async {
+      String? copiedText;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+            if (call.method == 'Clipboard.setData') {
+              copiedText = (call.arguments as Map?)?['text'] as String?;
+            }
+            return null;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+
+      final now = DateTime.utc(2026, 9, 1);
+      final thread = ChatThread(
+        id: 't-actions',
+        title: 'First question',
+        createdAt: now,
+        updatedAt: now,
+      );
+      await pumpChat(
+        tester,
+        articles: [],
+        settings: AppSettings(chatKnowledgeSourceIndex: 1),
+        threads: [thread],
+        messages: [
+          ChatMessageRecord(
+            id: 'u1',
+            threadId: thread.id,
+            role: ChatMessageRole.user,
+            content: 'First question',
+            createdAt: now,
+          ),
+          ChatMessageRecord(
+            id: 'a1',
+            threadId: thread.id,
+            role: ChatMessageRole.assistant,
+            content: 'First answer',
+            query: 'First question',
+            createdAt: now.add(const Duration(seconds: 1)),
+          ),
+          ChatMessageRecord(
+            id: 'u2',
+            threadId: thread.id,
+            role: ChatMessageRole.user,
+            content: 'Second question',
+            createdAt: now.add(const Duration(seconds: 2)),
+          ),
+          ChatMessageRecord(
+            id: 'a2',
+            threadId: thread.id,
+            role: ChatMessageRole.assistant,
+            content: 'Second answer',
+            query: 'Second question',
+            createdAt: now.add(const Duration(seconds: 3)),
+          ),
+        ],
+      );
+
+      // Actions are hidden initially.
+      expect(find.byKey(const ValueKey('chat-user-copy-u1')), findsNothing);
+      expect(find.byKey(const ValueKey('chat-user-edit-u1')), findsNothing);
+
+      // Tap u1 -> shows u1 copy & edit.
+      await tester.tap(find.byKey(const ValueKey('chat-user-bubble-u1')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('chat-user-copy-u1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('chat-user-edit-u1')), findsOneWidget);
+
+      // Tap u2 -> hides u1 actions and shows u2 actions.
+      await tester.tap(find.byKey(const ValueKey('chat-user-bubble-u2')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('chat-user-copy-u1')), findsNothing);
+      expect(find.byKey(const ValueKey('chat-user-copy-u2')), findsOneWidget);
+
+      // Copy u2.
+      await tester.tap(find.byKey(const ValueKey('chat-user-copy-u2')));
+      await tester.pumpAndSettle();
+      expect(copiedText, 'Second question');
+      expect(find.byKey(const ValueKey('chat-user-copy-u2')), findsNothing);
+      expect(find.byType(GlassToastCard), findsOneWidget);
+
+      // Type an unsent draft, then enter edit on u1 and cancel -> draft restored.
+      await tester.enterText(find.byType(TextField), 'unsent draft');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('chat-user-bubble-u1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('chat-user-edit-u1')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('chat-editing-banner')), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller?.text,
+        'First question',
+      );
+
+      await tester.tap(find.byKey(const ValueKey('chat-edit-cancel-button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('chat-editing-banner')), findsNothing);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller?.text,
+        'unsent draft',
+      );
+      expect(find.text('Second answer'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'editing an earlier user message truncates later turns, preserves prior history, and regenerates',
+    (tester) async {
+      final recordedCalls =
+          <({String userMessage, List<Map<String, String>> history})>[];
+      final conversation = RagConversationService(
+        retrieve: (query, articles) async => const RetrievalResult(
+          articles: [],
+          method: RetrievalMethod.none,
+          duration: Duration.zero,
+        ),
+        complete:
+            ({
+              required String systemPrompt,
+              required String userMessage,
+              List<Map<String, String>> history = const [],
+              double temperature = 0.3,
+              int maxTokens = 800,
+            }) async => 'fallback',
+        completeStream:
+            ({
+              required String systemPrompt,
+              required String userMessage,
+              List<Map<String, String>> history = const [],
+              double temperature = 0.3,
+              int maxTokens = 800,
+            }) {
+              recordedCalls.add((
+                userMessage: userMessage,
+                history: List<Map<String, String>>.from(history),
+              ));
+              return Stream.value('Fresh reply #${recordedCalls.length}');
+            },
+        saveLog: (_) async {},
+        promptService: _TestChatPromptService(),
+      );
+
+      final now = DateTime.utc(2026, 9, 2);
+      final thread = ChatThread(
+        id: 't-edit',
+        title: 'First question',
+        createdAt: now,
+        updatedAt: now,
+      );
+      final repo = await pumpChat(
+        tester,
+        articles: [],
+        settings: AppSettings(chatKnowledgeSourceIndex: 1),
+        conversation: conversation,
+        threads: [thread],
+        messages: [
+          ChatMessageRecord(
+            id: 'u1',
+            threadId: thread.id,
+            role: ChatMessageRole.user,
+            content: 'First question',
+            createdAt: now,
+          ),
+          ChatMessageRecord(
+            id: 'a1',
+            threadId: thread.id,
+            role: ChatMessageRole.assistant,
+            content: 'First answer',
+            query: 'First question',
+            createdAt: now.add(const Duration(seconds: 1)),
+          ),
+          ChatMessageRecord(
+            id: 'u2',
+            threadId: thread.id,
+            role: ChatMessageRole.user,
+            content: 'Second question',
+            createdAt: now.add(const Duration(seconds: 2)),
+          ),
+          ChatMessageRecord(
+            id: 'a2',
+            threadId: thread.id,
+            role: ChatMessageRole.assistant,
+            content: 'Second answer',
+            query: 'Second question',
+            createdAt: now.add(const Duration(seconds: 3)),
+          ),
+        ],
+      );
+
+      // Submitting unchanged text does NOT truncate or call AI.
+      await tester.tap(find.byKey(const ValueKey('chat-user-bubble-u1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('chat-user-edit-u1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('chat-send-button')));
+      await tester.pumpAndSettle();
+      expect(recordedCalls, isEmpty);
+      expect(find.text('Second answer'), findsOneWidget);
+
+      // Edit u2 -> keeps [u1, a1] as prior history and truncates a2.
+      await tester.tap(find.byKey(const ValueKey('chat-user-bubble-u2')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('chat-user-edit-u2')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Revised second question');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('chat-send-button')));
+      await tester.pumpAndSettle();
+
+      expect(recordedCalls.length, 1);
+      expect(recordedCalls.last.userMessage, contains('Revised second question'));
+      expect(recordedCalls.last.history.length, 2);
+      expect(recordedCalls.last.history[0]['content'], 'First question');
+      expect(recordedCalls.last.history[1]['content'], 'First answer');
+      expect(find.text('First answer'), findsOneWidget);
+      expect(find.text('Revised second question'), findsOneWidget);
+      expect(find.text('Fresh reply #1'), findsOneWidget);
+      expect(find.text('Second answer'), findsNothing);
+
+      // Edit u1 -> truncates a1, u2, a2, sends empty history, updates title.
+      await tester.tap(find.byKey(const ValueKey('chat-user-bubble-u1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('chat-user-edit-u1')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Revised first question');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('chat-send-button')));
+      await tester.pumpAndSettle();
+
+      expect(recordedCalls.length, 2);
+      expect(recordedCalls.last.userMessage, contains('Revised first question'));
+      expect(recordedCalls.last.history, isEmpty);
+      expect(repo.getThread(thread.id)?.title, 'Revised first question');
+      expect(find.text('Revised first question'), findsOneWidget);
+      expect(find.text('Fresh reply #2'), findsOneWidget);
+      expect(find.text('First answer'), findsNothing);
+      expect(find.text('Revised second question'), findsNothing);
+      expect(find.text('Fresh reply #1'), findsNothing);
+    },
+  );
 }
 
 class _TestSettingsNotifier extends SettingsNotifier {

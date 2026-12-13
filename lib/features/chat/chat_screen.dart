@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:uuid/uuid.dart';
 import '../../config/routes.dart';
+import '../../data/models/chat_attachment.dart';
 import '../../data/models/chat_message_record.dart';
 import '../../data/models/passage.dart';
 import '../../data/models/source_platform.dart';
@@ -223,6 +224,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   String? _historyTransitionThreadId;
   final List<ChatAttachmentDraft> _attachmentDrafts = [];
   bool _pickingAttachments = false;
+  String? _selectedUserMessageId;
+  ChatMessageRecord? _editingMessage;
+  (TextEditingValue, List<ChatAttachmentDraft>)? _preEditDraft;
 
   /// Whether the jump-to-bottom button should be visible: true when the
   /// list has content below the viewport, false when already at the bottom.
@@ -258,6 +262,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _pendingServerRunResumeRetryTimer?.cancel();
     final unsent = [
       ..._attachmentDrafts,
+      if (_preEditDraft != null) ..._preEditDraft!.$2,
       for (final draft in _savedDrafts.values) ...draft.$2,
     ];
     if (unsent.isNotEmpty) {
@@ -313,9 +318,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final agentImageCapabilities = images && usesHostedAgent
         ? ref.read(hostedAgentImageInputCapabilitiesProvider)
         : null;
-    final globalRemainingSlots = maxChatAttachments - _attachmentDrafts.length;
-    final usedImageSlots = _attachmentDrafts
-        .where((draft) => draft.attachment.isImage)
+    final existingEditAttachments =
+        _editingMessage?.attachments ?? const <ChatAttachment>[];
+    final currentAttachments = [
+      ...existingEditAttachments,
+      ..._attachmentDrafts.map((draft) => draft.attachment),
+    ];
+    final globalRemainingSlots = maxChatAttachments - currentAttachments.length;
+    final usedImageSlots = currentAttachments
+        .where((attachment) => attachment.isImage)
         .length;
     final imageSlotLimit = agentImageCapabilities == null
         ? maxChatAttachments
@@ -323,13 +334,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final remainingSlots = images
         ? math.min(globalRemainingSlots, imageSlotLimit - usedImageSlots)
         : globalRemainingSlots;
-    final usedBytes = _attachmentDrafts.fold<int>(
+    final usedBytes = currentAttachments.fold<int>(
       0,
-      (total, draft) => total + draft.attachment.byteLength,
+      (total, attachment) => total + attachment.byteLength,
     );
-    final usedImageBytes = _attachmentDrafts
-        .where((draft) => draft.attachment.isImage)
-        .fold<int>(0, (total, draft) => total + draft.attachment.byteLength);
+    final usedImageBytes = currentAttachments
+        .where((attachment) => attachment.isImage)
+        .fold<int>(0, (total, attachment) => total + attachment.byteLength);
     final globalRemainingBytes = maxChatAttachmentTotalBytes - usedBytes;
     final imageByteLimit = agentImageCapabilities == null
         ? maxChatAttachmentTotalBytes
@@ -434,11 +445,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     HostedAgentService agent,
     List<ChatAttachmentDraft> drafts,
   ) {
+    _validateHostedAttachments(
+      agent,
+      [
+        ...?_editingMessage?.attachments,
+        ...drafts.map((draft) => draft.attachment),
+      ],
+    );
+  }
+
+  void _validateHostedAttachments(
+    HostedAgentService agent,
+    Iterable<ChatAttachment> attachments,
+  ) {
     var textCount = 0;
     var officeCount = 0;
     var officeBytes = 0;
-    for (final draft in drafts) {
-      final file = draft.attachment;
+    for (final file in attachments) {
       if (file.isImage) continue;
       final extension = file.officeExtension;
       if (extension != null &&
@@ -534,7 +557,332 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
+  void _toggleUserMessageActions(String messageId) {
+    setState(() {
+      _selectedUserMessageId =
+          _selectedUserMessageId == messageId ? null : messageId;
+    });
+  }
+
+  void _clearSelectedUserMessage() {
+    if (_selectedUserMessageId == null) return;
+    setState(() => _selectedUserMessageId = null);
+  }
+
+  Future<void> _copyUserMessage(ChatMessageRecord record) async {
+    final text = record.content;
+    if (text.trim().isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    setState(() => _selectedUserMessageId = null);
+    final s = ref.read(stringsProvider);
+    showAppSnackBar(context, message: s.isChinese ? '已复制' : 'Copied');
+  }
+
+  bool _hasActiveTrailingRun(
+    List<ChatMessageRecord> messages,
+    String messageId,
+  ) {
+    final index = messages.indexWhere((m) => m.id == messageId);
+    if (index == -1) return false;
+    for (var i = index + 1; i < messages.length; i++) {
+      final trailing = messages[i];
+      if (trailing.status == ChatMessageStatus.sending ||
+          trailing.hasUnresolvedAiRunCreate ||
+          trailing.errorCode == 'hosted_cancel_requested') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _startEditingUserMessage(ChatMessageRecord record) {
+    if (_loading || _pickingAttachments) return;
+    final chatState = ref.read(chatSessionsProvider).valueOrNull;
+    if (chatState == null || chatState.activeThreadId != record.threadId) {
+      return;
+    }
+    if (_hasActiveTrailingRun(chatState.messages, record.id)) {
+      final s = ref.read(stringsProvider);
+      showAppSnackBar(
+        context,
+        message: s.isChinese
+            ? '当前对话仍有进行中的回复，请稍后再编辑。'
+            : 'Wait for the active reply to finish before editing.',
+      );
+      return;
+    }
+
+    final List<ChatAttachmentDraft> draftsToDiscard;
+    if (_editingMessage == null) {
+      _preEditDraft = (_controller.value, List.of(_attachmentDrafts));
+      draftsToDiscard = const [];
+    } else if (_editingMessage!.id == record.id) {
+      setState(() => _selectedUserMessageId = null);
+      _inputFocusNode.requestFocus();
+      return;
+    } else {
+      draftsToDiscard = List.of(_attachmentDrafts);
+    }
+
+    setState(() {
+      _selectedUserMessageId = null;
+      _editingMessage = record;
+      _attachmentDrafts.clear();
+    });
+    if (draftsToDiscard.isNotEmpty) {
+      unawaited(
+        ref.read(chatAttachmentServiceProvider).discardDrafts(draftsToDiscard),
+      );
+    }
+    _controller.value = TextEditingValue(
+      text: record.content,
+      selection: TextSelection.collapsed(offset: record.content.length),
+    );
+    _inputFocusNode.requestFocus();
+  }
+
+  void _cancelEditingUserMessage({bool restoreComposer = true}) {
+    if (_editingMessage == null) return;
+    final discarded = List.of(_attachmentDrafts);
+    final preEdit = _preEditDraft;
+    setState(() {
+      _editingMessage = null;
+      _preEditDraft = null;
+      _attachmentDrafts.clear();
+      if (restoreComposer && preEdit != null) {
+        _attachmentDrafts.addAll(preEdit.$2);
+      }
+    });
+    if (restoreComposer) {
+      _controller.value = preEdit?.$1 ?? TextEditingValue.empty;
+    } else if (preEdit != null && preEdit.$2.isNotEmpty) {
+      unawaited(
+        ref.read(chatAttachmentServiceProvider).discardDrafts(preEdit.$2),
+      );
+    }
+    if (discarded.isNotEmpty) {
+      unawaited(
+        ref.read(chatAttachmentServiceProvider).discardDrafts(discarded),
+      );
+    }
+  }
+
+  Future<void> _submitEditedMessage() async {
+    final editing = _editingMessage;
+    if (editing == null || _loading || _pickingAttachments) return;
+    final typedQuery = _controller.text.trim();
+    final addedDrafts = List<ChatAttachmentDraft>.of(_attachmentDrafts);
+    final mergedAttachments = <ChatAttachment>[
+      ...editing.attachments,
+      ...addedDrafts.map((draft) => draft.attachment),
+    ];
+    if (typedQuery.isEmpty && mergedAttachments.isEmpty) return;
+
+    // If nothing changed, exit edit mode without truncating later turns.
+    if (typedQuery == editing.content.trim() && addedDrafts.isEmpty) {
+      _dismissInputFocus();
+      _cancelEditingUserMessage();
+      return;
+    }
+
+    final s = ref.read(stringsProvider);
+    final query = typedQuery.isEmpty
+        ? s.chatAttachmentDefaultPrompt
+        : typedQuery;
+
+    final hostedAgent = ref.read(hostedAgentServiceProvider);
+    final hostedImages =
+        hostedAgent != null && mergedAttachments.any((att) => att.isImage);
+    if (hostedAgent != null) {
+      try {
+        _validateHostedAttachments(hostedAgent, mergedAttachments);
+      } catch (error) {
+        showAppSnackBar(context, message: _localizedAttachmentError(s, error));
+        return;
+      }
+    }
+    if (hostedImages) {
+      final capabilities = ref.read(hostedAgentImageInputCapabilitiesProvider);
+      try {
+        if (capabilities == null) {
+          throw const ChatAttachmentException('chat_model_no_image_input');
+        }
+        validateNativeImageAttachmentEnvelope(
+          mergedAttachments,
+          maxImages: math.min(capabilities.maxImages, maxHostedAgentImages),
+          maxImageBytes: math.min(
+            capabilities.maxImageBytes,
+            maxHostedAgentImageBytes,
+          ),
+          maxTotalImageBytes: math.min(
+            capabilities.maxTotalImageBytes,
+            maxHostedAgentImageTotalBytes,
+          ),
+          allowedMimeTypes: capabilities.mimeTypes.intersection(
+            hostedAgentImageMimeTypes,
+          ),
+        );
+      } catch (error) {
+        showAppSnackBar(
+          context,
+          message: _localizedAttachmentError(s, error, hostedImages: true),
+        );
+        return;
+      }
+    }
+
+    final chatState = ref.read(chatSessionsProvider).valueOrNull;
+    if (chatState == null || chatState.activeThreadId != editing.threadId) {
+      _cancelEditingUserMessage();
+      return;
+    }
+
+    _dismissInputFocus();
+
+    final savedPreEdit = _preEditDraft;
+    final runId = ++_answerRunId;
+    final requestKey = const Uuid().v4();
+    final runControl = _AnswerRunControl(runId)
+      ..threadId = editing.threadId
+      ..blankRevision = _blankRevision
+      ..wantsWeb = ref.read(chatWebSearchEnabledProvider)
+      ..requestKey = requestKey
+      ..editorOwner = _ownerKey;
+    setState(() {
+      _selectedUserMessageId = null;
+      _editingMessage = null;
+      _preEditDraft = null;
+      _answerRunControls[runId] = runControl;
+      _attachmentDrafts.removeWhere(addedDrafts.contains);
+      _controller.clear();
+    });
+
+    final sessions = ref.read(chatSessionsProvider.notifier);
+    ChatMessageRecord? pending;
+    EditUserMessageResult? editResult;
+    try {
+      editResult = await sessions.editUserMessageAndTruncate(
+        threadId: editing.threadId,
+        messageId: editing.id,
+        newContent: query,
+        addedAttachments: addedDrafts
+            .map((draft) => draft.attachment)
+            .toList(growable: false),
+      );
+      if (editResult == null) {
+        if (mounted && identical(_visibleRun, runControl)) {
+          setState(() {
+            _editingMessage = editing;
+            _preEditDraft = savedPreEdit;
+            _attachmentDrafts.insertAll(0, addedDrafts);
+            _controller.value = TextEditingValue(
+              text: typedQuery,
+              selection: TextSelection.collapsed(offset: typedQuery.length),
+            );
+          });
+          showAppSnackBar(
+            context,
+            message: s.isChinese
+                ? '当前无法编辑该消息，请稍后重试。'
+                : 'Could not edit this message right now.',
+          );
+        } else {
+          await ref
+              .read(chatAttachmentServiceProvider)
+              .discardDrafts(addedDrafts);
+          if (savedPreEdit != null && savedPreEdit.$2.isNotEmpty) {
+            await ref
+                .read(chatAttachmentServiceProvider)
+                .discardDrafts(savedPreEdit.$2);
+          }
+        }
+        return;
+      }
+
+      if (savedPreEdit != null && savedPreEdit.$2.isNotEmpty) {
+        unawaited(
+          ref
+              .read(chatAttachmentServiceProvider)
+              .discardDrafts(savedPreEdit.$2),
+        );
+      }
+
+      for (final removed in editResult.removedMessages) {
+        final removedRunId = removed.aiRunId;
+        if (removedRunId != null) {
+          unawaited(
+            ref.read(agentClientToolLifecycleProvider).revokeRun(removedRunId),
+          );
+        }
+      }
+
+      final history = _completedHistory(editResult.priorMessages);
+      final threadPrivateEvidenceContext = chatThreadHasPrivateEvidence(
+        editResult.priorMessages,
+      );
+
+      sessions.beginRequest(requestKey);
+      pending = await sessions.addPendingMessage(
+        requestKey: requestKey,
+        threadId: editResult.threadId,
+        query: query,
+      );
+      runControl
+        ..messageId = pending.id
+        ..requestKey = pending.aiRunRequestKey;
+      if (runControl.cancelRequested) {
+        await _finishUnstartedCancellation(runControl);
+        return;
+      }
+      await _runAnswer(
+        pending: pending,
+        userMessage: editResult.userMessage,
+        previousRunId: _previousRun(editResult.priorMessages),
+        history: history,
+        threadPrivateEvidenceContext: threadPrivateEvidenceContext,
+        runControl: runControl,
+      );
+    } catch (error, stackTrace) {
+      if (editResult == null && mounted) {
+        if (identical(_visibleRun, runControl)) {
+          setState(() {
+            _editingMessage = editing;
+            _preEditDraft = savedPreEdit;
+            _attachmentDrafts.insertAll(0, addedDrafts);
+            if (_controller.text.isEmpty) {
+              _controller.text = typedQuery;
+            }
+          });
+        } else {
+          await ref
+              .read(chatAttachmentServiceProvider)
+              .discardDrafts(addedDrafts);
+        }
+      }
+      _handleRunFailure(
+        pending: pending,
+        error: error,
+        stackTrace: stackTrace,
+        runId: runId,
+      );
+    } finally {
+      sessions.endRequest(requestKey);
+      _finishLoading(runId);
+    }
+  }
+
   Future<void> _send([String? overrideQuery]) async {
+    if (overrideQuery == null && _editingMessage != null) {
+      await _submitEditedMessage();
+      return;
+    }
+    if (overrideQuery != null && _editingMessage != null) {
+      _cancelEditingUserMessage(restoreComposer: false);
+    }
+    if (_selectedUserMessageId != null) {
+      setState(() => _selectedUserMessageId = null);
+    }
     final typedQuery = overrideQuery ?? _controller.text.trim();
     final drafts = List<ChatAttachmentDraft>.of(_attachmentDrafts);
     if (typedQuery.isEmpty && drafts.isEmpty ||
@@ -1930,8 +2278,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       side: GlassMenuSide.top,
       align: GlassMenuAlign.start,
       sideOffset: 10,
-      minWidth: 196,
-      maxWidth: 248,
+      minWidth: 144,
+      maxWidth: 176,
       capturedThemes: InheritedTheme.capture(
         from: context,
         to: navigator.context,
@@ -2152,6 +2500,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   void _switchComposer(String? previous, String? next) {
+    if (_editingMessage != null) {
+      _cancelEditingUserMessage();
+    }
+    _selectedUserMessageId = null;
     if (previous != null) {
       _savedDrafts[previous] = (
         _controller.value,
@@ -2191,6 +2543,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _deleteThread(String threadId) async {
+    if (_editingMessage?.threadId == threadId) {
+      _cancelEditingUserMessage(restoreComposer: false);
+    }
+    if (_selectedUserMessageId != null) {
+      setState(() => _selectedUserMessageId = null);
+    }
     final controls = _answerRunControls.values
         .where((control) => control.threadId == threadId)
         .toList(growable: false);
@@ -2360,69 +2718,94 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                               child: child,
                             ),
                           ),
-                          child: NotificationListener<ScrollNotification>(
-                            onNotification: (notification) {
-                              if (notification.metrics.axis == Axis.vertical) {
-                                _onListScroll();
-                              }
-                              return false;
-                            },
-                            child: ListView.builder(
-                              key: const ValueKey('chat-message-list'),
-                              controller: _scrollController,
-                              // Keep a bounded amount of already-built
-                              // rich message UI around the viewport. This
-                              // avoids reparsing long Markdown answers
-                              // during quick scrolling.
-                              cacheExtent: 800,
-                              // Reserve top clearance below the floating header
-                              // buttons and bottom clearance above the floating
-                              // composer + dock.
-                              padding: EdgeInsets.fromLTRB(
-                                16,
-                                topInset + 68,
-                                16,
-                                composerRestingBottom + 74,
-                              ),
-                              itemCount: messages.length,
-                              itemBuilder: (context, index) {
-                                final message = messages[index];
-                                final record = chatState.messages[index];
-                                final bubble = ChatBubble(
-                                  key: ValueKey(
-                                    'chat-message-reveal-${message.id}',
-                                  ),
-                                  message: message,
-                                  articlesById: articlesById,
-                                  onFeedback: (feedback) => _onFeedback(
-                                    message.id,
-                                    message.logId,
-                                    feedback,
-                                  ),
-                                  onCitationClick: (articleId) =>
-                                      _onCitationClick(
-                                        message.logId,
-                                        articleId,
-                                      ),
-                                  onSuggestionTap: _send,
-                                  onRetry: _retry,
-                                  onSave: _saveAnswerToMemory,
-                                  onBrowseKnowledge: () {
-                                    context.go(AppRoutes.knowledge);
-                                  },
-                                );
-                                if (!record.usesDeviceClientTools ||
-                                    record.aiRunId == null ||
-                                    record.status !=
-                                        ChatMessageStatus.completed) {
-                                  return bubble;
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.translucent,
+                            onTap: _clearSelectedUserMessage,
+                            child: NotificationListener<ScrollNotification>(
+                              onNotification: (notification) {
+                                if (notification.metrics.axis ==
+                                    Axis.vertical) {
+                                  _onListScroll();
                                 }
-                                return ChatNoteCards(
-                                  key: ValueKey('note-turn-${record.aiRunId}'),
-                                  record: record,
-                                  fallback: bubble,
-                                );
+                                return false;
                               },
+                              child: ListView.builder(
+                                key: const ValueKey('chat-message-list'),
+                                controller: _scrollController,
+                                // Keep a bounded amount of already-built
+                                // rich message UI around the viewport. This
+                                // avoids reparsing long Markdown answers
+                                // during quick scrolling.
+                                cacheExtent: 800,
+                                // Reserve top clearance below the floating header
+                                // buttons and bottom clearance above the floating
+                                // composer + dock.
+                                padding: EdgeInsets.fromLTRB(
+                                  16,
+                                  topInset + 68,
+                                  16,
+                                  composerRestingBottom + 74,
+                                ),
+                                itemCount: messages.length,
+                                itemBuilder: (context, index) {
+                                  final message = messages[index];
+                                  final record = chatState.messages[index];
+                                  final isUser =
+                                      record.role == ChatMessageRole.user;
+                                  final bubble = ChatBubble(
+                                    key: ValueKey(
+                                      'chat-message-reveal-${message.id}',
+                                    ),
+                                    message: message,
+                                    articlesById: articlesById,
+                                    onFeedback: (feedback) => _onFeedback(
+                                      message.id,
+                                      message.logId,
+                                      feedback,
+                                    ),
+                                    onCitationClick: (articleId) =>
+                                        _onCitationClick(
+                                          message.logId,
+                                          articleId,
+                                        ),
+                                    onSuggestionTap: _send,
+                                    onRetry: _retry,
+                                    onSave: _saveAnswerToMemory,
+                                    onBrowseKnowledge: () {
+                                      context.go(AppRoutes.knowledge);
+                                    },
+                                    showUserActions:
+                                        isUser &&
+                                        _selectedUserMessageId == message.id,
+                                    isEditing:
+                                        isUser &&
+                                        _editingMessage?.id == message.id,
+                                    onUserBubbleTap: isUser
+                                        ? () => _toggleUserMessageActions(
+                                            message.id,
+                                          )
+                                        : null,
+                                    onCopyUserMessage: isUser
+                                        ? () => _copyUserMessage(record)
+                                        : null,
+                                    onEditUserMessage:
+                                        isUser && !_loading && !chatUnavailable
+                                        ? () => _startEditingUserMessage(record)
+                                        : null,
+                                  );
+                                  if (!record.usesDeviceClientTools ||
+                                      record.aiRunId == null ||
+                                      record.status !=
+                                          ChatMessageStatus.completed) {
+                                    return bubble;
+                                  }
+                                  return ChatNoteCards(
+                                    key: ValueKey('note-turn-${record.aiRunId}'),
+                                    record: record,
+                                    fallback: bubble,
+                                  );
+                                },
+                              ),
                             ),
                           ),
                         ),
@@ -2451,23 +2834,36 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                         : null,
                     onOpenTools: _showChatTools,
                     toolsAnchorKey: _toolsAnchorKey,
-                    topAccessory: Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: AnimatedOpacity(
-                        opacity: _showJumpToBottom ? 1 : 0,
-                        duration: const Duration(milliseconds: 200),
-                        curve: Curves.easeOut,
-                        child: IgnorePointer(
-                          ignoring: !_showJumpToBottom,
-                          child: _ChatTopButton(
-                            surfaceKey: const ValueKey('chat-jump-surface'),
-                            buttonKey: const ValueKey('chat-jump-button'),
-                            icon: Icons.arrow_downward_rounded,
-                            tooltip: s.chatJumpToBottom,
-                            onPressed: _showJumpToBottom ? _jumpToBottom : null,
+                    topAccessory: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_showJumpToBottom)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: _ChatTopButton(
+                              surfaceKey: const ValueKey('chat-jump-surface'),
+                              buttonKey: const ValueKey('chat-jump-button'),
+                              icon: Icons.arrow_downward_rounded,
+                              tooltip: s.chatJumpToBottom,
+                              onPressed: _jumpToBottom,
+                            ),
                           ),
-                        ),
-                      ),
+                        if (_editingMessage != null)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: _EditingMessageBanner(
+                              s: s,
+                              hasSubsequentMessages:
+                                  chatState != null &&
+                                  chatState.messages.isNotEmpty &&
+                                  chatState.messages.last.id !=
+                                      _editingMessage!.id,
+                              preservedAttachmentCount:
+                                  _editingMessage!.attachments.length,
+                              onCancel: _cancelEditingUserMessage,
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ),
@@ -2620,6 +3016,97 @@ class _ChatTopButton extends StatelessWidget {
           tooltip: tooltip,
           onPressed: onPressed,
           child: Icon(icon, size: 22),
+        ),
+      ),
+    );
+  }
+}
+
+class _EditingMessageBanner extends StatelessWidget {
+  final LocaleStrings s;
+  final bool hasSubsequentMessages;
+  final int preservedAttachmentCount;
+  final VoidCallback onCancel;
+
+  const _EditingMessageBanner({
+    required this.s,
+    required this.hasSubsequentMessages,
+    required this.preservedAttachmentCount,
+    required this.onCancel,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final zh = s.isChinese;
+    final details = <String>[
+      if (hasSubsequentMessages)
+        zh ? '发送后将重新生成后续回复' : 'Replies after this will regenerate',
+      if (preservedAttachmentCount > 0)
+        zh
+            ? '保留 $preservedAttachmentCount 个原附件'
+            : 'Keeping $preservedAttachmentCount attachment${preservedAttachmentCount == 1 ? '' : 's'}',
+    ];
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 760),
+      child: Material(
+        key: const ValueKey('chat-editing-banner'),
+        color: dark
+            ? const Color(0xFF1A222C).withValues(alpha: 0.94)
+            : Colors.white.withValues(alpha: 0.94),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(
+            color: dark
+                ? Colors.white.withValues(alpha: 0.14)
+                : theme.colorScheme.outline.withValues(alpha: 0.28),
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
+          child: Row(
+            children: [
+              Icon(
+                Icons.edit_outlined,
+                size: 16,
+                color: theme.colorScheme.primary,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      zh ? '正在编辑消息' : 'Editing message',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    if (details.isNotEmpty)
+                      Text(
+                        details.join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontSize: 12,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              IconButton(
+                key: const ValueKey('chat-edit-cancel-button'),
+                tooltip: s.cancel,
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.close_rounded, size: 18),
+                onPressed: onCancel,
+              ),
+            ],
+          ),
         ),
       ),
     );

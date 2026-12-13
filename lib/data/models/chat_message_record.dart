@@ -238,6 +238,30 @@ class ChatMessageRecord {
       toolEvents: const [],
     );
   }
+
+  /// Returns an edited copy of a user message, resetting turn provenance and
+  /// clearing cached attachment context whenever the attachment list changes.
+  ChatMessageRecord edited({
+    required String content,
+    List<ChatAttachment>? attachments,
+  }) {
+    final nextAttachments = attachments ?? this.attachments;
+    final attachmentsChanged = attachments != null;
+    return ChatMessageRecord(
+      id: id,
+      threadId: threadId,
+      role: role,
+      content: content,
+      createdAt: createdAt,
+      attachments: List.unmodifiable(nextAttachments),
+      attachmentIdsForCleanup: attachmentIdsForCleanup,
+      attachmentContext: attachmentsChanged ? null : attachmentContext,
+      attachmentContextIncludesImages: attachmentsChanged
+          ? false
+          : attachmentContextIncludesImages,
+      privateEvidenceUsed: false,
+    );
+  }
 }
 
 class ChatMessageRecordAdapter extends TypeAdapter<ChatMessageRecord> {

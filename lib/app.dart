@@ -77,7 +77,7 @@ class App extends ConsumerWidget {
                 ? Brightness.light
                 : Brightness.dark,
             systemNavigationBarColor: isDark
-                ? const Color(0xFF1A2530)
+                ? const Color(0xFF090C10)
                 : Colors.white,
             systemNavigationBarIconBrightness: isDark
                 ? Brightness.light

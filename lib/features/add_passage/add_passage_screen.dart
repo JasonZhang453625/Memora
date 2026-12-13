@@ -232,33 +232,6 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
     });
   }
 
-  Future<void> _openBulkImport() async {
-    final urls = await showModalBottomSheet<List<String>>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => const _BulkImportSheet(),
-    );
-    if (urls == null || urls.isEmpty) return;
-
-    try {
-      final count = await ref.read(articlesProvider.notifier).addMany(urls);
-      if (!mounted) return;
-      final s = ref.read(stringsProvider);
-      showAppSnackBar(
-        context,
-        message: count == urls.length
-            ? '${s.addedNArticles} $count'
-            : '${s.addedNArticles} $count · ${s.alreadySaved} ${urls.length - count}',
-      );
-      Navigator.of(context).pop();
-    } catch (e) {
-      if (!mounted) return;
-      final s = ref.read(stringsProvider);
-      showAppSnackBar(context, message: '${s.saveFailed}: $e');
-    }
-  }
-
   Future<void> _pickFile() async {
     final s = ref.read(stringsProvider);
     try {
@@ -341,22 +314,6 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
             fontWeight: FontWeight.w700,
           ),
         ),
-        actions: [
-          PopupMenuButton<String>(
-            enabled: !_saving,
-            icon: const Icon(Icons.more_horiz_rounded, size: 26),
-            onSelected: (value) {
-              if (value == 'bulk') {
-                _openBulkImport();
-                return;
-              }
-            },
-            itemBuilder: (_) => [
-              PopupMenuItem(value: 'bulk', child: Text(s.addMultipleUrls)),
-            ],
-          ),
-          const SizedBox(width: 6),
-        ],
       ),
       body: SafeArea(
         top: false,
@@ -983,103 +940,6 @@ class _FolderDropdown extends ConsumerWidget {
           ],
         );
       },
-    );
-  }
-}
-
-/// Bottom sheet for pasting multiple URLs at once. Pops with the parsed,
-/// validated, de-duplicated URL list (or null if cancelled).
-class _BulkImportSheet extends ConsumerStatefulWidget {
-  const _BulkImportSheet();
-
-  @override
-  ConsumerState<_BulkImportSheet> createState() => _BulkImportSheetState();
-}
-
-class _BulkImportSheetState extends ConsumerState<_BulkImportSheet> {
-  final _controller = TextEditingController();
-  int _validCount = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller.addListener(_recount);
-  }
-
-  void _recount() {
-    final count = parseUrlList(_controller.text).length;
-    if (count != _validCount) {
-      setState(() => _validCount = count);
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.removeListener(_recount);
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    Navigator.of(context).pop(parseUrlList(_controller.text));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final s = ref.watch(stringsProvider);
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
-    return Padding(
-      padding: EdgeInsets.only(bottom: bottomInset),
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-        decoration: BoxDecoration(
-          color: Theme.of(context).scaffoldBackgroundColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              s.bulkImportTitle,
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              s.bulkImportDesc,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _controller,
-              maxLines: 6,
-              minLines: 4,
-              autofocus: true,
-              keyboardType: TextInputType.multiline,
-              decoration: const InputDecoration(
-                hintText: 'https://x.com/...\nhttps://bilibili.com/...',
-                alignLabelWithHint: true,
-              ),
-            ),
-            const SizedBox(height: 16),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: _validCount == 0 ? null : _submit,
-                icon: const Icon(Icons.playlist_add_check_rounded),
-                label: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Text(
-                    _validCount == 0
-                        ? s.addNUrls
-                        : '${s.addNUrls} $_validCount URL${_validCount == 1 ? '' : 's'}',
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

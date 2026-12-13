@@ -32,7 +32,6 @@ class LocaleStrings {
   final String clipboardLink;
   final String clipboardSave;
   final String addArticle;
-  final String addMultipleUrls;
   final String importFile;
   final String selectImages;
   final String imagePrivacyNotice;
@@ -55,9 +54,6 @@ class LocaleStrings {
   final String noFolder;
   final String saveArticle;
   final String clipboardReadError;
-  final String bulkImportTitle;
-  final String bulkImportDesc;
-  final String addNUrls;
   final String addedNArticles;
   final String articleDetails;
   final String back;
@@ -403,7 +399,6 @@ class LocaleStrings {
     required this.clipboardLink,
     required this.clipboardSave,
     required this.addArticle,
-    required this.addMultipleUrls,
     required this.importFile,
     required this.selectImages,
     required this.imagePrivacyNotice,
@@ -426,9 +421,6 @@ class LocaleStrings {
     required this.noFolder,
     required this.saveArticle,
     required this.clipboardReadError,
-    required this.bulkImportTitle,
-    required this.bulkImportDesc,
-    required this.addNUrls,
     required this.addedNArticles,
     required this.articleDetails,
     required this.back,
@@ -791,7 +783,6 @@ class LocaleStrings {
     clipboardLink: 'Link found on clipboard',
     clipboardSave: 'Save',
     addArticle: 'Add Memory',
-    addMultipleUrls: 'Add multiple URLs',
     importFile: 'Import File',
     selectImages: 'Select images',
     imagePrivacyNotice:
@@ -816,10 +807,6 @@ class LocaleStrings {
     noFolder: 'No folder',
     saveArticle: 'Save memory',
     clipboardReadError: 'Could not read from clipboard',
-    bulkImportTitle: 'Add multiple URLs',
-    bulkImportDesc:
-        'Paste one URL per line (or separated by spaces/commas). Sources are detected automatically.',
-    addNUrls: 'Add',
     addedNArticles: 'Added',
     articleDetails: 'Memory Details',
     back: 'Back',
@@ -1213,7 +1200,6 @@ class LocaleStrings {
     clipboardLink: '剪贴板链接',
     clipboardSave: '保存',
     addArticle: '添加记忆',
-    addMultipleUrls: '添加多个链接',
     importFile: '导入文件',
     selectImages: '选择图片',
     imagePrivacyNotice:
@@ -1237,9 +1223,6 @@ class LocaleStrings {
     noFolder: '无文件夹',
     saveArticle: '保存记忆',
     clipboardReadError: '无法读取剪贴板',
-    bulkImportTitle: '添加多个链接',
-    bulkImportDesc: '每行粘贴一个链接（或用空格/逗号分隔）。来源会自动识别。',
-    addNUrls: '添加',
     addedNArticles: '已添加',
     articleDetails: '记忆详情',
     back: '返回',

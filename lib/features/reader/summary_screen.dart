@@ -528,13 +528,18 @@ class SummaryContent extends ConsumerWidget {
                   _ContentCard(
                     child: _BodyField(
                       editor: editor!,
+                      updatedAt: a.updatedAt,
                       finishing: finishing,
                       onResolve: onResolve!,
                     ),
                   )
                 else if (hasNotes)
                   _ContentCard(
-                    child: _NoteText(text: a.notes, onEdit: () => edit(a)),
+                    child: _NoteText(
+                      text: a.notes,
+                      updatedAt: a.updatedAt,
+                      onEdit: () => edit(a),
+                    ),
                   )
                 else
                   Align(
@@ -739,10 +744,12 @@ String _issueLabel(BodySaveIssue issue, bool zh) => switch (issue) {
 
 class _BodyField extends ConsumerWidget {
   final NoteBodySession editor;
+  final DateTime updatedAt;
   final bool finishing;
   final VoidCallback onResolve;
   const _BodyField({
     required this.editor,
+    required this.updatedAt,
     required this.finishing,
     required this.onResolve,
   });
@@ -804,6 +811,13 @@ class _BodyField extends ConsumerWidget {
             hintText: zh ? '写下你的想法…' : 'Write a note…',
           ),
         ),
+        Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Text(
+            '${zh ? '我的记忆编辑时间' : 'Memory edited'} · ${formatDateTime(updatedAt.toLocal())}',
+            style: theme.textTheme.bodySmall,
+          ),
+        ),
       ],
     );
   }
@@ -811,9 +825,14 @@ class _BodyField extends ConsumerWidget {
 
 class _NoteText extends ConsumerWidget {
   final String text;
+  final DateTime updatedAt;
   final VoidCallback onEdit;
 
-  const _NoteText({required this.text, required this.onEdit});
+  const _NoteText({
+    required this.text,
+    required this.updatedAt,
+    required this.onEdit,
+  });
 
   static final markdown = RegExp(
     r'^(?:#{1,6} |[-*+] |\d+\. |~~~|```|> )',
@@ -858,6 +877,13 @@ class _NoteText extends ConsumerWidget {
               onTap: onEdit,
               style: _readingStyle(theme),
             ),
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Text(
+              '${zh ? '我的记忆编辑时间' : 'Memory edited'} · ${formatDateTime(updatedAt.toLocal())}',
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
         ],
       ),
     );

@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../../../data/models/passage.dart';
 import '../../../data/services/attachment_store.dart';
 import '../../../shared/utils/date_formatter.dart';
-import '../../../shared/utils/url_helpers.dart';
 import '../../../shared/widgets/source_icon.dart';
 
 class ArticleCard extends StatelessWidget {
@@ -26,11 +25,7 @@ class ArticleCard extends StatelessWidget {
     final cardBg = isSelected
         ? theme.colorScheme.primaryContainer.withValues(alpha: 0.3)
         : theme.colorScheme.surface;
-    final metadata = [
-      article.source.displayName,
-      formatRelative(article.createdAt),
-      if (article.hasSourceLink) extractDomain(article.url),
-    ].join('  |  ');
+    final metadata = formatRelative(article.createdAt);
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../data/models/chat_thread.dart';
 import '../../shared/utils/locale_strings.dart';
+import '../../shared/widgets/glass_menu.dart';
 import '../../shared/widgets/glass_surface.dart';
 
 class ChatHistoryDrawer extends StatelessWidget {
@@ -39,7 +40,7 @@ class ChatHistoryDrawer extends StatelessWidget {
     final dark = theme.brightness == Brightness.dark;
     final screenWidth = MediaQuery.sizeOf(context).width;
     final drawerBg = dark
-        ? const Color(0xFF151E28)
+        ? const Color(0xFF0D1117)
         : const Color(0xFFF6F9FC);
 
     return RepaintBoundary(
@@ -144,71 +145,64 @@ class ChatHistoryDrawer extends StatelessWidget {
                           itemBuilder: (context, index) {
                             final thread = threads[index];
                             final isActive = thread.id == activeThreadId;
-                            final tile = ListTile(
-                              key: ValueKey('chat-thread-${thread.id}'),
-                              dense: true,
-                              visualDensity: const VisualDensity(vertical: -1),
-                              selected: isActive,
-                              selectedTileColor: Colors.transparent,
-                              selectedColor: dark
-                                  ? Colors.white
-                                  : const Color(0xFF10273F),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(16),
-                              ),
-                              leading: Icon(
-                                isActive
-                                    ? Icons.chat_rounded
-                                    : Icons.chat_bubble_outline_rounded,
-                                size: 20,
-                              ),
-                              title: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      thread.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontWeight: isActive
-                                            ? FontWeight.w700
-                                            : FontWeight.w500,
-                                      ),
-                                    ),
+                            final tile = Builder(
+                              builder: (tileContext) => ListTile(
+                                key: ValueKey('chat-thread-${thread.id}'),
+                                dense: true,
+                                visualDensity: const VisualDensity(
+                                  vertical: -1,
+                                ),
+                                selected: isActive,
+                                selectedTileColor: Colors.transparent,
+                                selectedColor: dark
+                                    ? Colors.white
+                                    : const Color(0xFF10273F),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
+                                leading: Icon(
+                                  isActive
+                                      ? Icons.chat_rounded
+                                      : Icons.chat_bubble_outline_rounded,
+                                  size: 20,
+                                ),
+                                title: Text(
+                                  thread.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontWeight: isActive
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
                                   ),
-                                  if (thread.isPinned) ...[
-                                    const SizedBox(width: 6),
-                                    Icon(
-                                      Icons.push_pin_rounded,
-                                      key: ValueKey(
-                                        'chat-thread-pin-${thread.id}',
+                                ),
+                                subtitle: thread.lastMessagePreview.isEmpty
+                                    ? null
+                                    : Text(
+                                        thread.lastMessagePreview,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
                                       ),
-                                      size: 16,
-                                      color: theme.colorScheme.primary,
-                                    ),
-                                  ],
-                                ],
-                              ),
-                              subtitle: thread.lastMessagePreview.isEmpty
-                                  ? null
-                                  : Text(
-                                      thread.lastMessagePreview,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                              trailing: IconButton(
-                                tooltip: s.chatDelete,
-                                icon: const Icon(Icons.delete_outline_rounded),
-                                onPressed: enabled
-                                    ? () => _confirmDelete(context, thread)
+                                trailing: thread.isPinned
+                                    ? Icon(
+                                        Icons.push_pin_rounded,
+                                        key: ValueKey(
+                                          'chat-thread-pin-${thread.id}',
+                                        ),
+                                        size: 16,
+                                        color: theme.colorScheme.primary,
+                                      )
+                                    : null,
+                                onTap: enabled
+                                    ? () => _selectThread(context, thread.id)
+                                    : null,
+                                onLongPress: enabled
+                                    ? () => _showThreadActions(
+                                        tileContext,
+                                        thread,
+                                      )
                                     : null,
                               ),
-                              onTap: enabled
-                                  ? () => _selectThread(context, thread.id)
-                                  : null,
-                              onLongPress: enabled
-                                  ? () => _showThreadActions(context, thread)
-                                  : null,
                             );
                             return Padding(
                               padding: const EdgeInsets.symmetric(
@@ -219,7 +213,7 @@ class ChatHistoryDrawer extends StatelessWidget {
                                   ? DecoratedBox(
                                       decoration: BoxDecoration(
                                         color: dark
-                                            ? const Color(0xFF243342)
+                                            ? const Color(0xFF1A222C)
                                             : Colors.white,
                                         borderRadius: BorderRadius.circular(16),
                                         border: Border.all(
@@ -259,41 +253,79 @@ class ChatHistoryDrawer extends StatelessWidget {
   }
 
   Future<void> _showThreadActions(
-    BuildContext context,
+    BuildContext tileContext,
     ChatThread thread,
   ) async {
-    final action = await showModalBottomSheet<_ChatThreadAction>(
-      context: context,
-      useSafeArea: true,
-      builder: (sheetContext) => Wrap(
-        children: [
-          ListTile(
-            key: const ValueKey('chat-thread-rename-action'),
-            leading: const Icon(Icons.edit_outlined),
-            title: Text(s.rename),
-            onTap: () => Navigator.pop(sheetContext, _ChatThreadAction.rename),
+    final navigator = Navigator.of(tileContext, rootNavigator: true);
+    final box = tileContext.findRenderObject() as RenderBox?;
+    final overlayBox =
+        navigator.overlay?.context.findRenderObject() as RenderBox?;
+    final anchorRect = box != null && overlayBox != null && box.attached
+        ? box.localToGlobal(Offset.zero, ancestor: overlayBox) & box.size
+        : null;
+    final screenHeight = MediaQuery.sizeOf(tileContext).height;
+    final openUp =
+        anchorRect != null && anchorRect.bottom + 180 > screenHeight;
+
+    final action = await navigator.push(
+      GlassMenuRoute<_ChatThreadAction>(
+        anchorRect: anchorRect,
+        side: openUp ? GlassMenuSide.top : GlassMenuSide.bottom,
+        align: GlassMenuAlign.end,
+        sideOffset: 6,
+        minWidth: 152,
+        maxWidth: 188,
+        capturedThemes: InheritedTheme.capture(
+          from: tileContext,
+          to: navigator.context,
+        ),
+        barrierLabel: MaterialLocalizations.of(tileContext).scrimLabel,
+        builder: (menuContext) => GlassMenuSurface(
+          key: const ValueKey('chat-thread-actions-menu'),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              GlassMenuItem(
+                key: const ValueKey('chat-thread-rename-action'),
+                icon: Icons.edit_outlined,
+                label: s.rename,
+                onTap: () =>
+                    Navigator.pop(menuContext, _ChatThreadAction.rename),
+              ),
+              GlassMenuItem(
+                key: const ValueKey('chat-thread-pin-action'),
+                icon: thread.isPinned
+                    ? Icons.push_pin_outlined
+                    : Icons.push_pin_rounded,
+                label: thread.isPinned ? s.chatUnpin : s.chatPin,
+                onTap: () =>
+                    Navigator.pop(menuContext, _ChatThreadAction.togglePin),
+              ),
+              const GlassMenuSeparator(),
+              GlassMenuItem(
+                key: const ValueKey('chat-thread-delete-action'),
+                icon: Icons.delete_outline_rounded,
+                label: s.chatDelete,
+                destructive: true,
+                onTap: () =>
+                    Navigator.pop(menuContext, _ChatThreadAction.delete),
+              ),
+            ],
           ),
-          ListTile(
-            key: const ValueKey('chat-thread-pin-action'),
-            leading: Icon(
-              thread.isPinned
-                  ? Icons.push_pin_outlined
-                  : Icons.push_pin_rounded,
-            ),
-            title: Text(thread.isPinned ? s.chatUnpin : s.chatPin),
-            onTap: () =>
-                Navigator.pop(sheetContext, _ChatThreadAction.togglePin),
-          ),
-        ],
+        ),
       ),
     );
-    if (!context.mounted || action == null) return;
+    if (!tileContext.mounted || action == null) return;
     switch (action) {
       case _ChatThreadAction.rename:
-        await _renameThread(context, thread);
+        await _renameThread(tileContext, thread);
         break;
       case _ChatThreadAction.togglePin:
         await onSetThreadPinned(thread.id, !thread.isPinned);
+        break;
+      case _ChatThreadAction.delete:
+        await _confirmDelete(tileContext, thread);
         break;
     }
   }
@@ -342,7 +374,7 @@ class ChatHistoryDrawer extends StatelessWidget {
   }
 }
 
-enum _ChatThreadAction { rename, togglePin }
+enum _ChatThreadAction { rename, togglePin, delete }
 
 class _RenameChatThreadDialog extends StatefulWidget {
   final String initialTitle;
