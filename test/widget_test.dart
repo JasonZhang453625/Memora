@@ -21,7 +21,7 @@ void main() {
     // The bottom navigation bar should have all 4 tabs.
     expect(find.text('Recall'), findsAtLeastNWidgets(1));
     expect(find.text('Memory'), findsOneWidget);
-    expect(find.text('Progress'), findsOneWidget);
+    expect(find.text('Progress'), findsNothing);
     expect(find.text('Settings'), findsOneWidget);
     // Recall appears in both AppBar title and NavigationBar label.
     expect(find.text('Recall'), findsAtLeastNWidgets(1));

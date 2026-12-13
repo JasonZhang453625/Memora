@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="${MEMORA_APK_ROOT:-/opt/memora-apk/android}"
 INCOMING_ROOT="${MEMORA_APK_INCOMING:-$HOME/.memora-apk-incoming}"
+KEEP_RELEASES="${MEMORA_APK_KEEP_RELEASES:-2}"
 
 usage() {
   echo "usage: memora-publish-apk prepare VERSION | verify VERSION SHA256 SIZE | activate VERSION SHA256 SIZE" >&2
@@ -117,6 +118,36 @@ check_channel() {
   [[ "$next" == "$version" ]] || { echo "refusing release downgrade" >&2; exit 66; }
 }
 
+# Keep only the latest KEEP_RELEASES version directories under $ROOT/releases.
+prune_old_releases() {
+  local active_dir="v$version"
+  [[ "$KEEP_RELEASES" =~ ^[1-9][0-9]*$ ]] || {
+    echo "invalid MEMORA_APK_KEEP_RELEASES: $KEEP_RELEASES" >&2
+    exit 65
+  }
+  [[ -d "$ROOT/releases" ]] || return 0
+
+  local -a versions=()
+  local entry base
+  for entry in "$ROOT/releases"/v*; do
+    [[ -d "$entry" ]] || continue
+    base=$(basename "$entry")
+    [[ "$base" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+    versions+=("$base")
+  done
+
+  (( ${#versions[@]} > KEEP_RELEASES )) || return 0
+
+  local -a sorted=()
+  mapfile -t sorted < <(printf '%s\n' "${versions[@]}" | sort -V -r)
+  local i dir
+  for (( i = KEEP_RELEASES; i < ${#sorted[@]}; i++ )); do
+    dir="${sorted[$i]}"
+    [[ "$dir" != "$active_dir" ]] || continue
+    rm -rf -- "$ROOT/releases/$dir"
+  done
+}
+
 case "$command" in
   prepare)
     [[ $# -eq 2 ]] || usage
@@ -199,6 +230,7 @@ case "$command" in
     trap - EXIT
     rm -f "$incoming/app-release.apk" "$incoming/app-arm64-v8a-release.apk" "$incoming/latest.json"
     rmdir --ignore-fail-on-non-empty "$incoming"
+    prune_old_releases
     ;;
 
   *)

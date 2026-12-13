@@ -57,4 +57,11 @@ publish prepare 1.0.2
 cmp "$MEMORA_APK_ROOT/latest-arm64-v8a.apk" "$MEMORA_APK_INCOMING/1.0.2/app-arm64-v8a-release.apk"
 if publish prepare 1.0.0; then exit 1; fi
 [[ $(cat "$MEMORA_APK_ROOT/latest.apk") == 'test data 1.0.1' ]]
+# Activating a third version prunes releases older than the latest 2.
+stage 1.0.2 10002 true
+publish verify 1.0.2 "$hash" "$size"
+publish activate 1.0.2 "$hash" "$size"
+[[ -d "$MEMORA_APK_ROOT/releases/v1.0.2" ]]
+[[ -d "$MEMORA_APK_ROOT/releases/v1.0.1" ]]
+[[ ! -e "$MEMORA_APK_ROOT/releases/v1.0.0" ]]
 echo 'Publisher checks passed'

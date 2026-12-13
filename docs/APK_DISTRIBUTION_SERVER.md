@@ -54,7 +54,7 @@ App 的业务 API 已部署在 `https://api.memora.wang`，但 APK 下载源是�
         └── Memora-v2.1.6.apk
 ```
 
-`latest.apk` 与兼容旧链接的 `app-release.apk` 都指向当前正式版本；版本目录中的 APK 不覆盖、不原地修改。
+`latest.apk` 与兼容旧链接的 `app-release.apk` 都指向当前正式版本；版本目录中的 APK 不覆盖、不原地修改。每次 `activate` 成功后，脚本默认仅在服务器保留最近 2 个版本目录（可通过 `MEMORA_APK_KEEP_RELEASES` 调整）并自动删除更早的旧版本，以节省磁盘空间；全部历史签名包长期保留在 GitHub Releases。
 
 ## 发布用户
 
