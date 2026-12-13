@@ -206,7 +206,7 @@ class SummaryContent extends ConsumerWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 20),
+                SizedBox(height: a.hasSourceLink ? 4 : 12),
                 if (hasNotes) _ContentCard(child: _NoteText(text: a.notes)),
                 if (hasNotes && showAi) const SizedBox(height: 16),
                 if (showAi) _ContentCard(child: _SummarySection(article: a)),

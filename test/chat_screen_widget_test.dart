@@ -263,7 +263,12 @@ void main() {
             hostedAiCapabilitiesProvider.overrideWith(
               (ref) async => capabilities,
             ),
-            hostedAgentClientToolsCapabilitiesProvider.overrideWithValue(tools),
+            hostedAgentClientToolsCapabilitiesProvider.overrideWith(
+              (ref) => ref
+                  .watch(hostedAiCapabilitiesProvider)
+                  .valueOrNull
+                  ?.agentClientTools,
+            ),
             hostedAgentServiceProvider.overrideWithValue(
               HostedAgentService(
                 getSession: () => session,
@@ -285,11 +290,14 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      // The production agent provider watches capabilities before sending.
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ChatScreen)),
+      );
+      await container.read(hostedAiCapabilitiesProvider.future);
       await tester.enterText(find.byType(TextField), '请新建研究笔记');
       await tester.tap(find.byIcon(Icons.send_rounded));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(turns, [true]);
       expect(granted, [true]);
       expect(find.text('确认创建'), findsOneWidget);
