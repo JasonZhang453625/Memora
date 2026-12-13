@@ -241,12 +241,12 @@ jobs:
             --arg publishedAt "$PUBLISHED_AT" \
             --arg sha256 "$SHA256" \
             --arg serverUrl "https://api.memora.wang/downloads/android/releases/$TAG/Memora-$TAG.apk" \
-            --arg githubUrl "https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG/app-release.apk" \
+            --arg githubUrl "https://github.com/JasonZhang453625/memora/releases/download/$TAG/app-release.apk" \
             --argjson size "$SIZE" \
             --arg arm64Sha256 "$ARM64_SHA256" \
             --argjson arm64Size "$ARM64_SIZE" \
             --arg arm64ServerUrl "https://api.memora.wang/downloads/android/releases/$TAG/Memora-$TAG-arm64-v8a.apk" \
-            --arg arm64GithubUrl "https://github.com/${GITHUB_REPOSITORY}/releases/download/$TAG/app-arm64-v8a-release.apk" \
+            --arg arm64GithubUrl "https://github.com/JasonZhang453625/memora/releases/download/$TAG/app-arm64-v8a-release.apk" \
             --argjson releaseNotes "$RELEASE_NOTES" \
             '{schemaVersion: 1, platform: "android", channel: "stable", version: $version, versionCode: $versionCode, publishedAt: $publishedAt, size: $size, sha256: $sha256, releaseNotes: $releaseNotes, mandatory: false, serverUrl: $serverUrl, githubUrl: $githubUrl, abis: {"arm64-v8a": {size: $arm64Size, sha256: $arm64Sha256, serverUrl: $arm64ServerUrl, githubUrl: $arm64GithubUrl}}}' \
             > .release/latest.json
