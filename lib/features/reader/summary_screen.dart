@@ -143,6 +143,7 @@ class SummaryContent extends ConsumerWidget {
                 SelectableText(
                   a.title,
                   style: theme.textTheme.headlineSmall?.copyWith(
+                    fontSize: 22,
                     fontWeight: FontWeight.w800,
                     height: 1.35,
                   ),
@@ -454,19 +455,22 @@ class _NoteTextState extends ConsumerState<_NoteText> {
         else
           SelectableText(
             widget.text,
-            style: theme.textTheme.bodyLarge?.copyWith(height: 1.7),
+            style: _readingStyle(theme),
           ),
       ],
     );
   }
 }
 
+TextStyle? _readingStyle(ThemeData theme) =>
+    theme.textTheme.bodyLarge?.copyWith(fontSize: 15, height: 1.55);
+
 class _ReadingText extends StatelessWidget {
   final String data;
   const _ReadingText(this.data);
   @override
   Widget build(BuildContext context) {
-    final body = Theme.of(context).textTheme.bodyLarge?.copyWith(height: 1.7);
+    final body = _readingStyle(Theme.of(context));
     return MarkdownBody(
       data: data,
       selectable: true,

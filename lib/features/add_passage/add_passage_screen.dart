@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/services/note_importer.dart';
 import '../../data/models/source_platform.dart';
@@ -28,6 +29,8 @@ class AddArticleScreen extends ConsumerStatefulWidget {
   ConsumerState<AddArticleScreen> createState() => _AddArticleScreenState();
 }
 
+enum _SaveState { idle, saving, saved }
+
 class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
   final _formKey = GlobalKey<FormState>();
   final _urlController = TextEditingController();
@@ -40,7 +43,8 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
   SourcePlatform _detectedPlatform = SourcePlatform.web;
   String? _fetchedCoverUrl;
   bool _fetchingMetadata = false;
-  bool _saving = false;
+  _SaveState _saveState = _SaveState.idle;
+  bool get _saving => _saveState != _SaveState.idle;
   bool _expanded = false;
   bool _hasBody = false;
   final List<PlatformFile> _files = [];
@@ -115,6 +119,7 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
   }
 
   Future<void> _save() async {
+    if (_saving) return;
     if (!_formKey.currentState!.validate()) return;
     final body = _notesController.text;
     final url = cleanUrl(_urlController.text);
@@ -128,11 +133,10 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
       );
       return;
     }
-    if (_saving) return;
     final tag = _tagController.text.trim();
     if (tag.isNotEmpty && !_tags.contains(tag)) _tags = [..._tags, tag];
     _tagController.clear();
-    setState(() => _saving = true);
+    setState(() => _saveState = _SaveState.saving);
 
     try {
       final title = _titleController.text.trim();
@@ -158,15 +162,22 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
         ],
       );
       await notifier.add(article);
-      if (mounted) {
-        Navigator.of(context).pop();
-      }
     } catch (e) {
       if (!mounted) return;
+      setState(() => _saveState = _SaveState.idle);
       final s = ref.read(stringsProvider);
       showAppSnackBar(context, message: '${s.saveFailed}: $e');
-    } finally {
-      if (mounted) setState(() => _saving = false);
+      return;
+    }
+    if (!mounted) return;
+    unawaited(HapticFeedback.lightImpact());
+    setState(() => _saveState = _SaveState.saved);
+    if (MediaQuery.disableAnimationsOf(context)) _finishSave();
+  }
+
+  void _finishSave() {
+    if (ModalRoute.isCurrentOf(context) == true) {
+      Navigator.of(context).pop();
     }
   }
 
@@ -299,6 +310,10 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
         ? theme.colorScheme.onSurfaceVariant
         : const Color(0xff52617c);
     const cyan = Color(0xff00bff7);
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final detailsDuration = reducedMotion
+        ? Duration.zero
+        : Duration(milliseconds: _expanded ? 260 : 200);
     final hasUrl = _urlController.text.trim().isNotEmpty;
     final panel = BoxDecoration(
       color: dark
@@ -533,8 +548,10 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
                               color: Colors.transparent,
                               child: InkWell(
                                 borderRadius: BorderRadius.circular(19),
-                                onTap: () =>
-                                    setState(() => _expanded = !_expanded),
+                                onTap: () {
+                                  FocusScope.of(context).unfocus();
+                                  setState(() => _expanded = !_expanded);
+                                },
                                 child: Container(
                                   constraints: const BoxConstraints(
                                     minHeight: 54,
@@ -563,28 +580,56 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
                                           ),
                                         ),
                                       ),
-                                      if (!manual && !_expanded && !plainNote)
-                                        Text(
-                                          s.isChinese ? '自动整理' : 'Auto',
-                                          style: TextStyle(
-                                            fontSize: 14,
-                                            color: muted,
+                                      if (!manual && !plainNote)
+                                        AnimatedOpacity(
+                                          duration: detailsDuration,
+                                          opacity: _expanded ? 0 : 1,
+                                          child: Text(
+                                            s.isChinese ? '自动整理' : 'Auto',
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              color: muted,
+                                            ),
                                           ),
                                         ),
                                       const SizedBox(width: 6),
-                                      Icon(
-                                        _expanded
-                                            ? Icons.keyboard_arrow_up
-                                            : Icons.keyboard_arrow_down,
-                                        color: muted,
+                                      AnimatedRotation(
+                                        turns: _expanded ? .5 : 0,
+                                        duration: detailsDuration,
+                                        curve: Curves.easeInOutCubic,
+                                        child: Icon(
+                                          Icons.keyboard_arrow_down,
+                                          color: muted,
+                                        ),
                                       ),
                                     ],
                                   ),
                                 ),
                               ),
                             ),
-                            if (_expanded)
-                              Padding(
+                            TweenAnimationBuilder<double>(
+                              tween: Tween(end: _expanded ? 1.0 : 0.0),
+                              duration: detailsDuration,
+                              curve: Curves.easeInOutCubic,
+                              builder: (context, value, child) {
+                                if (value == 0 && !_expanded) {
+                                  return const SizedBox.shrink();
+                                }
+                                return ClipRect(
+                                  child: Align(
+                                    alignment: Alignment.topCenter,
+                                    heightFactor: value,
+                                    child: IgnorePointer(
+                                      ignoring: !_expanded,
+                                      child: Opacity(
+                                        opacity: value,
+                                        child: child,
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                              child: Padding(
                                 padding: const EdgeInsets.fromLTRB(
                                   14,
                                   8,
@@ -596,7 +641,7 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
                                     TextFormField(
                                       controller: _titleController,
                                       decoration: InputDecoration(
-                                        labelText: s.titleOptional,
+                                        labelText: s.title,
                                         hintText: _fetchingMetadata
                                             ? s.fetchingTitle
                                             : s.enterTitle,
@@ -629,6 +674,7 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
                                   ],
                                 ),
                               ),
+                            ),
                           ],
                         ),
                       ),
@@ -646,31 +692,113 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
               ),
               child: SizedBox(
                 width: double.infinity,
-                child: FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: cyan,
-                    foregroundColor: Colors.white,
-                    minimumSize: const Size(0, 52),
-                    shape: const StadiumBorder(),
-                    textStyle: theme.textTheme.titleMedium!.copyWith(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
+                child: GlassButton(
+                  material: GlassMaterial.tinted,
+                  tintColor: cyan,
+                  foregroundColor: const Color(0xff081e45),
+                  size: GlassButtonSize.xl,
+                  dimension:
+                      (MediaQuery.textScalerOf(context).scale(17) * 1.4 + 20)
+                          .clamp(54.0, double.infinity)
+                          .toDouble(),
+                  pull: false,
+                  swell: !reducedMotion,
+                  disabledOpacity: 1,
+                  padding: EdgeInsets.zero,
                   onPressed: _saving ? null : _save,
-                  icon: _saving
-                      ? const SizedBox.square(
-                          dimension: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.bookmark_border_rounded, size: 24),
-                  label: Text(s.saveArticle),
+                  child: _SaveFeedback(
+                    state: _saveState,
+                    onConfirmed: _finishSave,
+                  ),
                 ),
               ),
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+class _SaveFeedback extends ConsumerWidget {
+  final _SaveState state;
+  final VoidCallback onConfirmed;
+
+  const _SaveFeedback({required this.state, required this.onConfirmed});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final s = ref.watch(stringsProvider);
+    final saved = state == _SaveState.saved;
+    final label = switch (state) {
+      _SaveState.idle => s.saveArticle,
+      _SaveState.saving => s.saveAnswerSaving,
+      _SaveState.saved => s.isChinese ? '已保存' : 'Saved',
+    };
+    final content = Semantics(
+      liveRegion: state != _SaveState.idle,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            if (state == _SaveState.saving)
+              const SizedBox.square(
+                dimension: 24,
+                child: Padding(
+                  padding: EdgeInsets.all(2),
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Color(0xff081e45),
+                  ),
+                ),
+              )
+            else
+              Icon(
+                saved
+                    ? Icons.bookmark_added_rounded
+                    : Icons.bookmark_border_rounded,
+                size: 24,
+              ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!saved || MediaQuery.disableAnimationsOf(context)) return content;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0.0, end: 1.0),
+      duration: const Duration(milliseconds: 200),
+      onEnd: onConfirmed,
+      child: content,
+      builder: (context, progress, child) {
+        final spread = Curves.easeOutCubic.transform(progress);
+        return Stack(
+          fit: StackFit.expand,
+          alignment: Alignment.center,
+          children: [
+            FractionallySizedBox(
+              widthFactor: 0.18 + 0.82 * spread,
+              child: DecoratedBox(
+                decoration: ShapeDecoration(
+                  shape: const StadiumBorder(),
+                  color: Colors.white.withValues(alpha: 0.32 * (1 - progress)),
+                ),
+              ),
+            ),
+            Transform.scale(scale: 0.97 + 0.03 * spread, child: child),
+          ],
+        );
+      },
     );
   }
 }
@@ -848,7 +976,7 @@ class _FolderDropdown extends ConsumerWidget {
             Padding(
               padding: const EdgeInsets.only(left: 4, bottom: 6),
               child: Text(
-                s.folderOptional,
+                s.folder,
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   fontWeight: FontWeight.w600,
                   color: Theme.of(context).colorScheme.onSurfaceVariant,

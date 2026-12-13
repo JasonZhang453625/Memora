@@ -34,6 +34,7 @@ import 'package:memora/features/chat/chat_typing_indicator.dart';
 import 'package:memora/shared/providers/chat_providers.dart';
 import 'package:memora/shared/providers/pipeline_provider.dart';
 import 'package:memora/shared/providers/settings_providers.dart';
+import 'package:memora/shared/widgets/glass_toast.dart';
 import 'package:memora/shared/providers/passage_providers.dart';
 import 'package:memora/shared/providers/sync_providers.dart';
 import 'package:memora/shared/widgets/glass_surface.dart';
@@ -1554,16 +1555,16 @@ void main() {
 
     final exception = tester.takeException();
     expect(exception, isNull, reason: 'save flow must not throw');
-    // Any snackbar (success or failure) proves the save callback ran.
+    // Any toast (success or failure) proves the save callback ran.
     expect(
-      find.byType(SnackBar),
+      find.byType(GlassToastCard),
       findsWidgets,
-      reason: 'save must produce a snackbar',
+      reason: 'save must produce a toast',
     );
     final snackBarText = tester
         .widget<Text>(
           find.descendant(
-            of: find.byType(SnackBar),
+            of: find.byType(GlassToastCard),
             matching: find.byType(Text),
           ),
         )

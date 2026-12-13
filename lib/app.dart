@@ -7,6 +7,7 @@ import 'config/routes.dart';
 import 'shared/providers/locale_provider.dart';
 import 'shared/providers/ai_providers.dart';
 import 'shared/providers/settings_providers.dart';
+import 'shared/widgets/glass_toast.dart';
 import 'shared/widgets/auto_sync_host.dart';
 import 'shared/widgets/app_update_host.dart';
 import 'shared/widgets/agent_client_tool_host.dart';
@@ -89,9 +90,11 @@ class App extends ConsumerWidget {
                 textScaleFactor,
               ),
             ),
-            child: AgentClientToolHost(
-              child: ProcessingQueueHost(
-                child: AppUpdateHost(child: AutoSyncHost(child: child!)),
+            child: GlassToasterOverlay(
+              child: AgentClientToolHost(
+                child: ProcessingQueueHost(
+                  child: AppUpdateHost(child: AutoSyncHost(child: child!)),
+                ),
               ),
             ),
           ),

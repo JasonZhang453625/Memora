@@ -885,16 +885,7 @@ class RagConversationService {
         response: response,
         urls: webCandidates,
       );
-      final serverRunId = _agentRunId?.call();
-      final localSources = _agentLocalSources?.call() ?? const [];
-      final localCitationResolver = _resolveAgentLocalCitations;
-      final citedIds = serverRunId == null || localCitationResolver == null
-          ? const <String>[]
-          : await localCitationResolver(
-              runId: serverRunId,
-              answer: response,
-              sources: localSources,
-            );
+      final citedIds = await _localCitations(response);
       final effectiveMethod = citedIds.isNotEmpty && citedWebUrls.isNotEmpty
           ? 'hybrid'
           : citedIds.isNotEmpty
@@ -939,13 +930,19 @@ class RagConversationService {
     }
   }
 
-  /// Runs the bounded attachment prompt without client-side retrieval or web
-  /// prefetch. Hosted Pi runs still receive the user's web-search permission,
-  /// so the Agent can invoke its server-side tool when appropriate.
-  /// Hosted answers use the durable Pi Agent, including native image blocks;
-  /// BYOK answers remain direct model completions. This path deliberately
-  /// performs no query rewrite, local retrieval, web search, context packing,
-  /// or citation extraction.
+  Future<List<String>> _localCitations(String answer) async {
+    final runId = _agentRunId?.call();
+    final resolve = _resolveAgentLocalCitations;
+    if (runId == null || resolve == null) return const [];
+    return resolve(
+      runId: runId,
+      answer: answer,
+      sources: _agentLocalSources?.call() ?? const [],
+    );
+  }
+
+  /// Use typed attachments without client-side retrieval or web prefetch.
+  /// Combined hosted runs may still call device and web tools.
   Future<RagConversationResult> _askWithAttachments(
     RagConversationRequest request, {
     required String question,
@@ -1096,11 +1093,16 @@ class RagConversationService {
         response: response,
         urls: agentWebUrls,
       );
+      final citedIds = request.noteEditing
+          ? await _localCitations(response)
+          : const <String>[];
       await _writeLog(
         logId: logId,
         question: question,
         rewrittenQuery: question,
         method: method,
+        candidateIds: citedIds,
+        citedIds: citedIds,
         webCandidateUrls: agentWebUrls,
         webCitedUrls: citedWebUrls,
       );
@@ -1108,6 +1110,7 @@ class RagConversationService {
         outcome: RagConversationOutcome.answer,
         answer: response,
         rewrittenQuery: question,
+        citedIds: List.unmodifiable(citedIds),
         method: method,
         logId: logId,
         webUrls: List.unmodifiable(citedWebUrls),

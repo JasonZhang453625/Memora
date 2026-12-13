@@ -330,6 +330,31 @@ class GlassOptics {
     );
   }
 
+  /// Frosted notification toast (`OPTICS` in `glass-toast.tsx`).
+  factory GlassOptics.toast({required bool dark}) {
+    return GlassOptics(
+      bevel: 42.0,
+      refract: 28.0,
+      dispersion: 0.0,
+      bendCurve: 2.8,
+      bendDepth: 0.7,
+      frostBlur: 3.4,
+      tintCover: dark ? 0.62 : 0.68,
+      saturation: 1.5,
+      rim: dark ? 0.28 : 0.22,
+      topRefl: 0.0,
+      inner: 0.0,
+      caustic: 0.0,
+      shadowOpacity: dark ? 0.24 : 0.10,
+      shadowSoftness: 30.0,
+      shadowOffset: 10.0,
+      shadowFlush: true,
+      outlineColor: dark ? Colors.white : Colors.black,
+      outlineAlpha: dark ? 0.24 : 0.08,
+      outlineWidth: 0.6,
+    );
+  }
+
   /// Magnify while moving and settle without color fringing on the labels.
   factory GlassOptics.lens({required double press, required bool dark}) {
     final pc = press.clamp(0.0, 1.0);
@@ -906,6 +931,8 @@ class GlassButton extends StatefulWidget {
   final bool iconOnly;
   final bool pull;
   final bool swell;
+  /// Keep progress and confirmation labels legible while input is locked.
+  final double disabledOpacity;
   final double borderRadius;
   final EdgeInsetsGeometry? padding;
 
@@ -922,6 +949,7 @@ class GlassButton extends StatefulWidget {
     this.iconOnly = false,
     this.pull = true,
     this.swell = true,
+    this.disabledOpacity = 0.42,
     this.borderRadius = 999.0,
     this.padding,
   });
@@ -1236,8 +1264,8 @@ class _GlassButtonState extends State<GlassButton>
       child: surface,
     );
 
-    if (!_enabled) {
-      button = Opacity(opacity: 0.42, child: button);
+    if (!_enabled && widget.disabledOpacity < 1) {
+      button = Opacity(opacity: widget.disabledOpacity, child: button);
     }
 
     button = Semantics(

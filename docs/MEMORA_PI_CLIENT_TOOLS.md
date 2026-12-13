@@ -12,8 +12,8 @@ device-tool capabilities and sync protocol v3 are separate contracts.
 
 `rag_conversation_service.dart` prefers the structured Hosted chat stream. The
 prompt-asset description below applies to the legacy compatibility path, not
-the current v4 request body. Private history evidence or attachments disable
-web search in the v4 request. Model and tool availability must also pass
+the current v4 request body. Outside combined note runs, private history or attachments disable
+web search. Model and tool availability must also pass
 `hosted_ai_capabilities.dart` validation; this document does not prove current
 server capabilities or authenticated acceptance.
 
@@ -23,10 +23,13 @@ See [current implementation](CURRENT_STATUS.md) and [documentation index](README
 
 The v4 client checks the model's existing device-tool capability and the separate
 `agent.noteEditor` descriptor. It requires version 1 and exactly `read_note`,
-`list_note_folders` and `propose_note`. Eligible text turns automatically send
-`note_editing: true` with local knowledge enabled, web search disabled and no
-chat attachments. The ordinary wire format and clientTools descriptor stay
-unchanged. See [note review, storage and migration](NOTE_EDITOR.md).
+`list_note_folders` and `propose_note`. Eligible chats automatically send
+`note_editing: true` with local knowledge enabled. When
+`agent.combinedNoteTools` is true, attachments and note tools can coexist,
+and web search follows the chat setting even with private history. The model
+is instructed to use public search terms only. Older servers keep their
+existing restrictions. Device calls execute sequentially within a run.
+See [note review, storage and migration](NOTE_EDITOR.md).
 
 A read returns one bounded field and a run-scoped revision. An edit must carry
 a reference from this run and a matching revision. A proposal returns only
@@ -63,8 +66,8 @@ bound to the immutable `(ownerUserId, ownerDeviceId, runId)` tuple, so account
 or device switching cannot take over earlier work.
 
 Ordinary tools return bounded published memory evidence and omit personal note
-text and local identifiers. In a separately authorized editor run the user may
-share specific handwritten text, page snapshots, summaries, URLs, tags, folder
+text and local identifiers. In a chat with note tools the Agent can request
+specific handwritten text, page snapshots, summaries, URLs, tags, folder
 names and attachment counts with the hosted model. No tool exposes internal
 article identifiers, app file paths or attachment bytes as metadata.
 `article_ref` is random and run-scoped; it is removed before chat history, UI,

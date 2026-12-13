@@ -7,6 +7,7 @@ import '../../shared/providers/filter_providers.dart';
 import '../../shared/providers/folder_providers.dart';
 import '../../shared/providers/settings_providers.dart';
 import '../../shared/providers/sync_providers.dart';
+import '../../shared/utils/snackbar_helpers.dart';
 import '../../shared/widgets/glass_surface.dart';
 
 class SyncConflictsScreen extends ConsumerWidget {
@@ -144,15 +145,14 @@ class _ConflictCardState extends ConsumerState<_ConflictCard> {
       }
       widget.onResolved();
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(keepLocal ? '已保留本地版本' : '已使用云端版本')),
+        showAppSnackBar(
+          context,
+          message: keepLocal ? '已保留本地版本' : '已使用云端版本',
         );
       }
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('处理失败：$error')));
+        showAppSnackBar(context, message: '处理失败：$error');
       }
     } finally {
       if (mounted) setState(() => _working = false);

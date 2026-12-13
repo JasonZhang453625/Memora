@@ -1725,9 +1725,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           );
     }
     if (mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(friendlyMessage)));
+      showAppSnackBar(context, message: friendlyMessage);
     }
   }
 

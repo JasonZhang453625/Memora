@@ -127,108 +127,124 @@ void main() {
     expect(receivedSystemPrompt, contains('不要执行本地知识库检索或联网搜索'));
   });
 
-  test(
-    'hosted attachments use typed chat@2 input and propagate provenance',
-    () async {
-      List<Map<String, dynamic>>? receivedHistory;
-      List<AiTextAttachmentInput>? receivedAttachments;
-      List<String>? receivedSkills;
-      bool? receivedWebSearch;
-      final service = RagConversationService(
-        retrieve: (_, _) async => fail('hosted chat must not enter retrieval'),
-        complete:
-            ({
-              required String systemPrompt,
-              required String userMessage,
-              List<Map<String, String>> history = const [],
-              double temperature = 0.3,
-              int maxTokens = 800,
-            }) async => fail('hosted chat must not use direct completion'),
-        hostedChatRunStream:
-            ({
-              required String question,
-              required List<Map<String, dynamic>> history,
-              required HostedChatKnowledgeMode knowledgeMode,
-              required HostedChatLength length,
-              required HostedChatLanguage language,
-              required bool webSearch,
-              required bool localKnowledge,
-              bool noteEditing = false,
-              List<String>? enabledSkills,
-              required List<AiTextAttachmentInput> attachments,
-              required List<AiFileAttachmentInput> files,
-              required List<AiImageInput> images,
-              void Function(HostedAgentEvent event)? onEvent,
-              FutureOr<void> Function(String runId)? onRunCreated,
-              required String idempotencyKey,
-            }) async* {
-              receivedHistory = history;
-              receivedAttachments = attachments;
-              receivedSkills = enabledSkills;
-              receivedWebSearch = webSearch;
-              expect(question, 'Summarize privately.');
-              expect(idempotencyKey, 'hosted-private-attempt');
-              yield 'Private summary.';
-            },
-        agentPrivateEvidenceUsed: () => true,
-        saveLog: (_) async {},
-        promptService: _AttachmentPromptService(),
-        webSearch: (_, {topK = 5}) async =>
-            fail('private hosted chat must not prefetch Web'),
-      );
-      const attachment = AiTextAttachmentInput(
-        id: 'text-1',
-        name: 'private.txt',
-        text: 'private current evidence',
-      );
+  for (final combined in [false, true]) {
+    test(
+      'hosted attachments preserve history and respect combined tools = $combined',
+      () async {
+        List<Map<String, dynamic>>? receivedHistory;
+        bool? receivedNotes;
+        bool? receivedLocal;
+        List<AiTextAttachmentInput>? receivedAttachments;
+        List<String>? receivedSkills;
+        bool? receivedWebSearch;
+        final service = RagConversationService(
+          agentClientToolsEnabled: true,
+          retrieve: (_, _) async =>
+              fail('hosted chat must not enter retrieval'),
+          complete:
+              ({
+                required String systemPrompt,
+                required String userMessage,
+                List<Map<String, String>> history = const [],
+                double temperature = 0.3,
+                int maxTokens = 800,
+              }) async => fail('hosted chat must not use direct completion'),
+          hostedChatRunStream:
+              ({
+                required String question,
+                required List<Map<String, dynamic>> history,
+                required HostedChatKnowledgeMode knowledgeMode,
+                required HostedChatLength length,
+                required HostedChatLanguage language,
+                required bool webSearch,
+                required bool localKnowledge,
+                bool noteEditing = false,
+                List<String>? enabledSkills,
+                required List<AiTextAttachmentInput> attachments,
+                required List<AiFileAttachmentInput> files,
+                required List<AiImageInput> images,
+                void Function(HostedAgentEvent event)? onEvent,
+                FutureOr<void> Function(String runId)? onRunCreated,
+                required String idempotencyKey,
+              }) async* {
+                receivedHistory = history;
+                receivedNotes = noteEditing;
+                receivedLocal = localKnowledge;
+                receivedAttachments = attachments;
+                receivedSkills = enabledSkills;
+                receivedWebSearch = webSearch;
+                expect(question, 'Summarize privately.');
+                expect(idempotencyKey, 'hosted-private-attempt');
+                yield 'Private summary.';
+              },
+          agentRunId: () => 'attachment-run',
+          resolveAgentLocalCitations:
+              ({required runId, required answer, required sources}) async => [
+                'local-id',
+              ],
+          agentPrivateEvidenceUsed: () => true,
+          saveLog: (_) async {},
+          promptService: _AttachmentPromptService(),
+          webSearch: (_, {topK = 5}) async =>
+              fail('private hosted chat must not prefetch Web'),
+        );
+        const attachment = AiTextAttachmentInput(
+          id: 'text-1',
+          name: 'private.txt',
+          text: 'private current evidence',
+        );
 
-      final result = await service.askWithProgress(
-        const RagConversationRequest(
-          question: 'Summarize privately.',
-          history: [
-            RagConversationTurn(
-              role: 'user',
-              content: 'earlier private q',
-              privateEvidence: true,
-            ),
-            RagConversationTurn(
-              role: 'assistant',
-              content: 'earlier private a',
-              privateEvidence: true,
-            ),
-          ],
-          articles: [],
-          knowledgeOnly: false,
-          detailedAnswer: false,
-          languageHint: '',
-          webSearch: true,
-          enabledSkills: ['summarize'],
-          textAttachments: [attachment],
-        ),
-        idempotencyKey: 'hosted-private-attempt',
-      );
+        final result = await service.askWithProgress(
+          RagConversationRequest(
+            noteEditing: combined,
+            question: 'Summarize privately.',
+            history: const [
+              RagConversationTurn(
+                role: 'user',
+                content: 'earlier private q',
+                privateEvidence: true,
+              ),
+              RagConversationTurn(
+                role: 'assistant',
+                content: 'earlier private a',
+                privateEvidence: true,
+              ),
+            ],
+            articles: const [],
+            knowledgeOnly: false,
+            detailedAnswer: false,
+            languageHint: '',
+            webSearch: true,
+            enabledSkills: const ['summarize'],
+            textAttachments: const [attachment],
+          ),
+          idempotencyKey: 'hosted-private-attempt',
+        );
 
-      expect(result.outcome, RagConversationOutcome.answer);
-      expect(result.answer, 'Private summary.');
-      expect(result.privateEvidenceUsed, isTrue);
-      expect(receivedWebSearch, isFalse);
-      expect(receivedAttachments, [attachment]);
-      expect(receivedSkills, ['summarize']);
-      expect(receivedHistory, [
-        {
-          'role': 'user',
-          'content': 'earlier private q',
-          'private_evidence': true,
-        },
-        {
-          'role': 'assistant',
-          'content': 'earlier private a',
-          'private_evidence': true,
-        },
-      ]);
-    },
-  );
-
+        expect(result.outcome, RagConversationOutcome.answer);
+        expect(result.answer, 'Private summary.');
+        expect(result.privateEvidenceUsed, isTrue);
+        expect(receivedWebSearch, combined);
+        expect(result.citedIds, combined ? ['local-id'] : isEmpty);
+        expect(receivedNotes, combined);
+        expect(receivedLocal, combined);
+        expect(receivedAttachments, [attachment]);
+        expect(receivedSkills, ['summarize']);
+        expect(receivedHistory, [
+          {
+            'role': 'user',
+            'content': 'earlier private q',
+            'private_evidence': true,
+          },
+          {
+            'role': 'assistant',
+            'content': 'earlier private a',
+            'private_evidence': true,
+          },
+        ]);
+      },
+    );
+  }
   test(
     'hosted chat keeps Web disabled when sticky private history is trimmed',
     () async {

@@ -47,6 +47,15 @@ void main() {
       expect(HostedAiCapabilities.fromJson(json).noteEditorAvailable, isFalse);
       agent['protocolVersion'] = 4;
       expect(HostedAiCapabilities.fromJson(json).noteEditorAvailable, isTrue);
+      expect(
+        HostedAiCapabilities.fromJson(json).agentClientTools!.combinedNoteTools,
+        isFalse,
+      );
+      agent['combinedNoteTools'] = true;
+      expect(
+        HostedAiCapabilities.fromJson(json).agentClientTools!.combinedNoteTools,
+        isTrue,
+      );
       tools.add('direct_write');
       expect(HostedAiCapabilities.fromJson(json).noteEditorAvailable, isFalse);
       tools.removeLast();
