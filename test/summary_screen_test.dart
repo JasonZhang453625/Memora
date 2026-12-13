@@ -264,10 +264,18 @@ void main() {
         tester.getTopLeft(find.text('我的笔记')).dy,
         lessThan(tester.getTopLeft(find.text('链接内容总结')).dy),
       );
-      expect(find.text(note.notes), findsNothing);
-      await tester.tap(find.text('原始文字'));
-      await tester.pumpAndSettle();
-      expect(find.text(note.notes), findsOneWidget);
+      expect(find.text('原始文字'), findsNothing);
+      final noteIcon = tester.widget<Icon>(
+        find.byIcon(Icons.edit_note_rounded),
+      );
+      expect(noteIcon.color, ThemeData.dark().colorScheme.primary);
+      final tagContainer = tester.widget<Container>(
+        find.ancestor(
+          of: find.text('科研'),
+          matching: find.byType(Container),
+        ).first,
+      );
+      expect((tagContainer.decoration as BoxDecoration?)?.border, isNotNull);
       expect(find.text('记忆详情'), findsOneWidget);
       expect(find.byIcon(Icons.delete_outline_rounded), findsOneWidget);
       await tester.tap(find.byTooltip('删除'));

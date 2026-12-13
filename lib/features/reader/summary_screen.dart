@@ -81,6 +81,19 @@ class _SummaryScreenState extends ConsumerState<SummaryScreen>
     setState(() => _editor = session);
   }
 
+  Future<void> _waitForKeyboardDismiss() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (!mounted || MediaQuery.viewInsetsOf(context).bottom <= 0) return;
+    final deadline = DateTime.now().add(const Duration(milliseconds: 350));
+    while (mounted &&
+        MediaQuery.viewInsetsOf(context).bottom > 0 &&
+        DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 16));
+    }
+    if (!mounted) return;
+    await Future<void>.delayed(const Duration(milliseconds: 16));
+  }
+
   Future<void> _finish() async {
     final editor = _editor;
     if (editor == null || _finishing) return;
@@ -95,6 +108,8 @@ class _SummaryScreenState extends ConsumerState<SummaryScreen>
         return;
       }
       editor.flushDraft();
+      await _waitForKeyboardDismiss();
+      if (!mounted) return;
       final retryQueue = editor.queueOnly;
       final save = await showDialog<bool>(
         context: context,
@@ -436,7 +451,7 @@ class SummaryContent extends ConsumerWidget {
       top: false,
       child: SingleChildScrollView(
         key: ValueKey(a.id),
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 40),
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
         child: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 680),
@@ -451,7 +466,7 @@ class SummaryContent extends ConsumerWidget {
                     height: 1.35,
                   ),
                 ),
-                const SizedBox(height: 10),
+                SizedBox(height: a.hasSourceLink ? 2 : 6),
                 Row(
                   children: [
                     if (a.hasSourceLink)
@@ -470,7 +485,7 @@ class SummaryContent extends ConsumerWidget {
                           child: Tooltip(
                             message: a.url,
                             child: ConstrainedBox(
-                              constraints: const BoxConstraints(minHeight: 48),
+                              constraints: const BoxConstraints(minHeight: 36),
                               child: Row(
                                 children: [
                                   Icon(
@@ -510,7 +525,7 @@ class SummaryContent extends ConsumerWidget {
                     ),
                   ],
                 ),
-                SizedBox(height: a.hasSourceLink ? 4 : 12),
+                SizedBox(height: a.hasSourceLink ? 4 : 8),
                 if (editor != null)
                   _ContentCard(
                     child: _BodyField(
@@ -533,10 +548,10 @@ class SummaryContent extends ConsumerWidget {
                     ),
                   ),
                 if ((hasNotes || editor != null) && showAi)
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 12),
                 if (showAi) _ContentCard(child: _SummarySection(article: a)),
                 if (tags.isNotEmpty) ...[
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 12),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -552,6 +567,13 @@ class SummaryContent extends ConsumerWidget {
                                 ? Colors.white.withValues(alpha: 0.08)
                                 : const Color(0xFFF2F6F9),
                             borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: theme.brightness == Brightness.dark
+                                  ? Colors.white.withValues(alpha: 0.18)
+                                  : theme.colorScheme.outline.withValues(
+                                      alpha: 0.5,
+                                    ),
+                            ),
                           ),
                           child: Text(
                             tag,
@@ -586,7 +608,7 @@ class _ContentCard extends StatelessWidget {
       elevation: 0,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
+        padding: const EdgeInsets.fromLTRB(18, 12, 18, 16),
         child: child,
       ),
     );
@@ -738,15 +760,6 @@ class _BodyField extends ConsumerWidget {
           listenable: editor,
           builder: (context, _) {
             final issue = editor.issue;
-            final label = issue != null
-                ? _issueLabel(issue, zh)
-                : editor.draftFailed
-                ? (zh ? '草稿暂存失败' : 'Draft storage failed')
-                : editor.draftSaved
-                ? (zh ? '本机草稿' : 'Local draft')
-                : editor.dirty
-                ? (zh ? '编辑中' : 'Editing')
-                : '';
             return Row(
               children: [
                 Icon(
@@ -763,20 +776,6 @@ class _BodyField extends ConsumerWidget {
                     ),
                   ),
                 ),
-                if (label.isNotEmpty)
-                  Flexible(
-                    child: Align(
-                      alignment: AlignmentDirectional.centerEnd,
-                      child: Text(
-                        label,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: issue != null || editor.draftFailed
-                              ? theme.colorScheme.error
-                              : theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ),
                 if (issue != null)
                   TextButton(
                     onPressed: finishing ? null : onResolve,
@@ -786,7 +785,7 @@ class _BodyField extends ConsumerWidget {
             );
           },
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
         TextField(
           key: const ValueKey('note-body-field'),
           controller: editor.controller,
@@ -812,35 +811,35 @@ class _BodyField extends ConsumerWidget {
   }
 }
 
-class _NoteText extends ConsumerStatefulWidget {
+class _NoteText extends ConsumerWidget {
   final String text;
-
   final VoidCallback onEdit;
-  const _NoteText({required this.text, required this.onEdit});
-  @override
-  ConsumerState<_NoteText> createState() => _NoteTextState();
-}
 
-class _NoteTextState extends ConsumerState<_NoteText> {
-  bool raw = false;
+  const _NoteText({required this.text, required this.onEdit});
+
   static final markdown = RegExp(
     r'^(?:#{1,6} |[-*+] |\d+\. |~~~|```|> )',
     multiLine: true,
   );
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final zh = ref.watch(stringsProvider).isChinese;
-    final formatted = markdown.hasMatch(widget.text);
+    final formatted = markdown.hasMatch(text);
     final theme = Theme.of(context);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: widget.onEdit,
+      onTap: onEdit,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [
-              const Icon(Icons.edit_note_rounded, size: 22),
+              Icon(
+                Icons.edit_note_rounded,
+                size: 22,
+                color: theme.colorScheme.primary,
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -850,27 +849,15 @@ class _NoteTextState extends ConsumerState<_NoteText> {
                   ),
                 ),
               ),
-              if (formatted)
-                TextButton(
-                  style: TextButton.styleFrom(
-                    foregroundColor: theme.colorScheme.onSurfaceVariant,
-                  ),
-                  onPressed: () => setState(() => raw = !raw),
-                  child: Text(
-                    raw
-                        ? (zh ? '排版阅读' : 'Preview')
-                        : (zh ? '原始文字' : 'Plain text'),
-                  ),
-                ),
             ],
           ),
-          const SizedBox(height: 8),
-          if (formatted && !raw)
-            IgnorePointer(child: _ReadingText(widget.text))
+          const SizedBox(height: 6),
+          if (formatted)
+            IgnorePointer(child: _ReadingText(text))
           else
             SelectableText(
-              widget.text,
-              onTap: widget.onEdit,
+              text,
+              onTap: onEdit,
               style: _readingStyle(theme),
             ),
         ],
@@ -996,12 +983,12 @@ class _SummarySectionState extends ConsumerState<_SummarySection> {
               ),
           ],
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 8),
         if (summary.isNotEmpty) ...[
           _ReadingText(summary),
           if (generated != null)
             Padding(
-              padding: const EdgeInsets.only(top: 16),
+              padding: const EdgeInsets.only(top: 12),
               child: Text(
                 '${s.aiMemoryGeneratedAt} · ${formatDateTime(generated.toLocal())}',
                 style: theme.textTheme.bodySmall,

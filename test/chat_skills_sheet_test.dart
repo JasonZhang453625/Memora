@@ -51,6 +51,19 @@ void main() {
     }
     expect(find.byKey(const ValueKey('chat-skill-office')), findsOneWidget);
     expect(find.byKey(const ValueKey('chat-skill-writing')), findsOneWidget);
+    expect(find.byIcon(Icons.description_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.edit_note_rounded), findsOneWidget);
+    // Description is hidden in the list and shown only via the detail arrow.
+    expect(find.textContaining('PDF、Word 与 Excel'), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('chat-skill-info-office')));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.textContaining('PDF、Word 与 Excel'), findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+
     await tester.tap(find.byKey(const ValueKey('chat-skill-office')));
     await tester.pumpAndSettle();
     expect(selected?.name, 'office');
