@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:go_router/go_router.dart';
+import '../../data/models/article_attachment.dart';
 import '../../data/models/passage.dart';
 import '../../config/routes.dart';
 import '../../shared/providers/locale_provider.dart';
@@ -34,16 +35,15 @@ class SummaryScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(a.source.displayName, style: const TextStyle(fontSize: 16)),
+        centerTitle: false,
+        titleSpacing: 4,
+        title: Text(
+          s.articleDetails,
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
         actions: [
-          if (a.hasSourceLink)
-            IconButton(
-              icon: const Icon(Icons.open_in_browser_rounded),
-              tooltip: s.openInBrowser,
-              onPressed: () {
-                context.push(AppRoutes.readerWithId(a.id), extra: a);
-              },
-            ),
+          NoteAttachmentsButton(article: a),
+          EditNoteButton(article: a),
           IconButton(
             icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
             tooltip: s.delete,
@@ -95,7 +95,7 @@ class SummaryContent extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+
     final s = ref.watch(stringsProvider);
 
     final articlesAsync = ref.watch(articlesProvider);
@@ -104,7 +104,7 @@ class SummaryContent extends ConsumerWidget {
       orElse: () => null,
     );
     final a = (latest ?? article).unified();
-    final generatedAt = a.memory?.generation?.generatedAt;
+
     final regeneratingTags =
         ref.watch(
           summaryRegenerationProvider.select((ids) => ids.contains(article.id)),
@@ -116,269 +116,378 @@ class SummaryContent extends ConsumerWidget {
           )
         : const <String>[];
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Title
-          Text(
-            a.title,
-            style: theme.textTheme.headlineSmall?.copyWith(
-              fontWeight: FontWeight.w800,
-              height: 1.3,
-            ),
-          ),
-
-          const SizedBox(height: 24),
-
-          // Summary section
-          if (a.hasSummary ||
-              a.hasSummarySource ||
-              a.processingStatus != ProcessingStatus.completed)
-            _SummarySection(article: a, theme: theme, isDark: isDark),
-
-          const SizedBox(height: 16),
-
-          // Tags — merge with the current list so a newly generated summary
-          // (whose tags may not be in this screen's article snapshot yet)
-          // never loses the tags the user just saw.
-          if (a.tags.isNotEmpty || regeneratingTags.isNotEmpty) ...[
-            if (regeneratingTags.isNotEmpty) ...[
-              Text(
-                s.tags,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
+    final tags = {...a.tags, ...regeneratingTags};
+    final hasNotes = a.notes.trim().isNotEmpty;
+    final showAi =
+        a.hasSummary ||
+        a.hasSummarySource ||
+        a.processingStatus != ProcessingStatus.completed;
+    final muted = theme.colorScheme.onSurface.withValues(alpha: 0.7);
+    final accent = Color.lerp(
+      theme.colorScheme.primary,
+      theme.colorScheme.onSurface,
+      0.42,
+    )!;
+    final zh = s.isChinese;
+    return SafeArea(
+      top: false,
+      child: SingleChildScrollView(
+        key: ValueKey(a.id),
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 40),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 680),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SelectableText(
+                  a.title,
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    height: 1.35,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              _TagsWrap(tags: regeneratingTags, theme: theme, isDark: isDark),
-              const SizedBox(height: 16),
-            ],
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: a.tags
-                  .map(
-                    (tag) => Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    if (a.hasSourceLink)
+                      Expanded(
+                        child: InkWell(
+                          onTap: () => context.push(
+                            AppRoutes.readerWithId(a.id),
+                            extra: a,
+                          ),
+                          onLongPress: () async {
+                            await Clipboard.setData(ClipboardData(text: a.url));
+                            if (context.mounted) {
+                              showAppSnackBar(context, message: s.urlCopied);
+                            }
+                          },
+                          child: Tooltip(
+                            message: a.url,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(minHeight: 48),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.link_rounded,
+                                    color: accent,
+                                    size: 20,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      Uri.tryParse(a.url)?.host ?? a.url,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.labelLarge
+                                          ?.copyWith(color: accent),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Icon(
+                                    Icons.north_east_rounded,
+                                    size: 16,
+                                    color: accent,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
-                      decoration: BoxDecoration(
-                        color: isDark
-                            ? Colors.white.withValues(alpha: 0.08)
-                            : const Color(0xFFF2F6F9),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
+                    Expanded(
                       child: Text(
-                        tag,
+                        formatDateTime(a.createdAt.toLocal()),
+                        textAlign: TextAlign.end,
                         style: theme.textTheme.bodySmall?.copyWith(
-                          fontWeight: FontWeight.w600,
+                          color: muted,
                         ),
                       ),
                     ),
-                  )
-                  .toList(),
-            ),
-            const SizedBox(height: 16),
-          ],
-
-          if (a.notes.isNotEmpty) ...[
-            Text(
-              s.isChinese ? '笔记正文' : 'Note text',
-              style: theme.textTheme.titleSmall,
-            ),
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? Colors.white.withValues(alpha: 0.05)
-                    : const Color(0xFFF8FAFB),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: SelectableText(
-                a.notes,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: isDark ? Colors.white70 : const Color(0xFF4A6B7C),
+                  ],
                 ),
-              ),
-            ),
-            const SizedBox(height: 16),
-          ],
-
-          if (a.originalText.isNotEmpty)
-            ExpansionTile(
-              tilePadding: EdgeInsets.zero,
-              title: Text(s.isChinese ? '保存的原文' : 'Saved original'),
-              children: [
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: SelectableText(a.originalText),
-                ),
+                const SizedBox(height: 20),
+                if (hasNotes) _ContentCard(child: _NoteText(text: a.notes)),
+                if (hasNotes && showAi) const SizedBox(height: 16),
+                if (showAi) _ContentCard(child: _SummarySection(article: a)),
+                if (!hasNotes && !showAi)
+                  Text(
+                    zh
+                        ? '暂无正文，点击上方铅笔添加笔记。'
+                        : 'Use the pencil above to add a note.',
+                  ),
+                if (tags.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final tag in tags)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: theme.brightness == Brightness.dark
+                                ? Colors.white.withValues(alpha: 0.08)
+                                : const Color(0xFFF2F6F9),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            tag,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+                if (a.hasSourceLink) ...[
+                  const SizedBox(height: 24),
+                  FilledButton.icon(
+                    onPressed: () =>
+                        context.push(AppRoutes.readerWithId(a.id), extra: a),
+                    icon: const Icon(Icons.chrome_reader_mode_rounded),
+                    label: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: Text(s.readOriginal),
+                    ),
+                  ),
+                ],
               ],
             ),
-          if (a.attachments.isNotEmpty) ...[
-            Text(
-              s.isChinese ? '附件' : 'Attachments',
-              style: theme.textTheme.titleSmall,
-            ),
-            for (final file in a.attachments)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(
-                  file.isImage
-                      ? Icons.image_outlined
-                      : Icons.description_outlined,
-                ),
-                title: Text(
-                  file.originalFileName,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => ReaderScreen(
-                      article: a.copyWith(
-                        url: '',
-                        title: file.originalFileName,
-                        attachments: [file],
-                        localFilePath: file.localPath,
-                        localMimeType: file.mimeType,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            const SizedBox(height: 12),
-          ],
-          if (a.hasSourceLink) ...[
-            Semantics(
-              button: true,
-              label: a.url,
-              hint: s.urlCopied,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onLongPress: () async {
-                  await Clipboard.setData(ClipboardData(text: a.url));
-                  if (!context.mounted) return;
-                  showAppSnackBar(context, message: s.urlCopied);
-                },
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.04)
-                        : const Color(0xFFF2F6F9),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Text(
-                    a.url,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: isDark ? Colors.white38 : const Color(0xFF98ADB8),
-                    ),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ),
-            ),
-
-            const SizedBox(height: 12),
-          ],
-
-          Text(
-            '${s.memoryAddedAt}: ${formatDateTime(a.createdAt)}',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: isDark ? Colors.white54 : const Color(0xFF728895),
-            ),
           ),
-          const SizedBox(height: 4),
-          if (a.hasSummary)
-            Text(
-              '${s.aiMemoryGeneratedAt}: '
-              '${generatedAt == null ? s.noGenerationRecord : formatDateTime(generatedAt.toLocal())}',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: isDark ? Colors.white54 : const Color(0xFF728895),
-              ),
-            ),
-
-          const SizedBox(height: 24),
-
-          if (a.hasSourceLink)
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: () {
-                  context.push(AppRoutes.readerWithId(a.id), extra: a);
-                },
-                icon: const Icon(Icons.chrome_reader_mode_rounded),
-                label: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Text(s.readOriginal),
-                ),
-              ),
-            ),
-
-          const SizedBox(height: 24),
-        ],
+        ),
       ),
     );
   }
 }
 
-class _TagsWrap extends StatelessWidget {
-  final List<String> tags;
-  final ThemeData theme;
-  final bool isDark;
+class _ContentCard extends StatelessWidget {
+  const _ContentCard({required this.child});
 
-  const _TagsWrap({
-    required this.tags,
-    required this.theme,
-    required this.isDark,
-  });
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: tags
-          .map(
-            (tag) => Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? Colors.white.withValues(alpha: 0.08)
-                    : const Color(0xFFF2F6F9),
-                borderRadius: BorderRadius.circular(999),
+    final theme = Theme.of(context);
+    return Card(
+      margin: EdgeInsets.zero,
+      color: theme.cardTheme.color ?? theme.colorScheme.surface,
+      elevation: 0,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
+        child: child,
+      ),
+    );
+  }
+}
+
+class NoteAttachmentsButton extends ConsumerWidget {
+  final Article article;
+  const NoteAttachmentsButton({super.key, required this.article});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final files = article.attachments;
+    if (files.isEmpty) return const SizedBox.shrink();
+    final zh = ref.watch(stringsProvider).isChinese;
+    final label = zh ? '附件' : 'Attachments';
+    final colors = Theme.of(context).colorScheme;
+    return IconButton(
+      tooltip: '$label (${files.length})',
+      icon: Badge.count(
+        count: files.length,
+        backgroundColor: colors.onSurface,
+        textColor: colors.surface,
+        child: const Icon(Icons.attach_file_rounded),
+      ),
+      onPressed: () async {
+        final file = await showModalBottomSheet<ArticleAttachment>(
+          context: context,
+          useSafeArea: true,
+          showDragHandle: true,
+          isScrollControlled: true,
+          builder: (sheet) {
+            final theme = Theme.of(sheet);
+            return SafeArea(
+              top: false,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(sheet).height * 0.65,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                      child: Text(
+                        '$label (${files.length})',
+                        style: theme.textTheme.titleLarge,
+                      ),
+                    ),
+                    Flexible(
+                      child: ListView.builder(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.only(bottom: 16),
+                        itemCount: files.length,
+                        itemBuilder: (_, index) {
+                          final item = files[index];
+                          final icon = item.isImage
+                              ? Icons.image_outlined
+                              : switch (item.mimeType) {
+                                  'application/pdf' =>
+                                    Icons.picture_as_pdf_outlined,
+                                  'text/markdown' => Icons.code_rounded,
+                                  _ => Icons.description_outlined,
+                                };
+                          return ListTile(
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 20,
+                            ),
+                            leading: Icon(icon),
+                            title: Text(
+                              item.originalFileName,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            trailing: const Icon(Icons.chevron_right_rounded),
+                            onTap: () => Navigator.pop(sheet, item),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
               ),
+            );
+          },
+        );
+        if (file == null || !context.mounted) return;
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ReaderScreen(
+              article: article.copyWith(
+                url: '',
+                title: file.originalFileName,
+                attachments: [file],
+                localFilePath: file.localPath,
+                localMimeType: file.mimeType,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class EditNoteButton extends ConsumerWidget {
+  final Article article;
+  const EditNoteButton({super.key, required this.article});
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => IconButton(
+    tooltip: ref.watch(stringsProvider).isChinese ? '编辑笔记' : 'Edit note',
+    icon: const Icon(Icons.edit_outlined),
+    onPressed: () => context.push(
+      AppRoutes.detailWithId(article.id),
+      extra: article.unified(),
+    ),
+  );
+}
+
+class _NoteText extends ConsumerStatefulWidget {
+  final String text;
+
+  const _NoteText({required this.text});
+  @override
+  ConsumerState<_NoteText> createState() => _NoteTextState();
+}
+
+class _NoteTextState extends ConsumerState<_NoteText> {
+  bool raw = false;
+  static final markdown = RegExp(
+    r'^(?:#{1,6} |[-*+] |\d+\. |~~~|```|> )',
+    multiLine: true,
+  );
+  @override
+  Widget build(BuildContext context) {
+    final zh = ref.watch(stringsProvider).isChinese;
+    final formatted = markdown.hasMatch(widget.text);
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            const Icon(Icons.edit_note_rounded, size: 22),
+            const SizedBox(width: 8),
+            Expanded(
               child: Text(
-                tag,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  fontWeight: FontWeight.w600,
+                zh ? '我的笔记' : 'My note',
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.bold,
                 ),
               ),
             ),
-          )
-          .toList(),
+            if (formatted)
+              TextButton(
+                style: TextButton.styleFrom(
+                  foregroundColor: theme.colorScheme.onSurfaceVariant,
+                ),
+                onPressed: () => setState(() => raw = !raw),
+                child: Text(
+                  raw
+                      ? (zh ? '排版阅读' : 'Preview')
+                      : (zh ? '原始文字' : 'Plain text'),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (formatted && !raw)
+          _ReadingText(widget.text)
+        else
+          SelectableText(
+            widget.text,
+            style: theme.textTheme.bodyLarge?.copyWith(height: 1.7),
+          ),
+      ],
+    );
+  }
+}
+
+class _ReadingText extends StatelessWidget {
+  final String data;
+  const _ReadingText(this.data);
+  @override
+  Widget build(BuildContext context) {
+    final body = Theme.of(context).textTheme.bodyLarge?.copyWith(height: 1.7);
+    return MarkdownBody(
+      data: data,
+      selectable: true,
+      softLineBreak: true,
+      // Reading a note must not fetch remote images or access file URLs.
+      sizedImageBuilder: (image) => Text(image.alt ?? image.uri.toString()),
+      styleSheet: MarkdownStyleSheet(
+        p: body,
+        listBullet: body,
+        strong: body?.copyWith(fontWeight: FontWeight.bold),
+        blockSpacing: 14,
+        listIndent: 24,
+      ),
     );
   }
 }
 
 class _SummarySection extends ConsumerStatefulWidget {
   final Article article;
-  final ThemeData theme;
-  final bool isDark;
 
-  const _SummarySection({
-    required this.article,
-    required this.theme,
-    required this.isDark,
-  });
+  const _SummarySection({required this.article});
 
   @override
   ConsumerState<_SummarySection> createState() => _SummarySectionState();
@@ -414,8 +523,8 @@ class _SummarySectionState extends ConsumerState<_SummarySection> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = widget.theme;
-    final isDark = widget.isDark;
+    final theme = Theme.of(context);
+
     final summary = widget.article.displayMemoryMarkdown;
     final aiConfigured = ref.watch(summaryAiGatewayProvider) != null;
     final s = ref.watch(stringsProvider);
@@ -428,182 +537,70 @@ class _SummarySectionState extends ConsumerState<_SummarySection> {
         widget.article.processingStatus == ProcessingStatus.processing;
     final regenerating = _isRegenerating() || pipelineGenerating;
 
-    if (summary.isEmpty) {
-      return Container(
-        width: double.infinity,
-        padding: const EdgeInsets.all(18),
-        decoration: BoxDecoration(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.04)
-              : const Color(0xFFF8FAFB),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: isDark
-                ? Colors.white.withValues(alpha: 0.08)
-                : const Color(0xFFE8EEF2),
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    final generated =
+        widget.article.memory?.generation?.generatedAt ??
+        widget.article.lastProcessedAt;
+    final zh = s.isChinese;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
           children: [
-            Row(
-              children: [
-                Icon(
-                  Icons.auto_awesome_rounded,
-                  size: 20,
-                  color: isDark ? Colors.white38 : const Color(0xFF98ADB8),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    aiConfigured
-                        ? s.aiSummaryNotGenerated
-                        : s.aiSummaryNotAvailable,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: isDark ? Colors.white38 : const Color(0xFF98ADB8),
-                    ),
-                  ),
-                ),
-              ],
+            Icon(
+              Icons.auto_awesome_rounded,
+              size: 19,
+              color: theme.colorScheme.primary,
             ),
-            if (aiConfigured) ...[
-              const SizedBox(height: 14),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: regenerating ? null : _regenerate,
-                  icon: regenerating
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.auto_awesome_rounded, size: 18),
-                  label: Text(
-                    regenerating ? s.generatingSummary : s.generateSummary,
-                  ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                zh ? '链接内容总结' : 'Link summary',
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.bold,
                 ),
               ),
-            ],
+            ),
+            if (summary.isNotEmpty && regenerating)
+              const SizedBox.square(
+                dimension: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            else if (summary.isNotEmpty &&
+                aiConfigured &&
+                widget.article.hasSummarySource)
+              IconButton(
+                tooltip: zh ? '重新生成总结' : 'Regenerate summary',
+                onPressed: _regenerate,
+                icon: const Icon(Icons.refresh_rounded),
+              ),
           ],
         ),
-      );
-    }
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: isDark
-            ? Colors.white.withValues(alpha: 0.04)
-            : const Color(0xFFF8FAFB),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.08)
-              : const Color(0xFFE8EEF2),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                Icons.auto_awesome_rounded,
-                size: 18,
-                color: theme.colorScheme.primary,
-              ),
-              const SizedBox(width: 8),
-              Text(
-                s.memoryLabelAi,
-                style: theme.textTheme.labelLarge?.copyWith(
-                  color: theme.colorScheme.primary,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              if (widget.article.lastProcessedAt != null) ...[
-                const SizedBox(width: 8),
-                Text(
-                  formatRelative(widget.article.lastProcessedAt!),
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.primary.withValues(alpha: 0.65),
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ],
-              const Spacer(),
-              if (aiConfigured && widget.article.hasSummarySource)
-                InkWell(
-                  borderRadius: BorderRadius.circular(16),
-                  onTap: regenerating ? null : _regenerate,
-                  child: Padding(
-                    padding: const EdgeInsets.all(4),
-                    child: regenerating
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : Icon(
-                            Icons.refresh_rounded,
-                            size: 18,
-                            color: theme.colorScheme.primary.withValues(
-                              alpha: 0.6,
-                            ),
-                          ),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          MarkdownBody(
-            data: summary,
-            selectable: true,
-            styleSheet: MarkdownStyleSheet(
-              pPadding: const EdgeInsets.only(bottom: 4),
-              p: theme.textTheme.bodyLarge?.copyWith(fontSize: 17, height: 1.4),
-              strong: theme.textTheme.bodyLarge?.copyWith(
-                fontSize: 17,
-                height: 1.4,
-                fontWeight: FontWeight.w700,
-              ),
-              em: theme.textTheme.bodyLarge?.copyWith(
-                fontSize: 17,
-                height: 1.4,
-                fontStyle: FontStyle.italic,
-              ),
-              listBullet: theme.textTheme.bodyLarge?.copyWith(
-                fontSize: 17,
-                height: 1.4,
+        const SizedBox(height: 12),
+        if (summary.isNotEmpty) ...[
+          _ReadingText(summary),
+          if (generated != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 16),
+              child: Text(
+                '${s.aiMemoryGeneratedAt} · ${formatDateTime(generated.toLocal())}',
+                style: theme.textTheme.bodySmall,
               ),
             ),
-          ),
-          if (widget.article.imageUnderstanding != null) ...[
-            const SizedBox(height: 12),
-            const Divider(),
-            ExpansionTile(
-              tilePadding: EdgeInsets.zero,
-              childrenPadding: const EdgeInsets.only(bottom: 8),
-              title: Text(
-                s.imageTranscriptionFullText,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              children: [
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: MarkdownBody(
-                    data: widget.article.imageUnderstanding!.combinedMarkdown,
-                    selectable: true,
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ],
-      ),
+        ] else if (regenerating ||
+            aiConfigured && widget.article.hasSummarySource)
+          OutlinedButton.icon(
+            onPressed: regenerating ? null : _regenerate,
+            icon: regenerating
+                ? const SizedBox.square(
+                    dimension: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.auto_awesome_rounded),
+            label: Text(regenerating ? s.generatingSummary : s.generateSummary),
+          )
+        else
+          Text(s.aiSummaryNotAvailable),
+      ],
     );
   }
 }

@@ -9,14 +9,12 @@ import '../../../shared/widgets/source_icon.dart';
 class ArticleCard extends StatelessWidget {
   final Article article;
   final VoidCallback onTap;
-  final VoidCallback onInfoTap;
   final bool isSelected;
 
   const ArticleCard({
     super.key,
     required this.article,
     required this.onTap,
-    required this.onInfoTap,
     this.isSelected = false,
   });
 
@@ -123,26 +121,6 @@ class ArticleCard extends StatelessWidget {
                       child: _coverThumb(article),
                     ),
                   ],
-                  const SizedBox(width: 8),
-                  IconButton(
-                    icon: const Icon(Icons.arrow_outward_rounded, size: 18),
-                    onPressed: onInfoTap,
-                    tooltip: 'View details',
-                    // Visual button stays 34x34, but `padded` keeps the
-                    // interactive tap target at the 48x48 accessibility minimum.
-                    style: IconButton.styleFrom(
-                      minimumSize: const Size(34, 34),
-                      maximumSize: const Size(34, 34),
-                      padding: EdgeInsets.zero,
-                      tapTargetSize: MaterialTapTargetSize.padded,
-                      backgroundColor: isDark
-                          ? Colors.white.withValues(alpha: 0.08)
-                          : const Color(0xFFF2F6F9),
-                      foregroundColor: isDark
-                          ? Colors.white70
-                          : const Color(0xFF284457),
-                    ),
-                  ),
                 ],
               ),
             ),

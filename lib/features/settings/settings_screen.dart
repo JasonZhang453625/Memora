@@ -8,6 +8,7 @@ import '../../shared/providers/app_update_provider.dart';
 import '../../shared/providers/locale_provider.dart';
 import '../../shared/providers/settings_providers.dart';
 import '../../shared/utils/snackbar_helpers.dart';
+import '../../shared/widgets/account_avatar.dart';
 import 'app_update_dialog.dart';
 import 'settings_widgets.dart';
 
@@ -250,19 +251,7 @@ class _AccountCard extends StatelessWidget {
           ),
           child: Row(
             children: [
-              Container(
-                width: 48,
-                height: 48,
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: const Icon(
-                  Icons.person_rounded,
-                  size: 26,
-                  color: Colors.white,
-                ),
-              ),
+              const AccountAvatar(size: 48),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(

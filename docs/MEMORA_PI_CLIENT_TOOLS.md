@@ -23,7 +23,7 @@ See [current implementation](CURRENT_STATUS.md) and [documentation index](README
 
 The v4 client checks the model's existing device-tool capability and the separate
 `agent.noteEditor` descriptor. It requires version 1 and exactly `read_note`,
-`list_note_folders` and `propose_note`. An explicitly authorized turn sends
+`list_note_folders` and `propose_note`. Eligible text turns automatically send
 `note_editing: true` with local knowledge enabled, web search disabled and no
 chat attachments. The ordinary wire format and clientTools descriptor stay
 unchanged. See [note review, storage and migration](NOTE_EDITOR.md).
@@ -52,7 +52,7 @@ runs keep device tools disabled. The current app uses hosted AI.
 On Android, ordinary `local_search` fuses on-device keyword and BGE vector
 rankings with reciprocal rank fusion. It never calls an embedding endpoint.
 Index inputs are published retrieval text, title and tags. Handwritten
-`notes` are excluded. The authorized note editor keeps its direct-match
+`notes` are excluded. The note editor keeps its direct-match
 path. Missing, stale or incompatible vectors are ignored and keyword search
 remains available during indexing. No vectors are returned to the server.
 

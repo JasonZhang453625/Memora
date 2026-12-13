@@ -96,7 +96,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
-    'v4 note editing is explicit, local only and suppresses web search for this turn',
+    'v4 note editing combines device tools, attachments and web search',
     () async {
       final requests = <Map<String, dynamic>>[];
       final client = MockClient.streaming((request, body) async {
@@ -134,6 +134,11 @@ void main() {
                 webSearch: true,
                 localKnowledge: local,
                 noteEditing: editing,
+                attachments: editing
+                    ? const [
+                        AiTextAttachmentInput(id: 't1', text: 'private note'),
+                      ]
+                    : const [],
                 idempotencyKey: 'turn-${requests.length}',
               )
               .toList();
@@ -148,7 +153,8 @@ void main() {
       expect(requests, hasLength(2));
       expect(requests.first['note_editing'], true);
       expect(requests.first['local_knowledge'], true);
-      expect(requests.first['web_search'], false);
+      expect(requests.first['web_search'], true);
+      expect(requests.first['attachments'], isNotEmpty);
       expect(requests.last.containsKey('note_editing'), false);
       expect(requests.last['web_search'], true);
     },

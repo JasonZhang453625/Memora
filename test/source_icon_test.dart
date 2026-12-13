@@ -160,7 +160,6 @@ void main() {
             body: ArticleCard(
               article: chatArticle,
               onTap: () {},
-              onInfoTap: () {},
             ),
           ),
         ),
@@ -186,7 +185,6 @@ void main() {
             body: ArticleCard(
               article: xArticle,
               onTap: () {},
-              onInfoTap: () {},
             ),
           ),
         ),
@@ -194,6 +192,7 @@ void main() {
 
       final iconWidget = tester.widget<SourceIcon>(find.byType(SourceIcon));
       expect(iconWidget.kind, SourceIconKind.x);
+      expect(find.byIcon(Icons.arrow_outward_rounded), findsNothing);
     });
   });
 }

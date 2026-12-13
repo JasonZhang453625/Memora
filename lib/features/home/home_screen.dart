@@ -333,12 +333,6 @@ class _ArticleListView extends ConsumerWidget {
                   );
                 }
               },
-              onInfoTap: () {
-                context.push(
-                  AppRoutes.detailWithId(article.id),
-                  extra: article,
-                );
-              },
             ),
           );
         },

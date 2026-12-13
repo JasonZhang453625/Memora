@@ -43,17 +43,9 @@ class DetailPane extends ConsumerWidget {
           ),
           child: Row(
             children: [
-              Icon(Icons.auto_awesome_rounded,
-                  size: 16, color: theme.colorScheme.primary),
-              const SizedBox(width: 8),
-              Text(
-                article.source.displayName,
-                style: theme.textTheme.labelLarge?.copyWith(
-                  color: theme.colorScheme.primary,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
               const Spacer(),
+              NoteAttachmentsButton(article: article.unified()),
+              EditNoteButton(article: article),
               IconButton(
                 icon: const Icon(Icons.close_rounded, size: 20),
                 tooltip: 'Close',
@@ -64,9 +56,7 @@ class DetailPane extends ConsumerWidget {
             ],
           ),
         ),
-        Expanded(
-          child: SummaryContent(article: article),
-        ),
+        Expanded(child: SummaryContent(article: article)),
       ],
     );
   }

@@ -1033,7 +1033,8 @@ class RagConversationService {
         temperature: 0.3,
         maxTokens: maxTokens,
         webSearch: request.webSearch,
-        localKnowledge: false,
+        localKnowledge: request.noteEditing && _agentClientToolsEnabled,
+        noteEditing: request.noteEditing,
         hostedKnowledgeMode: request.knowledgeOnly
             ? HostedChatKnowledgeMode.only
             : HostedChatKnowledgeMode.hybrid,
@@ -1174,7 +1175,7 @@ class RagConversationService {
         knowledgeMode: hostedKnowledgeMode,
         length: hostedLength,
         language: hostedLanguage,
-        webSearch: webSearch && !hasPrivateEvidence && !noteEditing,
+        webSearch: webSearch && (noteEditing || !hasPrivateEvidence),
         noteEditing: noteEditing,
         localKnowledge: localKnowledge,
         enabledSkills: enabledSkills,

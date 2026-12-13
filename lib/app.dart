@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'config/theme.dart';
 import 'config/routes.dart';
 import 'shared/providers/locale_provider.dart';
@@ -51,22 +50,13 @@ class App extends ConsumerWidget {
 
     // Map 0→w400, 1→w500, 2→w600, 3→w700
     final fw = FontWeight.values[(fontWeightIdx.clamp(0, 3) + 3).clamp(3, 6)];
-    // Apply font weight + Google Fonts (Noto Sans for CJK coverage) to both themes.
-    final light = AppTheme.lightTheme.copyWith(
-      textTheme: GoogleFonts.notoSansTextTheme(
-        _applyTextTheme(AppTheme.lightTheme.textTheme, fw),
-      ),
-    );
-    final dark = AppTheme.darkTheme.copyWith(
-      textTheme: GoogleFonts.notoSansTextTheme(
-        _applyTextTheme(AppTheme.darkTheme.textTheme, fw),
-      ),
-    );
+    final light = AppTheme.lightTheme;
+    final dark = AppTheme.darkTheme;
 
     return MaterialApp.router(
       title: 'Memora',
-      theme: light,
-      darkTheme: dark,
+      theme: light.copyWith(textTheme: _applyTextTheme(light.textTheme, fw)),
+      darkTheme: dark.copyWith(textTheme: _applyTextTheme(dark.textTheme, fw)),
       themeMode: themeMode,
       locale: locale,
       supportedLocales: const [Locale('en'), Locale('zh')],

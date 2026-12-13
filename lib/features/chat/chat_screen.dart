@@ -47,7 +47,7 @@ import 'chat_tools_sheet.dart';
 import 'note_review_card.dart';
 import '../../data/services/note_editor.dart';
 
-enum _ChatToolAction { image, file, skill, notes }
+enum _ChatToolAction { image, file, skill }
 
 /// Builds only complete user/assistant history pairs for hosted chat.
 ///
@@ -173,7 +173,6 @@ class ChatScreen extends ConsumerStatefulWidget {
 class _ChatScreenState extends ConsumerState<ChatScreen>
     with WidgetsBindingObserver {
   final _controller = TextEditingController();
-  String? _editorOwner;
   String? get _ownerKey {
     final session = ref.read(currentSessionProvider);
     return session == null
@@ -507,24 +506,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return;
     }
     final s = ref.read(stringsProvider);
-    final editorOwner = overrideQuery == null ? _editorOwner : null;
-    if (editorOwner != null &&
-        (editorOwner != _ownerKey ||
-            drafts.isNotEmpty ||
-            ref.read(hostedAgentClientToolsCapabilitiesProvider) == null ||
-            ref
-                    .read(hostedAiCapabilitiesProvider)
-                    .valueOrNull
-                    ?.noteEditorAvailable !=
-                true)) {
-      showAppSnackBar(
-        context,
-        message: s.isChinese
-            ? '请移除聊天附件并重新开启笔记编辑。'
-            : 'Remove chat attachments and enable note editing again.',
-      );
-      return;
-    }
     final query = typedQuery.isEmpty
         ? s.chatAttachmentDefaultPrompt
         : typedQuery;
@@ -571,7 +552,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
 
     // Dismiss the keyboard as soon as a message is sent.
-    FocusScope.of(context).unfocus();
+    _dismissInputFocus();
 
     final chatState = ref.read(chatSessionsProvider).valueOrNull;
     if (chatState == null) return;
@@ -583,10 +564,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     setState(() {
       _loading = true;
       _attachmentDrafts.removeWhere(drafts.contains);
-      _editorOwner = null;
     });
     final runId = ++_answerRunId;
-    final runControl = _AnswerRunControl(runId)..editorOwner = editorOwner;
+    final runControl = _AnswerRunControl(runId)..editorOwner = _ownerKey;
     _answerRunControls[runId] = runControl;
     final sessions = ref.read(chatSessionsProvider.notifier);
     ChatMessageRecord? pending;
@@ -686,6 +666,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final runId = ++_answerRunId;
     final retried = record.retrying(aiRunRequestKey: const Uuid().v4());
     final runControl = _AnswerRunControl(runId)
+      ..editorOwner = _ownerKey
       ..threadId = retried.threadId
       ..messageId = retried.id
       ..requestKey = retried.aiRunRequestKey;
@@ -797,25 +778,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final agentClientTools = usesHostedAgent
         ? ref.read(hostedAgentClientToolsCapabilitiesProvider)
         : null;
-    final noteEditing = runControl.editorOwner != null;
-    if (noteEditing &&
-        (runControl.editorOwner != _ownerKey ||
-            agentClientTools == null ||
-            ref
-                    .read(hostedAiCapabilitiesProvider)
-                    .valueOrNull
-                    ?.noteEditorAvailable !=
-                true)) {
-      await finish(
-        pending.copyWith(
-          status: ChatMessageStatus.failed,
-          content: s.isChinese
-              ? '本次笔记授权已失效，请重新开启。'
-              : 'Enable note editing again.',
-        ),
-      );
-      return;
-    }
+    // Older servers reject note tools in web or attachment runs.
+    final privateContext =
+        threadPrivateEvidenceContext ||
+        chatRequestHasPrivateEvidence(
+          currentUser: userMessage,
+          history: history,
+        );
+    final wantsWeb = ref.read(chatWebSearchEnabledProvider);
+    final combined = agentClientTools?.combinedNoteTools == true;
+    final noteEditing =
+        agentClientTools?.noteEditorAvailable == true &&
+        runControl.editorOwner != null &&
+        runControl.editorOwner == _ownerKey &&
+        (combined ||
+            (userMessage.attachments.isEmpty && (!wantsWeb || privateContext)));
+    final webSearch =
+        wantsWeb && (!privateContext || (combined && noteEditing));
     final agentImageCapabilities = usesHostedAgent
         ? ref.read(hostedAgentImageInputCapabilitiesProvider)
         : null;
@@ -1052,7 +1031,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       final requestKey = pending.aiRunRequestKey;
       final ownerUserId = hostedAgentForCreate.currentUserId;
       final hasAttachments = userMessage.attachments.isNotEmpty;
-      final usesDeviceClientTools = !hasAttachments && agentClientTools != null;
+      final usesDeviceClientTools =
+          (!hasAttachments || noteEditing) && agentClientTools != null;
       final ownerDeviceId = hostedAgentForCreate.currentDeviceId;
       if (requestKey == null ||
           ownerUserId == null ||
@@ -1130,19 +1110,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           chatLanguage: hostedChatLanguageForIndex(
             activeSettings.languageIndex,
           ),
-          webSearch: !noteEditing && ref.read(chatWebSearchEnabledProvider),
+          webSearch: webSearch,
           noteEditing: noteEditing,
           attachmentContext: preparedAttachments.textContext,
           textAttachments: preparedAttachments.textInputs,
           imageInputs: preparedAttachments.imageInputs,
           fileInputs: preparedAttachments.fileInputs,
-          privateEvidenceContext:
-              noteEditing ||
-              threadPrivateEvidenceContext ||
-              chatRequestHasPrivateEvidence(
-                currentUser: userMessage,
-                history: history,
-              ),
+          privateEvidenceContext: noteEditing || privateContext,
         ),
         onDelta: publishDelta,
         onAgentEvent: publishAgentEvent,
@@ -1855,9 +1829,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   /// User-triggered scroll to the latest message (jump-to-bottom button).
+  void _dismissInputFocus() {
+    if (_inputFocusNode.hasFocus) {
+      _toolsParkingFocusNode.requestFocus();
+    } else {
+      FocusScope.of(context).unfocus();
+    }
+  }
+
   void _jumpToBottom() {
     if (!_scrollController.hasClients) return;
-    FocusScope.of(context).unfocus();
+    _dismissInputFocus();
     _scrollController.animateTo(
       _scrollController.position.maxScrollExtent,
       duration: const Duration(milliseconds: 320),
@@ -1875,9 +1857,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   Future<void> _showChatTools() async {
     final restoreInputFocus = _inputFocusNode.hasFocus;
-    if (restoreInputFocus) {
-      _toolsParkingFocusNode.requestFocus();
-    } else {
+    if (!restoreInputFocus) {
       FocusScope.of(context).unfocus();
     }
     if (ref.read(hostedAiEnabledProvider) &&
@@ -1907,20 +1887,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
           return ChatToolsSheet(
             s: s,
-            onEditNotes:
-                !_loading &&
-                    hostedAgent != null &&
-                    sheetRef
-                            .watch(hostedAiCapabilitiesProvider)
-                            .valueOrNull
-                            ?.noteEditorAvailable ==
-                        true &&
-                    sheetRef.watch(
-                          hostedAgentClientToolsCapabilitiesProvider,
-                        ) !=
-                        null
-                ? () => Navigator.of(context).pop(_ChatToolAction.notes)
-                : null,
             onAddImage: () => Navigator.of(context).pop(_ChatToolAction.image),
             onAddFile: () => Navigator.of(context).pop(_ChatToolAction.file),
             onOpenSkills: hostedAgent == null
@@ -1934,44 +1900,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     await route.completed;
     if (!mounted) return;
     switch (action) {
-      case _ChatToolAction.notes:
-        final owner = _ownerKey;
-        final s = ref.read(stringsProvider);
-        if (_attachmentDrafts.isNotEmpty) {
-          showAppSnackBar(
-            context,
-            message: s.isChinese
-                ? '请先移除聊天附件。'
-                : 'Remove chat attachments first.',
-          );
-          break;
-        }
-        final allow = await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: Text(s.isChinese ? '本轮编辑笔记' : 'Edit notes for this turn'),
-            content: Text(
-              s.isChinese
-                  ? 'AI 可以搜索笔记并读取相关正文、原文、总结、链接和分类。这些内容会发送给托管模型，本轮不联网搜索。每次保存都需要你在卡片中确认。'
-                  : 'AI can search notes and send relevant text, originals, summaries, links and filing details to the hosted model. Web search is off. You review every change before saving.',
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: Text(s.cancel),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: Text(s.isChinese ? '仅本轮允许' : 'Allow this turn'),
-              ),
-            ],
-          ),
-        );
-        if (mounted && allow == true && owner == _ownerKey) {
-          setState(() => _editorOwner = owner);
-          _inputFocusNode.requestFocus();
-        }
-        break;
       case _ChatToolAction.image:
         await _pickImageAttachments();
         break;
@@ -1984,7 +1912,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       case null:
         break;
     }
-    if (mounted && restoreInputFocus) {
+    if (mounted && restoreInputFocus && !_inputFocusNode.hasFocus) {
       _inputFocusNode.requestFocus();
     }
   }
@@ -2016,7 +1944,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   void _showChatSettings() {
     final settings = ref.read(settingsProvider).valueOrNull;
     if (settings == null) return;
-    FocusScope.of(context).unfocus();
+    _dismissInputFocus();
     if (ref.read(hostedAiEnabledProvider) &&
         ref.read(hostedAgentServiceProvider) == null) {
       unawaited(_refreshHostedCapabilities(forceNetwork: true));
@@ -2166,13 +2094,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _startNewThread() async {
-    _editorOwner = null;
     await ref.read(chatSessionsProvider.notifier).startNewThread();
     _controller.clear();
   }
 
   Future<void> _selectThread(String threadId) async {
-    _editorOwner = null;
     if (!mounted) return;
     // Set the target without rebuilding the current conversation. The
     // provider update below mounts the selected thread with an entry tween;
@@ -2182,7 +2108,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _deleteThread(String threadId) async {
-    _editorOwner = null;
     final controls = _answerRunControls.values
         .where((control) => control.threadId == threadId)
         .toList(growable: false);
@@ -2430,39 +2355,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                         : null,
                     onOpenTools: _showChatTools,
                     toolsAnchorKey: _toolsAnchorKey,
-                    topAccessory: _editorOwner != null
-                        ? InputChip(
-                            avatar: const Icon(Icons.edit_note_rounded),
-                            label: Text(
-                              s.isChinese
-                                  ? '本轮编辑笔记 · 保存前确认'
-                                  : 'Edit notes · Review before saving',
-                            ),
-                            onDeleted: () =>
-                                setState(() => _editorOwner = null),
-                          )
-                        : Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: AnimatedOpacity(
-                              opacity: _showJumpToBottom ? 1 : 0,
-                              duration: const Duration(milliseconds: 200),
-                              curve: Curves.easeOut,
-                              child: IgnorePointer(
-                                ignoring: !_showJumpToBottom,
-                                child: _ChatTopButton(
-                                  surfaceKey: const ValueKey(
-                                    'chat-jump-surface',
-                                  ),
-                                  buttonKey: const ValueKey('chat-jump-button'),
-                                  icon: Icons.arrow_downward_rounded,
-                                  tooltip: s.chatJumpToBottom,
-                                  onPressed: _showJumpToBottom
-                                      ? _jumpToBottom
-                                      : null,
-                                ),
-                              ),
-                            ),
+                    topAccessory: Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: AnimatedOpacity(
+                        opacity: _showJumpToBottom ? 1 : 0,
+                        duration: const Duration(milliseconds: 200),
+                        curve: Curves.easeOut,
+                        child: IgnorePointer(
+                          ignoring: !_showJumpToBottom,
+                          child: _ChatTopButton(
+                            surfaceKey: const ValueKey('chat-jump-surface'),
+                            buttonKey: const ValueKey('chat-jump-button'),
+                            icon: Icons.arrow_downward_rounded,
+                            tooltip: s.chatJumpToBottom,
+                            onPressed: _showJumpToBottom ? _jumpToBottom : null,
                           ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
                 Positioned(

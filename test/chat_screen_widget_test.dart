@@ -102,7 +102,7 @@ void main() {
   }
 
   testWidgets(
-    'editing from the plus menu grants one hosted turn and draws a real review card',
+    'ordinary chat offers note tools without a separate mode and reviews drafts',
     (tester) async {
       Hive.registerAdapter(ChatThreadAdapter());
       Hive.registerAdapter(ChatMessageRecordAdapter());
@@ -145,6 +145,7 @@ void main() {
         models: [AppSettings.defaultHostedTextModel],
         tools: {'local_search', 'read_article'},
         noteEditorAvailable: true,
+        combinedNoteTools: true,
         maxTotalCalls: 6,
         maxLocalSearchCalls: 4,
         maxReadArticleCalls: 4,
@@ -213,7 +214,10 @@ void main() {
                 ),
               );
               granted.add(editor.enabled);
-              if (noteEditing && localKnowledge && !webSearch) {
+              if (noteEditing &&
+                  localKnowledge &&
+                  webSearch &&
+                  question == '请新建研究笔记') {
                 await editor.execute(
                   tool: 'propose_note',
                   callId: 'create-note',
@@ -281,16 +285,11 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('chat-tools-button')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('编辑笔记'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('仅本轮允许'));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('本轮编辑笔记'), findsOneWidget);
       await tester.enterText(find.byType(TextField), '请新建研究笔记');
       await tester.tap(find.byIcon(Icons.send_rounded));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
       expect(turns, [true]);
       expect(granted, [true]);
       expect(find.text('确认创建'), findsOneWidget);
@@ -299,13 +298,19 @@ void main() {
       expect(vault.getAll(), isEmpty);
       await tester.ensureVisible(find.text('拒绝'));
       await tester.tap(find.text('拒绝'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
       expect(find.text('已拒绝 · 未写入'), findsOneWidget);
-      await tester.enterText(find.byType(TextField), '再解释一下');
+      await tester.enterText(find.byType(TextField), '你可以编辑本地记忆吗？');
       await tester.tap(find.byIcon(Icons.send_rounded));
-      await tester.pumpAndSettle();
-      expect(turns, [true, false]);
-      expect(granted, [true, false]);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+      expect(find.text('仅本轮允许'), findsNothing);
+      expect(find.text('Ordinary reply'), findsOneWidget);
+      expect(turns, [true, true]);
+      expect(granted, [true, true]);
       expect(vault.getAll(), isEmpty);
       final thread = repository.getThreads().single;
       final messages = repository.getMessages(thread.id);
@@ -512,6 +517,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('chat-tools-button')));
     await tester.pump();
     expect(find.text('Tools'), findsOneWidget);
+    expect(find.byKey(const ValueKey('chat-tools-note-button')), findsNothing);
     await tester.tapAt(const Offset(10, 10));
     await tester.pump(const Duration(milliseconds: 300));
 
@@ -980,8 +986,36 @@ void main() {
     expect(find.byIcon(Icons.send_rounded), findsOneWidget);
   });
 
+  testWidgets('keeps input focus while tools menu opens and closes', (
+    tester,
+  ) async {
+    await pumpChat(tester, articles: []);
+
+    bool inputHasFocus() =>
+        FocusManager.instance.primaryFocus?.debugLabel == 'chat-input';
+
+    await tester.tap(find.byType(TextField));
+    await tester.pump();
+    expect(inputHasFocus(), isTrue);
+
+    await tester.tap(find.byKey(const ValueKey('chat-tools-button')));
+    await tester.pump();
+    expect(find.text('Tools'), findsOneWidget);
+    expect(find.byKey(const ValueKey('chat-tools-note-button')), findsNothing);
+    expect(inputHasFocus(), isTrue);
+    await tester.pumpAndSettle();
+    expect(inputHasFocus(), isTrue);
+
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pump();
+    expect(inputHasFocus(), isTrue);
+
+    await tester.pumpAndSettle();
+    expect(inputHasFocus(), isTrue);
+  });
+
   testWidgets(
-    'restores input focus after the tools sheet close animation completes',
+    'opening chat history after chat settings does not re-focus input',
     (tester) async {
       await pumpChat(tester, articles: []);
 
@@ -992,18 +1026,23 @@ void main() {
       await tester.pump();
       expect(inputHasFocus(), isTrue);
 
-      await tester.tap(find.byKey(const ValueKey('chat-tools-button')));
+      await tester.tap(find.byKey(const ValueKey('chat-settings-button')));
       await tester.pump();
-      expect(find.text('Tools'), findsOneWidget);
-      expect(inputHasFocus(), isFalse);
       await tester.pumpAndSettle();
+      expect(inputHasFocus(), isFalse);
 
       await tester.tapAt(const Offset(10, 10));
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(inputHasFocus(), isFalse);
 
+      await tester.tap(find.byKey(const ValueKey('chat-sidebar-button')));
       await tester.pumpAndSettle();
-      expect(inputHasFocus(), isTrue);
+      expect(find.text('Chat History'), findsOneWidget);
+      expect(inputHasFocus(), isFalse);
+
+      await tester.tap(find.byKey(const ValueKey('chat-sidebar-close-button')));
+      await tester.pumpAndSettle();
+      expect(inputHasFocus(), isFalse);
     },
   );
 

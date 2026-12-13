@@ -101,13 +101,11 @@ class AppTheme {
     return base.copyWith(
       textTheme: base.textTheme.copyWith(
         headlineLarge: base.textTheme.headlineLarge?.copyWith(
-          fontFamily: 'Georgia',
           fontWeight: FontWeight.w700,
           color: deepSea,
           letterSpacing: -0.6,
         ),
         headlineMedium: base.textTheme.headlineMedium?.copyWith(
-          fontFamily: 'Georgia',
           fontWeight: FontWeight.w700,
           color: deepSea,
           letterSpacing: -0.4,
@@ -233,13 +231,11 @@ class AppTheme {
     return base.copyWith(
       textTheme: base.textTheme.copyWith(
         headlineLarge: base.textTheme.headlineLarge?.copyWith(
-          fontFamily: 'Georgia',
           fontWeight: FontWeight.w700,
           color: _darkOnSurface,
           letterSpacing: -0.6,
         ),
         headlineMedium: base.textTheme.headlineMedium?.copyWith(
-          fontFamily: 'Georgia',
           fontWeight: FontWeight.w700,
           color: _darkOnSurface,
           letterSpacing: -0.4,

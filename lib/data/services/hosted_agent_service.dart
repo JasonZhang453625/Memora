@@ -1386,18 +1386,11 @@ class HostedAgentService {
         normalizedAttachments.isNotEmpty ||
         normalizedFiles.isNotEmpty ||
         images.isNotEmpty;
-    if (noteEditing &&
-        (!localKnowledge ||
-            normalizedAttachments.isNotEmpty ||
-            normalizedFiles.isNotEmpty ||
-            images.isNotEmpty)) {
-      throw const FormatException(
-        'Note editing requires an attachment-free device run.',
-      );
+    if (noteEditing && !localKnowledge) {
+      throw const FormatException('Note editing requires device tools.');
     }
-    final effectiveWebSearch = hasPrivateEvidence || noteEditing
-        ? false
-        : webSearch;
+    final effectiveWebSearch =
+        webSearch && (noteEditing || !hasPrivateEvidence);
     var normalizedSkills = _validatedSelectedSkills(enabledSkills);
     final mentionedNames = skillMentionNames(normalizedQuestion);
     if (mentionedNames.isNotEmpty) {

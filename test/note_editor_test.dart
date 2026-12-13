@@ -811,10 +811,9 @@ void main() {
       expect(find.textContaining('补充内生性分析'), findsOneWidget);
       expect(find.textContaining('原有段落'), findsNothing);
       expect(find.textContaining('新总结', findRichText: true), findsOneWidget);
-      await tester.ensureVisible(find.text('保存的原文'));
-      await tester.tap(find.text('保存的原文'));
-      await tester.pumpAndSettle();
-      expect(find.text('页面来源（已核对）'), findsOneWidget);
+      expect(find.text('保存的原文'), findsNothing);
+      expect(find.text('页面来源（已核对）'), findsNothing);
+      expect(repo.getById(seed.id)!.originalText, '页面来源（已核对）');
     },
   );
 }
