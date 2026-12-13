@@ -196,6 +196,7 @@ String _localizedReason(String error) {
   if (RegExp(r'(^|\D)5\d\d(\D|$)').hasMatch(error) ||
       _containsAny(error, [
         'server error',
+        'task_provider_failed',
         'provider_unavailable',
         'service unavailable',
         'bad gateway',

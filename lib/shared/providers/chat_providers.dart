@@ -100,6 +100,18 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
   ChatRepository? _repository;
   int _navigationRevision = 0;
   final Set<String> _activeServerRunCreates = {};
+  // A live attachment may still be hashing locally, before a server run ID
+  // or owner exists. Only orphaned messages should become interrupted.
+  final Set<String> _liveRequests = {};
+
+  void beginRequest(String key) => _liveRequests.add(key);
+  void endRequest(String key) => _liveRequests.remove(key);
+
+  bool _isOrphan(ChatMessageRecord message) =>
+      message.status == ChatMessageStatus.sending &&
+      message.aiRunId == null &&
+      !_liveRequests.contains(message.aiRunRequestKey) &&
+      !_isAmbiguousHostedCreate(message);
 
   ChatSessionsNotifier(this._ref, {Uuid uuid = const Uuid()})
     : _uuid = uuid,
@@ -275,10 +287,7 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
   ) {
     return messages
         .map(
-          (message) =>
-              message.status == ChatMessageStatus.sending &&
-                  message.aiRunId == null &&
-                  !_isAmbiguousHostedCreate(message)
+          (message) => _isOrphan(message)
               ? message.copyWith(status: ChatMessageStatus.interrupted)
               : message,
         )
@@ -289,9 +298,7 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
     try {
       for (final thread in threads) {
         for (final message in _repo.getMessages(thread.id)) {
-          if (message.status != ChatMessageStatus.sending ||
-              message.aiRunId != null ||
-              _isAmbiguousHostedCreate(message)) {
+          if (!_isOrphan(message)) {
             continue;
           }
           await _repo.putMessage(
@@ -311,9 +318,7 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
     final messages = _repo.getMessages(threadId);
     final recovered = _recoverMessagesInMemory(messages);
     for (var index = 0; index < messages.length; index++) {
-      if (messages[index].status == ChatMessageStatus.sending &&
-          messages[index].aiRunId == null &&
-          !_isAmbiguousHostedCreate(messages[index])) {
+      if (_isOrphan(messages[index])) {
         await _repo.putMessage(recovered[index]);
       }
     }
@@ -542,6 +547,7 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
   bool isPendingServerRun({required String messageId, required String runId}) {
     final message = _repo.getMessage(messageId);
     return message?.aiRunId == runId &&
+        message?.errorCode != 'hosted_cancel_requested' &&
         message?.status == ChatMessageStatus.sending;
   }
 
@@ -1029,6 +1035,7 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
   }
 
   Future<ChatMessageRecord> addPendingMessage({
+    String? requestKey,
     required String threadId,
     required String query,
   }) async {
@@ -1042,7 +1049,7 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
       createdAt: now,
       query: query,
       status: ChatMessageStatus.sending,
-      aiRunRequestKey: _uuid.v4(),
+      aiRunRequestKey: requestKey ?? _uuid.v4(),
     );
     await _repo.putMessage(message);
     if (_repo.getThread(threadId) == null) {

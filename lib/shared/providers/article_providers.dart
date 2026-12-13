@@ -73,6 +73,17 @@ final articlesProvider =
       return ArticlesNotifier(ref);
     });
 
+/// A null version means the original record no longer exists.
+class NoteTextConflict implements Exception {
+  const NoteTextConflict(this.latest);
+  final String? latest;
+}
+
+/// The local write succeeded but its sync mutation must be retried.
+class NoteTextQueueFailure implements Exception {
+  const NoteTextQueueFailure();
+}
+
 class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
   final Ref _ref;
   List<Article> _cached = [];
@@ -268,14 +279,59 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
         if (next == null) return null;
         await repo.update(next);
         await _enqueueArticle(next);
-        final idx = _cached.indexWhere((a) => a.id == id);
-        if (idx != -1) {
-          _cached[idx] = next;
-          _cached.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-        }
-        _emit();
+        _publishUpdate(next);
         return next;
       });
+
+  void _publishUpdate(Article next) {
+    final idx = _cached.indexWhere((a) => a.id == next.id);
+    if (idx != -1) {
+      _cached[idx] = next;
+      _cached.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    }
+    _emit();
+  }
+
+  String? get noteAccountId => readInitializedSyncAccountId(_ref);
+
+  /// Compare only the edited field so concurrent metadata and AI updates survive.
+  Future<void> saveNoteText({
+    required String? owner,
+    required Article article,
+    required String expected,
+    required String text,
+  }) => _write(() async {
+    final repo = await _ref.read(articleRepositoryProvider.future);
+    if (owner != noteAccountId) throw StateError('Account changed');
+    final latest = repo.getById(article.id)?.unified();
+    if (!mounted ||
+        latest == null ||
+        latest.createdAt.millisecondsSinceEpoch !=
+            article.createdAt.millisecondsSinceEpoch) {
+      throw const NoteTextConflict(null);
+    }
+    if (latest.notes != expected && latest.notes != text) {
+      throw NoteTextConflict(latest.notes);
+    }
+    final next = latest.notes == text
+        ? latest
+        : latest.copyWith(notes: text, localEditId: Article.clearValue);
+    if (!identical(next, latest)) await repo.update(next);
+    try {
+      await _ref
+          .read(syncMutationProvider)
+          .upsert(
+            accountId: owner,
+            collection: SyncCollections.articles,
+            itemId: next.id,
+            payload: next.toJson(),
+          );
+    } catch (_) {
+      throw const NoteTextQueueFailure();
+    } finally {
+      if (mounted) _publishUpdate(next);
+    }
+  });
 
   Future<void> updateDetails(Article before, Article edited) async {
     final updated = await _change(before.id, (latest) {

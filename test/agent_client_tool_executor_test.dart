@@ -21,6 +21,7 @@ import 'package:memora/data/services/hosted_ai_capabilities.dart';
 import 'package:memora/data/services/index_service.dart';
 import 'package:memora/data/services/note_editor.dart';
 import 'package:memora/data/services/retrieval_service.dart';
+import 'package:memora/features/reader/note_body_session.dart';
 
 void main() {
   late Directory directory;
@@ -132,10 +133,13 @@ void main() {
         memory: MemoryDocument.legacyMarkdown(body: '公开的 AI 总结'),
       );
       await notifier.add(note);
-      await notifier.updateDetails(
-        note,
-        note.copyWith(notes: '讨论重点\\n下周测试深海传感器 · 保密备注'),
-      );
+      final session = await NoteBodySession.open(note, notifier);
+      session.controller.text = '讨论重点\n下周测试深海传感器 · 保密备注';
+      await session.flushDraft();
+      final localRepo = await container.read(articleRepositoryProvider.future);
+      expect(localRepo.search('深海传感器'), isEmpty);
+      expect(await session.commit(), isTrue);
+      session.dispose();
       const account = 'test-account';
       final pending = await container
           .read(syncOutboxProvider)

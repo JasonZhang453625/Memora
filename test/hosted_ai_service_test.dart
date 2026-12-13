@@ -59,7 +59,6 @@ void main() {
 
       expect(paths, ['/ai/chat/v1/chat/completions']);
       expect(tasks.calls.map((call) => call.profile), [
-        HostedTaskProfile.summaryChunk,
         HostedTaskProfile.summaryFinal,
       ]);
     },
@@ -274,14 +273,13 @@ void main() {
     );
 
     expect(tasks.calls.map((call) => call.profile), [
-      HostedTaskProfile.summaryChunk,
       HostedTaskProfile.summaryFinal,
     ]);
     expect(tasks.calls.map((call) => call.idempotencyKey), [
-      '$operationKey-summary-chunk-0',
       '$operationKey-summary-final',
     ]);
     expect(tasks.calls.first.input['language'], 'en');
+    expect(tasks.calls.single.input['chunks'], ['Article body']);
     expect(result.title, 'Generated title');
     expect(result.tags, isEmpty);
     expect(result.memory?.overview, 'Structured overview');
@@ -354,7 +352,7 @@ void main() {
 
       final first = await service.summarizeWithTitleTask(
         'Title',
-        'Body',
+        'a' * 12001,
         language: HostedTaskSummaryLanguage.en,
         operationKey: 'generation-one',
         operation: const HostedTaskOperationContext(
@@ -369,7 +367,7 @@ void main() {
 
       final second = await service.summarizeWithTitleTask(
         'Title',
-        'Body',
+        'a' * 12001,
         language: HostedTaskSummaryLanguage.en,
         operationKey: 'generation-two',
         operation: const HostedTaskOperationContext(
@@ -381,6 +379,7 @@ void main() {
       expect(second.memory, isNotNull);
       expect(tasks.calls.map((call) => call.operation?.generation), [
         'generation-1',
+        'generation-2',
         'generation-2',
         'generation-2',
       ]);
@@ -426,7 +425,7 @@ void main() {
                 title: 'Title',
                 summary: 'Summary',
                 tags: const [],
-                folders: const [],
+                folders: const [HostedTaskFolderCandidate(id: 'f', name: 'F')],
                 language: HostedTaskSummaryLanguage.en,
                 operationKey: 'classification-operation',
                 operation: operation,
@@ -490,7 +489,7 @@ void main() {
     },
   );
 
-  test('summary final worst-case boundary permits one bounded chunk', () async {
+  test('a single legacy block goes directly to summary.final', () async {
     final tasks = _PreflightTaskGateway(maxBodyBytes: 130000);
     final service = HostedAiService(
       getSession: () => _session(_jwt('task')),
@@ -509,7 +508,6 @@ void main() {
 
     expect(result.memory, isNotNull);
     expect(tasks.calls.map((call) => call.profile), [
-      HostedTaskProfile.summaryChunk,
       HostedTaskProfile.summaryFinal,
     ]);
   });
@@ -545,7 +543,7 @@ class _FakeTaskGateway implements HostedTaskGateway {
         'schemaVersion': 1,
         'summaryMarkdown': 'Chunk summary',
       },
-      HostedTaskProfile.summaryFinal => {
+      HostedTaskProfile.summaryArticle || HostedTaskProfile.summaryFinal => {
         'schemaVersion': 1,
         'title': 'Generated title',
         'overview': 'Structured overview',
@@ -631,10 +629,8 @@ class _InvalidatingTaskGateway extends _FakeTaskGateway
           'schemaVersion': 1,
           'summaryMarkdown': 7,
         },
-        HostedTaskProfile.summaryFinal => const {
-          'schemaVersion': 1,
-          'title': 7,
-        },
+        HostedTaskProfile.summaryArticle || HostedTaskProfile.summaryFinal =>
+          const {'schemaVersion': 1, 'title': 7},
         HostedTaskProfile.memoryTags => const {
           'schemaVersion': 1,
           'tags': ['valid', 7],

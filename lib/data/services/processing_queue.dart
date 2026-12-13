@@ -62,7 +62,15 @@ class ProcessingQueue {
   /// Rotates terminal Hosted task state before durably re-enqueueing a job.
   Future<void> retry(Article article) async {
     final prepared = await _prepareRetry(article);
-    await enqueue(prepared);
+    // Keep the saved stage when retrying a classification checkpoint.
+    // A fresh enqueue still clears stale progress.
+    await _save(
+      prepared.copyWith(
+        processingStatus: ProcessingStatus.pending,
+        processingError: Article.clearValue,
+      ),
+    );
+    resume();
   }
 
   /// Re-scans durable state. It is safe to call at startup, after a settings

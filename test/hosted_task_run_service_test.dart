@@ -4,12 +4,93 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:memora/data/services/auth_service.dart';
+import 'package:memora/data/services/hosted_ai_service.dart';
 import 'package:memora/data/services/hosted_task_run_service.dart';
 import 'package:memora/data/services/hosted_task_run_store.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  for (final initiallyCombined in [true, false]) {
+    test(
+      'resume after capability change pins original article plan ($initiallyCombined)',
+      () async {
+        final store = _MemoryTaskRunStore();
+        final methods = <String>[];
+        final task = initiallyCombined ? 'summary.article' : 'summary.final';
+        final client = MockClient((request) async {
+          methods.add(request.method);
+          if (request.method == 'POST') {
+            expect(jsonDecode(request.body)['task'], task);
+            return http.Response(
+              jsonEncode(_snapshot(status: 'queued', task: task)),
+              202,
+            );
+          }
+          return http.Response(
+            jsonEncode(
+              _snapshot(
+                status: 'completed',
+                task: task,
+                result: {
+                  'schemaVersion': 1,
+                  'title': 'Title',
+                  'overview': 'Summary',
+                  'keyPoints': [
+                    {'topic': 'A', 'content': 'B'},
+                  ],
+                  'conclusion': '',
+                  if (initiallyCombined) ...{
+                    'tags': ['one'],
+                    'folderId': null,
+                  },
+                },
+              ),
+            ),
+            200,
+          );
+        });
+        Future<String?> run(bool restart) async {
+          final gateway = HostedTaskRunService(
+            getSession: _session,
+            refreshSession: () async => null,
+            model: 'test',
+            maxBodyBytes: 2097152,
+            runStore: store,
+            delay: (_) async => throw StateError('simulated process stop'),
+          );
+          final ai = HostedAiService(
+            getSession: _session,
+            refreshSession: () async => null,
+            model: 'test',
+            purpose: HostedAiPurpose.summary,
+            taskGateway: gateway,
+            supportsArticleSummary: restart
+                ? !initiallyCombined
+                : initiallyCombined,
+          );
+          final result = await ai.summarizeWithTitleTask(
+            'Title',
+            'Source',
+            language: HostedTaskSummaryLanguage.en,
+            operationKey: 'stable-summary',
+            operation: const HostedTaskOperationContext(
+              articleId: 'a',
+              generation: 'g',
+              stage: 'summary',
+            ),
+          );
+          return result.memory?.overview;
+        }
+
+        await http.runWithClient(() async {
+          expect(await run(false), isNull);
+          expect(await run(true), 'Summary');
+        }, () => client);
+        expect(methods, ['POST', 'GET']);
+      },
+    );
+  }
   test('default polling starts at one second', () {
     expect(
       HostedTaskRunService.defaultPollInterval,

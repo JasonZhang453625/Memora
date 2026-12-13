@@ -221,7 +221,8 @@ void main() {
 
   test('retry prepares a fresh attempt before the queue persists it', () async {
     final failed = article('failed', status: ProcessingStatus.failed).copyWith(
-      processingError: 'summary: task_invalid_output',
+      processingError: 'folder: task_observation_timeout',
+      processingStage: ProcessingStage.folderSuggestion,
       retryCount: 4,
       hostedTaskGeneration: 'failed-generation',
     );
@@ -247,6 +248,10 @@ void main() {
     expect(records['failed']!.processingStatus, ProcessingStatus.pending);
     expect(records['failed']!.processingError, isNull);
     expect(records['failed']!.retryCount, 5);
+    expect(
+      records['failed']!.processingStage,
+      ProcessingStage.folderSuggestion,
+    );
     expect(records['failed']!.hostedTaskGeneration, 'fresh-generation');
   });
 }

@@ -229,7 +229,15 @@ final hostedAiConfiguredProvider = Provider<bool>((ref) {
       settings.hostedChatModel.trim().isNotEmpty;
 });
 
+// Capability/catalog reads share an observer. Each stream needs its own
+// event cursor, cancellation handle, account binding, and citation metadata.
 final hostedAgentServiceProvider = Provider<HostedAgentService?>((ref) {
+  return ref.watch(hostedAgentFactoryProvider)?.call();
+});
+
+typedef HostedAgentFactory = HostedAgentService Function();
+
+final hostedAgentFactoryProvider = Provider<HostedAgentFactory?>((ref) {
   final settings = ref.watch(settingsProvider).valueOrNull;
   if (settings == null || !ref.watch(hostedAiEnabledProvider)) return null;
   final capabilities = ref.watch(hostedAiCapabilitiesProvider).valueOrNull;
@@ -243,7 +251,8 @@ final hostedAgentServiceProvider = Provider<HostedAgentService?>((ref) {
   final imageCapabilities = ref.watch(
     hostedAgentImageInputCapabilitiesProvider,
   );
-  return HostedAgentService(
+  final wake = ref.watch(hostedAgentClientToolWakeProvider).emit;
+  return () => HostedAgentService(
     getSession: () => ref.read(currentSessionProvider),
     refreshSession: () => ref.read(authControllerProvider.notifier).refresh(),
     model: model,
@@ -324,7 +333,7 @@ final hostedAgentServiceProvider = Provider<HostedAgentService?>((ref) {
           tools.contains('read_$extension') ||
           tools.contains('search_$extension');
     }).toSet(),
-    onClientToolWake: ref.read(hostedAgentClientToolWakeProvider).emit,
+    onClientToolWake: wake,
   );
 });
 
@@ -427,6 +436,16 @@ final summaryAiGatewayProvider = Provider<HostedAiService?>((ref) {
     getSession: () => ref.read(currentSessionProvider),
     refreshSession: () => ref.read(authControllerProvider.notifier).refresh(),
     model: taskRuns.model,
+    supportsArticleSummary:
+        ref
+            .watch(hostedAiCapabilitiesProvider)
+            .valueOrNull
+            ?.agentTasks
+            ?.profileForModel(
+              HostedTaskProfile.summaryArticle.wireName,
+              taskRuns.model,
+            ) !=
+        null,
     purpose: HostedAiPurpose.summary,
     taskGateway: taskRuns,
   );
@@ -465,19 +484,21 @@ final aiGatewayProvider = Provider<HostedAiService?>((ref) {
   return ref.watch(summaryAiGatewayProvider);
 });
 
-final ragConversationServiceProvider = Provider<RagConversationService?>((ref) {
+typedef RagConversationFactory =
+    RagConversationService Function(HostedAgentService?);
+
+final ragConversationFactoryProvider = Provider<RagConversationFactory?>((ref) {
   final retrieval = ref.watch(retrievalServiceProvider);
   final ai = ref.watch(chatAiGatewayProvider);
   if (ai == null || retrieval == null) return null;
 
   final logService = ref.watch(retrievalLogServiceProvider);
   final webSearch = ref.watch(webSearchServiceProvider);
-  final hostedAgent = ref.watch(hostedAgentServiceProvider);
   final clientToolsCapabilities = ref.watch(
     hostedAgentClientToolsCapabilitiesProvider,
   );
 
-  return RagConversationService(
+  return (hostedAgent) => RagConversationService(
     retrieve: retrieval.retrieve,
     complete:
         ({
@@ -619,7 +640,8 @@ final ragConversationServiceProvider = Provider<RagConversationService?>((ref) {
               webSearch: webSearch,
               localKnowledge: localKnowledge,
               noteEditing: noteEditing,
-              noteListing: clientToolsCapabilities?.noteListingAvailable == true,
+              noteListing:
+                  clientToolsCapabilities?.noteListingAvailable == true,
               enabledSkills: enabledSkills,
               attachments: attachments,
               files: files,

@@ -18,6 +18,7 @@ enum HostedTaskProfile {
   retrievalRewrite('retrieval.rewrite'),
   summaryChunk('summary.chunk'),
   summaryFinal('summary.final'),
+  summaryArticle('summary.article'),
   memoryTags('memory.tags'),
   memoryFolder('memory.folder');
 
@@ -472,6 +473,27 @@ class HostedTaskRunService
     _requestBody(profile, input);
   }
 
+  /// Pin a generation to its original protocol across capability changes.
+  Future<HostedTaskProfile?> boundSummary(HostedTaskOperationContext op) async {
+    final store = runStore;
+    if (store == null) return null;
+    final scope = await _scopeHash(await _freshSession());
+    for (final entry in const {
+      'summary.article': HostedTaskProfile.summaryArticle,
+      'summary.chunk.0': HostedTaskProfile.summaryChunk,
+      'summary.final': HostedTaskProfile.summaryFinal,
+    }.entries) {
+      final binding = await store.readBindingForOperation(
+        scopeHash: scope,
+        articleId: op.articleId,
+        generation: op.generation,
+        stage: entry.key,
+      );
+      if (binding != null) return entry.value;
+    }
+    return null;
+  }
+
   Future<bool> hasReplayableBindings({
     required String articleId,
     required String generation,
@@ -558,7 +580,13 @@ class HostedTaskRunService
   }) async {
     var snapshot = initial;
     var session = initialSession;
-    final deadline = DateTime.now().add(runTimeout);
+    // Multi-block article runs share the server's 15-minute wall deadline.
+    final deadline = DateTime.now().add(
+      profile == HostedTaskProfile.summaryArticle &&
+              runTimeout == defaultRunTimeout
+          ? const Duration(minutes: 15)
+          : runTimeout,
+    );
     var pollAttempt = 0;
     while (true) {
       if (binding != null) {

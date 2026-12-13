@@ -83,7 +83,9 @@ void main() {
               ),
             ),
           if (conversation != null)
-            ragConversationServiceProvider.overrideWith((ref) => conversation),
+            ragConversationFactoryProvider.overrideWithValue(
+              (_) => conversation,
+            ),
           // In-memory repository: no file I/O, safe inside fake-async.
           articleRepositoryProvider.overrideWith(
             (ref) async => _InMemoryArticleRepository(articles),
@@ -270,8 +272,8 @@ void main() {
                   .valueOrNull
                   ?.agentClientTools,
             ),
-            hostedAgentServiceProvider.overrideWithValue(
-              HostedAgentService(
+            hostedAgentFactoryProvider.overrideWithValue(
+              () => HostedAgentService(
                 getSession: () => session,
                 refreshSession: () async => null,
                 model: AppSettings.defaultHostedTextModel,
@@ -285,7 +287,9 @@ void main() {
                 purpose: HostedAiPurpose.chat,
               ),
             ),
-            ragConversationServiceProvider.overrideWithValue(conversation),
+            ragConversationFactoryProvider.overrideWithValue(
+              (_) => conversation,
+            ),
           ],
           child: const MaterialApp(home: ChatScreen()),
         ),
@@ -480,6 +484,104 @@ void main() {
 
     expect(find.textContaining('First second'), findsOneWidget);
     expect(find.byType(ChatTypingIndicator), findsNothing);
+  });
+
+  testWidgets('concurrent chats isolate drafts, answers and stop actions', (
+    tester,
+  ) async {
+    final streams = <StreamController<String>>[];
+    Stream<String> openStream() {
+      final controller = StreamController<String>();
+      streams.add(controller);
+      return controller.stream;
+    }
+
+    final conversation = RagConversationService(
+      retrieve: (query, articles) async => const RetrievalResult(
+        articles: [],
+        method: RetrievalMethod.none,
+        duration: Duration.zero,
+      ),
+      complete:
+          ({
+            required String systemPrompt,
+            required String userMessage,
+            List<Map<String, String>> history = const [],
+            double temperature = 0.3,
+            int maxTokens = 800,
+          }) async => fail('stream completion should be used'),
+      completeStream:
+          ({
+            required String systemPrompt,
+            required String userMessage,
+            List<Map<String, String>> history = const [],
+            double temperature = 0.3,
+            int maxTokens = 800,
+          }) => openStream(),
+      saveLog: (_) async {},
+      promptService: _TestChatPromptService(),
+    );
+    final repo = await pumpChat(
+      tester,
+      articles: [],
+      settings: AppSettings(chatKnowledgeSourceIndex: 1),
+      conversation: conversation,
+    );
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ChatScreen)),
+    );
+    Future<void> send(String text) async {
+      await tester.enterText(find.byType(TextField), text);
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+    }
+
+    Future<void> navigate(String key) async {
+      await tester.tap(find.byKey(const ValueKey('chat-sidebar-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.byKey(ValueKey(key)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 350));
+    }
+
+    await send('alpha question');
+    final first = repo.getThreads().single.id;
+    await tester.enterText(find.byType(TextField), 'alpha draft');
+    container.read(chatWebSearchEnabledProvider.notifier).state = true;
+    await navigate('chat-new-thread-button');
+    expect(find.text('alpha draft'), findsNothing);
+    expect(container.read(chatWebSearchEnabledProvider), isFalse);
+    await send('beta question');
+    expect(streams, hasLength(2));
+    final second = repo.getThreads().firstWhere((t) => t.id != first).id;
+    await navigate('chat-thread-$first');
+    expect(find.text('alpha draft'), findsOneWidget);
+    expect(container.read(chatWebSearchEnabledProvider), isTrue);
+    expect(repo.getMessages(first).last.status, ChatMessageStatus.sending);
+    streams[1].add('beta answer');
+    await streams[1].close();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(repo.getMessages(second).last.content, 'beta answer');
+    expect(find.text('beta answer'), findsNothing);
+    expect(find.byIcon(Icons.stop_rounded), findsOneWidget);
+    await navigate('chat-new-thread-button');
+    await send('gamma question');
+    expect(streams, hasLength(3));
+    await tester.tap(find.byIcon(Icons.stop_rounded));
+    await tester.pump();
+    streams[2].add('late cancelled answer');
+    await streams[2].close();
+    streams[0].add('alpha answer');
+    await streams[0].close();
+    await tester.pumpAndSettle();
+    expect(repo.getMessages(first).last.content, 'alpha answer');
+    expect(repo.getMessages(first).last.status, ChatMessageStatus.completed);
+    expect(repo.getMessages(second).last.content, 'beta answer');
+    expect(find.text('late cancelled answer'), findsNothing);
   });
 
   testWidgets('keeps tools and chat history available while answering', (

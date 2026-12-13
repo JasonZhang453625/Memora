@@ -237,10 +237,8 @@ void main() {
       expect(first?.hostedTaskGeneration, isNull);
       expect(first?.memory?.generation?.promptVersion, 'pi-summary-v1');
       expect(tasks.calls.map((call) => call.profile), [
-        HostedTaskProfile.summaryChunk,
         HostedTaskProfile.summaryFinal,
         HostedTaskProfile.memoryTags,
-        HostedTaskProfile.memoryFolder,
       ]);
       expect(
         tasks.calls.where(
@@ -249,28 +247,22 @@ void main() {
         hasLength(1),
       );
       expect(
-        tasks.calls.take(4).map((call) => call.operation?.generation).toSet(),
+        tasks.calls.take(2).map((call) => call.operation?.generation).toSet(),
         hasLength(1),
       );
-      expect(tasks.calls.take(4).map((call) => call.operation?.stage), [
-        'summary.chunk.0',
+      expect(tasks.calls.take(2).map((call) => call.operation?.stage), [
         'summary.final',
         'memory.tags',
-        'memory.folder',
       ]);
 
       final replay = await pipeline.processFile(seed, 'Stable article body.');
 
       expect(replay?.memory?.keyPoints, hasLength(1));
       expect(tasks.calls.map((call) => call.profile), [
-        HostedTaskProfile.summaryChunk,
         HostedTaskProfile.summaryFinal,
         HostedTaskProfile.memoryTags,
-        HostedTaskProfile.memoryFolder,
-        HostedTaskProfile.summaryChunk,
         HostedTaskProfile.summaryFinal,
         HostedTaskProfile.memoryTags,
-        HostedTaskProfile.memoryFolder,
       ]);
       expect(
         tasks.calls.where(
@@ -278,15 +270,15 @@ void main() {
         ),
         hasLength(2),
       );
-      for (var index = 0; index < 4; index++) {
+      for (var index = 0; index < 2; index++) {
         expect(
           tasks.calls[index].idempotencyKey,
-          isNot(tasks.calls[index + 4].idempotencyKey),
+          isNot(tasks.calls[index + 2].idempotencyKey),
         );
       }
       expect(
         tasks.calls.first.operation?.generation,
-        isNot(tasks.calls[4].operation?.generation),
+        isNot(tasks.calls[2].operation?.generation),
       );
     });
   });
@@ -368,6 +360,145 @@ void main() {
   });
 
   group('Durable resume semantics', () {
+    ProcessingPipeline configured(
+      ArticlesNotifier notifier,
+      _PipelineTaskGateway tasks, {
+      bool combined = false,
+      int verbosity = 0,
+      bool withFolders = true,
+    }) => ProcessingPipeline(
+      articles: notifier,
+      getSettings: () => AppSettings(summaryVerbosityIndex: verbosity),
+      getFolders: () =>
+          withFolders ? [Folder(id: 'folder-ai', name: 'AI')] : [],
+      metadata: MetadataService(
+        http: mockHttp((_) async => htmlResponse(_longArticleHtml)),
+      ),
+      aiGateway: HostedAiService(
+        getSession: () => null,
+        refreshSession: () async => null,
+        model: 'test',
+        purpose: HostedAiPurpose.summary,
+        taskGateway: tasks,
+        supportsArticleSummary: combined,
+      ),
+    );
+
+    test(
+      'full text folder retry preserves tags and does not fetch the source',
+      () async {
+        final seed = seedArticle();
+        final notifier = await seedAndGetNotifier(seed);
+        final tasks = _PipelineTaskGateway(
+          failureProfile: HostedTaskProfile.memoryFolder,
+        );
+        await configured(
+          notifier,
+          tasks,
+        ).processFile(seed, 'original text', fullText: true);
+        final saved = repo.getById(seed.id)!;
+        expect(saved.tags, ['Pi']);
+        expect(saved.processingStage, ProcessingStage.folderSuggestion);
+        final next = _PipelineTaskGateway();
+        final result = await configured(notifier, next).retry(saved);
+        expect(result!.memory?.body, 'original text');
+        expect(next.calls.single.profile, HostedTaskProfile.memoryFolder);
+      },
+    );
+
+    for (final length in [6853, 24001]) {
+      test('one durable request for a source of $length characters', () async {
+        final a = seedArticle().copyWith(
+          tags: ['manual'],
+          notes: 'private',
+          hasCustomTitle: true,
+        );
+        final notifier = await seedAndGetNotifier(a);
+        final gateway = _PipelineTaskGateway();
+        final pipeline = configured(
+          notifier,
+          gateway,
+          combined: true,
+          verbosity: length == 6853 ? 0 : 1,
+        );
+        final result = await pipeline.processFile(a, '文' * length);
+        expect(result!.processingStatus, ProcessingStatus.completed);
+        expect(result.title, a.title);
+        expect(result.tags, ['manual', 'Pi']);
+        expect(result.folderId, isNull);
+        expect(result.suggestedFolderId, 'folder-ai');
+        expect(result.hasPublishedMemory, isTrue);
+        final request = gateway.calls.single;
+        expect(request.profile, HostedTaskProfile.summaryArticle);
+        expect(request.input['style'], length == 6853 ? 'brief' : 'detailed');
+        expect(request.input['content'], '文' * length);
+        expect(request.input['existingTags'], ['manual']);
+        expect(jsonEncode(request.input), isNot(contains('private')));
+      });
+    }
+
+    test(
+      'web failure keeps the correct stage and provider error code',
+      () async {
+        final a = seedArticle();
+        final notifier = await seedAndGetNotifier(a);
+        final tasks = _PipelineTaskGateway(
+          failureProfile: HostedTaskProfile.summaryArticle,
+        );
+        await configured(notifier, tasks, combined: true).process(a);
+        final failed = repo.getById(a.id)!;
+        expect(failed.processingStage, ProcessingStage.summary);
+        expect(
+          failed.processingError,
+          startsWith('summary: task_observation_timeout:'),
+        );
+      },
+    );
+
+    for (final stage in [
+      HostedTaskProfile.memoryTags,
+      HostedTaskProfile.memoryFolder,
+    ]) {
+      test(
+        'retry of $stage preserves published summary and completed stages',
+        () async {
+          final a = seedArticle().copyWith(
+            url: '',
+            source: SourcePlatform.local,
+            originalText: 'stored source',
+          );
+          final notifier = await seedAndGetNotifier(a);
+          final tasks = _PipelineTaskGateway(
+            failureProfile: stage,
+            failureRetryable: stage == HostedTaskProfile.memoryFolder,
+          );
+          await configured(notifier, tasks).resume(a);
+          final failed = repo.getById(a.id)!;
+          expect(failed.processingStatus, ProcessingStatus.failed);
+          expect(failed.hasPublishedMemory, isTrue);
+          expect(
+            failed.processingStage,
+            stage == HostedTaskProfile.memoryFolder
+                ? ProcessingStage.folderSuggestion
+                : ProcessingStage.tags,
+          );
+          final tags = tasks.calls.firstWhere(
+            (c) => c.profile == HostedTaskProfile.memoryTags,
+          );
+          expect(tags.input.containsKey('content'), isFalse);
+          final retry = _PipelineTaskGateway();
+          final done = await configured(notifier, retry).retry(failed);
+          expect(done!.processingStatus, ProcessingStatus.completed);
+          expect(done.tags, ['Pi']);
+          expect(retry.calls.map((c) => c.profile), [
+            if (stage == HostedTaskProfile.memoryTags)
+              HostedTaskProfile.memoryTags,
+            HostedTaskProfile.memoryFolder,
+          ]);
+        },
+      );
+    }
+
     test(
       'synced files and images without originals keep their pending state',
       () async {
@@ -1240,7 +1371,11 @@ class _PipelineTaskGateway implements HostedTaskGateway {
         'schemaVersion': 1,
         'summaryMarkdown': 'Chunk summary',
       },
-      HostedTaskProfile.summaryFinal => {
+      HostedTaskProfile.summaryArticle || HostedTaskProfile.summaryFinal => {
+        if (profile == HostedTaskProfile.summaryArticle) ...{
+          'tags': ['Pi', 'Pi'],
+          'folderId': 'folder-ai',
+        },
         'schemaVersion': 1,
         'title': 'Generated title',
         'overview': 'Structured overview',

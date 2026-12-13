@@ -44,6 +44,7 @@ class DetailPane extends ConsumerWidget {
           child: Row(
             children: [
               const Spacer(),
+              const NoteHistoryButtons(),
               NoteAttachmentsButton(article: article.unified()),
               EditNoteButton(article: article),
               IconButton(

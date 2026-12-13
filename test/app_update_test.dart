@@ -600,8 +600,10 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(find.byType(SingleChildScrollView), findsOneWidget);
       expect(find.text('Install Now'), findsOneWidget);
-      expect(find.text('Skip'), findsOneWidget);
-      expect(find.text('Later'), findsOneWidget);
+      expect(find.text('Cancel'), findsOneWidget);
+      expect(find.text('Skip'), findsNothing);
+      expect(find.text('Later'), findsNothing);
+      expect(find.text('1. Release change item #1 with descriptive update details'), findsOneWidget);
     });
 
     testWidgets('enforces non-dismissible mandatory update UI', (tester) async {
@@ -632,6 +634,7 @@ void main() {
       final popScope = tester.widget<PopScope>(find.byType(PopScope));
       expect(popScope.canPop, isFalse);
       expect(find.text('Required Update'), findsOneWidget);
+      expect(find.text('Cancel'), findsNothing);
       expect(find.text('Later'), findsNothing);
       expect(find.text('Skip'), findsNothing);
       expect(find.text('Update Now'), findsOneWidget);

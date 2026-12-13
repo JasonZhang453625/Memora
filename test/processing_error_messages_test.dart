@@ -33,6 +33,7 @@ void main() {
       'summary: AI not configured': '生成摘要失败：AI 服务暂不可用，请确认已登录账号后重试。',
       'summary: provider_auth_failed': '生成摘要失败：AI 服务配置异常，请稍后重试或联系管理员。',
       'summary: hosted_task_request_too_large': '生成摘要失败：内容过长，已超出服务限制。',
+      'summary: task_provider_failed': '生成摘要失败：服务暂时不可用，请稍后重试。',
       'summary: task_observation_timeout': '生成摘要失败：服务响应超时，请稍后重试。',
       'summary: 429 rate limit': '生成摘要失败：请求过于频繁或额度已用尽，请稍后重试。',
       'summary: daily_quota_exceeded': '生成摘要失败：请求过于频繁或额度已用尽，请稍后重试。',

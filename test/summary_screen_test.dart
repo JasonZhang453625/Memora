@@ -10,12 +10,176 @@ import 'package:memora/data/models/memory_document.dart';
 import 'package:memora/data/models/source_platform.dart';
 import 'package:memora/data/repositories/article_repository.dart';
 import 'package:memora/data/services/hosted_ai_service.dart';
+import 'package:memora/features/detail/detail_screen.dart';
 import 'package:memora/features/reader/summary_screen.dart';
 import 'package:memora/shared/providers/ai_providers.dart';
 import 'package:memora/shared/providers/article_providers.dart';
 import 'package:memora/shared/providers/settings_providers.dart';
 
 void main() {
+  Future<_TestArticlesNotifier> openEditor(
+    WidgetTester tester, {
+    String text = '原始文字内容',
+  }) async {
+    final note = Article(
+      id: 'edit',
+      url: '',
+      title: '测试记忆',
+      source: SourcePlatform.local,
+      notes: text,
+    );
+    late _TestArticlesNotifier articles;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          languageIndexProvider.overrideWithValue(1),
+          articleRepositoryProvider.overrideWith(
+            (ref) => Completer<ArticleRepository>().future,
+          ),
+          articlesProvider.overrideWith(
+            (ref) => articles = _TestArticlesNotifier(ref, note),
+          ),
+          summaryAiGatewayProvider.overrideWithValue(null),
+        ],
+        child: MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => SummaryScreen(article: note),
+                ),
+              ),
+              child: const Text('列表'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('列表'));
+    await tester.pumpAndSettle();
+    for (final label in ['撤回', '重做']) {
+      expect(
+        tester
+            .widget<IconButton>(
+              find.ancestor(
+                of: find.byTooltip(label),
+                matching: find.byType(IconButton),
+              ),
+            )
+            .onPressed,
+        isNull,
+      );
+    }
+    await tester.tap(find.text(text.isEmpty ? '添加我的笔记' : text));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget);
+    return articles;
+  }
+
+  testWidgets('tap body, undo, redo, branch and save only on explicit exit', (
+    tester,
+  ) async {
+    final articles = await openEditor(tester);
+    final field = find.byType(TextField);
+    await tester.enterText(field, '第一版');
+    await tester.pump(const Duration(seconds: 1));
+    expect(articles.saved, isEmpty);
+    expect(find.text('保存'), findsNothing);
+    await tester.tap(find.byTooltip('撤回'));
+    await tester.pump();
+    expect(find.text('原始文字内容'), findsOneWidget);
+    await tester.tap(find.byTooltip('重做'));
+    await tester.pump();
+    expect(find.text('第一版'), findsOneWidget);
+    await tester.tap(find.byTooltip('撤回'));
+    await tester.pump();
+    await tester.enterText(field, '  最终版\n');
+    await tester.pump();
+    await tester.tap(find.byTooltip('重做'));
+    await tester.pump();
+    expect(find.text('  最终版\n'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('保存笔记修改？'), findsOneWidget);
+    await tester.tap(find.text('继续编辑'));
+    await tester.pumpAndSettle();
+    expect(articles.saved, isEmpty);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(articles.saved, ['  最终版\n']);
+    expect(find.text('列表'), findsOneWidget);
+  });
+
+  testWidgets('memory info editor only handles metadata', (tester) async {
+    final note = Article(
+      id: 'test',
+      url: '',
+      title: '测试标题',
+      source: SourcePlatform.local,
+      notes: '单独的正文',
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          languageIndexProvider.overrideWithValue(1),
+          hiveInitProvider.overrideWith((ref) => Completer<void>().future),
+        ],
+        child: MaterialApp(home: DetailScreen(article: note)),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('编辑记忆信息'), findsOneWidget);
+    expect(find.text('测试标题'), findsOneWidget);
+    expect(find.text('笔记正文'), findsNothing);
+    expect(find.text('单独的正文'), findsNothing);
+  });
+
+  testWidgets('after a queue failure the saved text can be requeued', (
+    tester,
+  ) async {
+    final articles = await openEditor(tester);
+    articles.failQueue = true;
+    await tester.enterText(find.byType(TextField), '需要重试');
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(find.text('稍后重试'), findsOneWidget);
+    expect(find.text('不保存'), findsNothing);
+    articles.failQueue = false;
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(articles.saved, ['需要重试', '需要重试']);
+    expect(find.text('列表'), findsOneWidget);
+  });
+
+  testWidgets('discard a new note without publishing', (tester) async {
+    final articles = await openEditor(tester, text: '');
+    await tester.enterText(find.byType(TextField), '不保存的草稿');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('不保存'));
+    await tester.pumpAndSettle();
+    expect(articles.saved, isEmpty);
+    expect(find.text('列表'), findsOneWidget);
+  });
+
+  testWidgets('undo to baseline leaves without save dialog', (tester) async {
+    final articles = await openEditor(tester);
+    await tester.enterText(find.byType(TextField), '新增');
+    await tester.pump();
+    await tester.tap(find.byTooltip('撤回'));
+    await tester.pump();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(articles.saved, isEmpty);
+    expect(find.text('列表'), findsOneWidget);
+  });
+
   testWidgets(
     'mixed note keeps the source and editable text before the summary',
     (tester) async {
@@ -74,10 +238,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('example.org'), findsOneWidget);
       expect(find.byIcon(Icons.open_in_browser_rounded), findsNothing);
-      expect(
-        tester.getTopLeft(find.text('阅读原文')).dy,
-        greaterThan(tester.getBottomLeft(find.text('科研')).dy),
-      );
+      expect(find.text('阅读原文'), findsNothing);
+      expect(find.byIcon(Icons.chrome_reader_mode_rounded), findsNothing);
       expect(find.text('文件-pdf'), findsNothing);
       await tester.tap(find.byTooltip('附件 (4)'));
       await tester.pumpAndSettle();
@@ -87,7 +249,7 @@ void main() {
       await tester.tapAt(const Offset(10, 10));
       await tester.pumpAndSettle();
       expect(find.text('文件-pdf'), findsNothing);
-      expect(find.byTooltip('编辑笔记'), findsOneWidget);
+      expect(find.byTooltip('编辑记忆信息'), findsOneWidget);
       expect(find.text('删除记忆'), findsNothing);
       final summaryCard = find.ancestor(
         of: find.text('链接内容总结'),
@@ -200,6 +362,19 @@ void main() {
 }
 
 class _TestArticlesNotifier extends ArticlesNotifier {
+  final saved = <String>[];
+  bool failQueue = false;
+  @override
+  Future<void> saveNoteText({
+    required Article article,
+    required String? owner,
+    required String expected,
+    required String text,
+  }) async {
+    saved.add(text);
+    if (failQueue) throw const NoteTextQueueFailure();
+  }
+
   _TestArticlesNotifier(super.ref, Article article) {
     state = AsyncValue.data([article]);
   }

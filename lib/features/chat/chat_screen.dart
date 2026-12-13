@@ -159,6 +159,9 @@ class _AnswerRunControl {
   bool agentRequestStarted = false;
   bool durableRunExpected = false;
   String? editorOwner;
+  HostedAgentService? observer;
+  bool wantsWeb = false;
+  int? blankRevision;
 
   _AnswerRunControl(this.localRunId);
 }
@@ -186,7 +189,36 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     skipTraversal: true,
   );
   final _scrollController = ScrollController();
-  bool _loading = false;
+  int _blankRevision = 0;
+  final _savedDrafts =
+      <String, (TextEditingValue, List<ChatAttachmentDraft>, bool)>{};
+
+  _AnswerRunControl? get _visibleRun {
+    final threadId = ref.read(chatSessionsProvider).valueOrNull?.activeThreadId;
+    for (final control in _answerRunControls.values) {
+      if (!control.cancelRequested &&
+          control.threadId == threadId &&
+          (threadId != null || control.blankRevision == _blankRevision)) {
+        return control;
+      }
+    }
+    return null;
+  }
+
+  ChatMessageRecord? get _pendingServerMessage {
+    final state = ref.read(chatSessionsProvider).valueOrNull;
+    if (state == null) return null;
+    for (final message in state.messages.reversed) {
+      if (message.status == ChatMessageStatus.sending &&
+          message.aiRunId != null &&
+          message.errorCode != 'hosted_cancel_requested') {
+        return message;
+      }
+    }
+    return null;
+  }
+
+  bool get _loading => _visibleRun != null || _pendingServerMessage != null;
   bool _keyboardWasOpen = false;
   String? _historyTransitionThreadId;
   final List<ChatAttachmentDraft> _attachmentDrafts = [];
@@ -196,13 +228,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// list has content below the viewport, false when already at the bottom.
   bool _showJumpToBottom = false;
 
-  /// Monotonic token identifying the current answer run. A late result from an
-  /// older run must never overwrite a newer retry.
+  /// Local IDs identify individual attempts across all open conversations.
   int _answerRunId = 0;
   final Map<int, _AnswerRunControl> _answerRunControls = {};
 
-  /// Hosted server runs are resumed one at a time because the service keeps
-  /// the latest event/source metadata on the instance.
+  /// Coalesce recovery scans. Each stream owns its own observer.
   static const int _maxPendingServerRunResumeRetries = 3;
   bool _resumingServerRuns = false;
   bool _pendingServerRunResumeRequested = false;
@@ -226,12 +256,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _pendingServerRunResumeRetryTimer?.cancel();
-    if (_attachmentDrafts.isNotEmpty) {
-      unawaited(
-        ref
-            .read(chatAttachmentServiceProvider)
-            .discardDrafts(List.of(_attachmentDrafts)),
-      );
+    final unsent = [
+      ..._attachmentDrafts,
+      for (final draft in _savedDrafts.values) ...draft.$2,
+    ];
+    if (unsent.isNotEmpty) {
+      unawaited(ref.read(chatAttachmentServiceProvider).discardDrafts(unsent));
     }
     _controller.dispose();
     _inputFocusNode.dispose();
@@ -259,6 +289,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _pickAttachmentsOnce({required bool images}) async {
+    final pickedFor = ref
+        .read(chatSessionsProvider)
+        .valueOrNull
+        ?.activeThreadId;
+    final revision = _blankRevision;
     if (images &&
         !ref.read(chatModelSupportsImageInputProvider) &&
         ref.read(hostedAiEnabledProvider)) {
@@ -361,7 +396,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               remainingSlots: remainingSlots,
               remainingBytes: globalRemainingBytes,
             );
-      if (!mounted) {
+      if (!mounted ||
+          pickedFor !=
+              ref.read(chatSessionsProvider).valueOrNull?.activeThreadId ||
+          (pickedFor == null && revision != _blankRevision)) {
         await service.discardDrafts(picked);
         return;
       }
@@ -501,8 +539,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final drafts = List<ChatAttachmentDraft>.of(_attachmentDrafts);
     if (typedQuery.isEmpty && drafts.isEmpty ||
         _loading ||
-        _pickingAttachments ||
-        _resumingServerRuns) {
+        _pickingAttachments) {
       return;
     }
     final s = ref.read(stringsProvider);
@@ -561,13 +598,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       chatState.messages,
     );
 
-    setState(() {
-      _loading = true;
-      _attachmentDrafts.removeWhere(drafts.contains);
-    });
     final runId = ++_answerRunId;
-    final runControl = _AnswerRunControl(runId)..editorOwner = _ownerKey;
-    _answerRunControls[runId] = runControl;
+    final requestKey = const Uuid().v4();
+    final runControl = _AnswerRunControl(runId)
+      ..threadId = chatState.activeThreadId
+      ..blankRevision = _blankRevision
+      ..wantsWeb = ref.read(chatWebSearchEnabledProvider)
+      ..requestKey = requestKey
+      ..editorOwner = _ownerKey;
+    setState(() {
+      _answerRunControls[runId] = runControl;
+      _attachmentDrafts.removeWhere(drafts.contains);
+      if (overrideQuery == null) _controller.clear();
+    });
     final sessions = ref.read(chatSessionsProvider.notifier);
     ChatMessageRecord? pending;
     PersistedUserMessage? persistedUser;
@@ -579,17 +622,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             .toList(growable: false),
       );
       runControl.threadId = persistedUser.threadId;
-      if (mounted) {
-        if (overrideQuery == null) _controller.clear();
-      }
+      sessions.beginRequest(requestKey);
       pending = await sessions.addPendingMessage(
+        requestKey: requestKey,
         threadId: persistedUser.threadId,
         query: query,
       );
       runControl
         ..messageId = pending.id
         ..requestKey = pending.aiRunRequestKey;
-      if (runControl.cancelRequested || runId != _answerRunId) {
+      if (runControl.cancelRequested) {
         await _finishUnstartedCancellation(runControl);
         return;
       }
@@ -602,8 +644,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         runControl: runControl,
       );
     } catch (error, stackTrace) {
-      if (persistedUser == null && mounted && drafts.isNotEmpty) {
-        setState(() => _attachmentDrafts.insertAll(0, drafts));
+      if (persistedUser == null && mounted) {
+        if (identical(_visibleRun, runControl)) {
+          if (overrideQuery == null && _controller.text.isEmpty) {
+            _controller.text = typedQuery;
+          }
+          setState(() => _attachmentDrafts.insertAll(0, drafts));
+        } else {
+          await ref.read(chatAttachmentServiceProvider).discardDrafts(drafts);
+        }
       }
       _handleRunFailure(
         pending: pending,
@@ -612,7 +661,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         runId: runId,
       );
     } finally {
-      _answerRunControls.remove(runId);
+      sessions.endRequest(requestKey);
       _finishLoading(runId);
     }
   }
@@ -621,7 +670,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// question or creating a second assistant bubble.
   Future<void> _retry(ChatMessage message) async {
     final query = message.query ?? '';
-    if (query.isEmpty || _loading || _resumingServerRuns) return;
+    if (query.isEmpty || _loading) return;
     final chatState = ref.read(chatSessionsProvider).valueOrNull;
     if (chatState == null) return;
     final record = _findMessage(chatState.messages, message.id);
@@ -661,17 +710,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       history: history,
     );
 
-    setState(() {
-      _loading = true;
-    });
+    final sessions = ref.read(chatSessionsProvider.notifier);
+    final requestKey = const Uuid().v4();
+    sessions.beginRequest(requestKey);
     final runId = ++_answerRunId;
-    final retried = record.retrying(aiRunRequestKey: const Uuid().v4());
+    final retried = record.retrying(aiRunRequestKey: requestKey);
     final runControl = _AnswerRunControl(runId)
       ..editorOwner = _ownerKey
+      ..wantsWeb = ref.read(chatWebSearchEnabledProvider)
       ..threadId = retried.threadId
       ..messageId = retried.id
       ..requestKey = retried.aiRunRequestKey;
-    _answerRunControls[runId] = runControl;
+    setState(() => _answerRunControls[runId] = runControl);
     try {
       if (retrySourceUser.privateEvidenceUsed !=
           sourceUserMessage.privateEvidenceUsed) {
@@ -682,7 +732,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             .updateMessage(retrySourceUser);
       }
       await ref.read(chatSessionsProvider.notifier).updateMessage(retried);
-      if (runControl.cancelRequested || runId != _answerRunId) {
+      if (runControl.cancelRequested) {
         await _finishUnstartedCancellation(runControl);
         return;
       }
@@ -702,7 +752,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         runId: runId,
       );
     } finally {
-      _answerRunControls.remove(runId);
+      sessions.endRequest(requestKey);
       _finishLoading(runId);
     }
   }
@@ -718,10 +768,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   /// Runs the RAG pipeline and writes the outcome back onto [pending].
-  ///
-  /// [runId] identifies this specific answer run. If the widget started a
-  /// newer run (retry) in the meantime, this run's result and loading-flag
-  /// reset are discarded.
   Future<void> _runAnswer({
     required String? previousRunId,
     required ChatMessageRecord pending,
@@ -730,13 +776,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     required bool threadPrivateEvidenceContext,
     required _AnswerRunControl runControl,
   }) async {
-    final runId = runControl.localRunId;
     final sessions = ref.read(chatSessionsProvider.notifier);
     var activePending = pending;
     final settings = ref.read(settingsProvider).valueOrNull;
     final s = ref.read(stringsProvider);
-    Future<void> finish(ChatMessageRecord updated) =>
-        sessions.updateMessage(updated);
+    Future<void> finish(ChatMessageRecord updated) async {
+      if (!runControl.cancelRequested) await sessions.updateMessage(updated);
+    }
 
     if (settings == null || ref.read(chatAiGatewayProvider) == null) {
       await finish(
@@ -769,7 +815,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return;
     }
 
-    final conversation = ref.read(ragConversationServiceProvider);
+    final hostedAgentForCreate = ref.read(hostedAgentFactoryProvider)?.call();
+    runControl.observer = hostedAgentForCreate;
+    final conversation = ref
+        .read(ragConversationFactoryProvider)
+        ?.call(hostedAgentForCreate);
     if (conversation == null) {
       await finish(
         pending.copyWith(
@@ -786,7 +836,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         .where((a) => a.hasPublishedMemory)
         .toList();
 
-    final hostedAgentForCreate = ref.read(hostedAgentServiceProvider);
     final usesHostedAgent = hostedAgentForCreate != null;
     final agentClientTools = usesHostedAgent
         ? ref.read(hostedAgentClientToolsCapabilitiesProvider)
@@ -798,7 +847,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           currentUser: userMessage,
           history: history,
         );
-    final wantsWeb = ref.read(chatWebSearchEnabledProvider);
+    final wantsWeb = runControl.wantsWeb;
     final combined = agentClientTools?.combinedNoteTools == true;
     final noteEditing =
         agentClientTools?.noteEditorAvailable == true &&
@@ -861,7 +910,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           );
         }
       } catch (error) {
-        if (runControl.cancelRequested || runId != _answerRunId) {
+        if (runControl.cancelRequested) {
           await _finishUnstartedCancellation(runControl);
           return;
         }
@@ -888,7 +937,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // a valid source — only block when the user expects local-only answers.
     if (completedArticles.isEmpty &&
         activeSettings.chatKnowledgeSourceIndex == 0 &&
-        !ref.read(chatWebSearchEnabledProvider) &&
+        !wantsWeb &&
         userMessage.attachments.isEmpty &&
         agentClientTools == null) {
       final privateEvidenceUsed = await _persistCompletedTurnPrivateEvidence(
@@ -919,14 +968,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
     bool durableRunStillPending() {
       if (liveServerRunId == null) return false;
-      final status = ref.read(hostedAgentServiceProvider)?.lastRunStatus;
+      final status = hostedAgentForCreate?.lastRunStatus;
       return status != 'completed' &&
           status != 'failed' &&
           status != 'cancelled';
     }
 
     Future<void> keepDurableRunPending(String partialAnswer) async {
-      final hostedAgent = ref.read(hostedAgentServiceProvider);
+      final hostedAgent = hostedAgentForCreate;
       await finish(
         activePending.copyWith(
           content: partialAnswer.isEmpty
@@ -944,7 +993,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     ];
 
     void publishDelta(String delta) {
-      if (!mounted || runId != _answerRunId || delta.isEmpty) return;
+      if (!mounted || runControl.cancelRequested || delta.isEmpty) return;
       streamedAnswer.write(delta);
       final partial = activePending.copyWith(
         content: streamedAnswer.toString(),
@@ -963,7 +1012,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       }
       lastPartialPersist = now;
       partialPersistChain = partialPersistChain.then((_) async {
-        if (runControl.cancelRequested || runId != _answerRunId) return;
+        if (runControl.cancelRequested) return;
         try {
           await sessions.updateMessage(partial);
         } catch (_) {
@@ -974,7 +1023,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
 
     void publishAgentEvent(HostedAgentEvent event) {
-      if (!mounted || runId != _answerRunId) return;
+      if (!mounted || runControl.cancelRequested) return;
       // Reasoning text is deliberately never surfaced in the client; the
       // working indicator in the bubble animates while the Agent is busy.
       if (event.type == 'thinking.delta') return;
@@ -1026,7 +1075,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       );
       sessions.replaceMessageInMemory(partial);
       partialPersistChain = partialPersistChain.then((_) async {
-        if (runControl.cancelRequested || runId != _answerRunId) return;
+        if (runControl.cancelRequested) return;
         try {
           await sessions.updateMessage(partial);
         } catch (_) {
@@ -1035,7 +1084,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       });
     }
 
-    if (runControl.cancelRequested || runId != _answerRunId) {
+    if (runControl.cancelRequested) {
       await _finishUnstartedCancellation(runControl);
       return;
     }
@@ -1093,7 +1142,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       activeCreateOwnerUserId = ownerUserId;
       activeCreateRequestKey = requestKey;
     }
-    if (runControl.cancelRequested || runId != _answerRunId) {
+    if (runControl.cancelRequested) {
       await _finishUnstartedCancellation(runControl);
       final createOwner = activeCreateOwnerUserId;
       final createKey = activeCreateRequestKey;
@@ -1202,7 +1251,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           // Persisting the server id is the onRunCreated commit point. If Stop
           // raced with it, the request marker is also CAS-protected and is
           // retried after process restart until the backend acknowledges it.
-          if (runControl.cancelRequested || runId != _answerRunId) {
+          if (runControl.cancelRequested) {
             await sessions.requestServerRunCancellation(
               messageId: pending.id,
               expectedRequestKey: pending.aiRunRequestKey,
@@ -1213,9 +1262,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         idempotencyKey: pending.aiRunRequestKey ?? pending.id,
       );
       await partialPersistChain;
-      if (runId != _answerRunId) {
-        // This run was superseded by a newer retry while
-        // the request was in flight — discard its outcome.
+      if (runControl.cancelRequested) {
         if (runControl.serverRunId == null) {
           await _finishUnstartedCancellation(runControl);
         }
@@ -1286,7 +1333,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       }
     } catch (error) {
       await partialPersistChain;
-      if (runId != _answerRunId) {
+      if (runControl.cancelRequested) {
         if (runControl.serverRunId == null) {
           await _finishUnstartedCancellation(runControl);
         }
@@ -1322,10 +1369,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
-  /// Queues a durable-run recovery attempt without ever running it beside a
-  /// live answer request. Keeping the request latched is important: settings
-  /// and authentication can still be loading on the first frame, and a live
-  /// POST has no server run id until its create response arrives.
+  /// Live runs are excluded by ID; unrelated streams can recover concurrently.
   void _schedulePendingServerRunResume() {
     if (!mounted) return;
     // A real lifecycle/provider/live-run transition is a fresh signal. Let it
@@ -1358,19 +1402,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (!mounted || _resumingServerRuns || !_pendingServerRunResumeRequested) {
       return;
     }
-    // [_loading] is set before any persistence or network await in send/retry,
-    // closing the window before onRunCreated can add a server id. The queued
-    // request is deliberately retained and drained by [_finishLoading].
-    if (_loading || _liveServerRunIds.isNotEmpty) return;
-    final hostedAgent = ref.read(hostedAgentServiceProvider);
-    // The provider is temporarily null while settings/auth are loading. A
-    // provider listener in build will retry when it becomes available.
-    if (hostedAgent == null) return;
-
+    // Reading a stale provider can synchronously trigger its listener.
     _resumingServerRuns = true;
-    _pendingServerRunResumeRequested = false;
     var recoveryFailed = false;
     try {
+      final hostedAgent = ref.read(hostedAgentServiceProvider);
+      _pendingServerRunResumeRequested = false;
+      if (hostedAgent == null) return;
       final sessions = ref.read(chatSessionsProvider.notifier);
       await sessions.retryPendingRunCancellations();
       recoveryFailed = await sessions.reconcileAmbiguousServerRuns(
@@ -1381,27 +1419,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         ownerUserId: hostedAgent.currentUserId,
         ownerDeviceId: hostedAgent.currentDeviceId,
       );
-      for (final message in pending) {
-        final runId = message.aiRunId;
-        if (!mounted ||
-            runId == null ||
-            runId.trim().isEmpty ||
-            _liveServerRunIds.contains(runId)) {
-          continue;
-        }
-        try {
-          await _resumeOneServerRun(
-            message,
-            runId: runId,
-            hostedAgent: hostedAgent,
-          );
-        } catch (_) {
-          // One unavailable or locally unpersistable run must not starve the
-          // other conversations in this recovery batch. _resumeOneServerRun
-          // already logs the precise failure and leaves this message pending.
-          recoveryFailed = true;
-        }
-      }
+      final factory = ref.read(hostedAgentFactoryProvider);
+      if (factory == null) return;
+      await Future.wait(
+        pending.map((message) async {
+          final runId = message.aiRunId;
+          if (!mounted ||
+              runId == null ||
+              runId.trim().isEmpty ||
+              _liveServerRunIds.contains(runId) ||
+              _answerRunControls.values.any(
+                (run) => run.messageId == message.id,
+              )) {
+            return;
+          }
+          try {
+            await _resumeOneServerRun(
+              message,
+              runId: runId,
+              hostedAgent: factory(),
+            );
+          } catch (_) {
+            recoveryFailed = true;
+          }
+        }),
+      );
       if (recoveryFailed) {
         _pendingServerRunResumeRequested = true;
         _schedulePendingServerRunResumeRetry();
@@ -1590,6 +1632,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         assistantMessage: message,
         serverPrivateEvidence: hostedAgent.lastPrivateEvidenceUsed,
       );
+      if (!isStillCurrent()) return;
       await sessions.updateMessage(
         message.copyWith(
           content: answer,
@@ -1720,7 +1763,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     required StackTrace stackTrace,
     required int runId,
   }) {
-    if (runId != _answerRunId || !mounted) return;
+    if (!mounted || _answerRunControls[runId]?.cancelRequested != false) return;
     developer.log(
       'chat answer run failed outside the normal RAG error path',
       name: 'memora.chat',
@@ -1746,24 +1789,27 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _stopGeneration() async {
-    if (!_loading) return;
-    final stoppingRunId = _answerRunId;
-    final control = _answerRunControls[stoppingRunId];
-    if (control == null) return;
-
-    control.cancelRequested = true;
-    // Invalidate every UI/result callback before the first persistence or
-    // network await. The still-running future retains [control] so a late
-    // onRunCreated callback can attach-and-cancel or tombstone the server run.
-    _answerRunId++;
-    // A HostedAgentService observer intentionally carries `last*` state for
-    // one run. Give any subsequent send a fresh observer while the cancelled
-    // stream drains on its captured instance, so late terminal events cannot
-    // contaminate the next answer's status or citations.
-    final hostedAgent = ref.read(hostedAgentServiceProvider);
-    hostedAgent?.cancelPendingCreate();
-    ref.invalidate(hostedAgentServiceProvider);
-    if (mounted) setState(() => _loading = false);
+    final control = _visibleRun;
+    if (control == null) {
+      final pending = _pendingServerMessage;
+      if (pending == null) return;
+      final sessions = ref.read(chatSessionsProvider.notifier);
+      await sessions.markRunCancellationRequested(
+        messageId: pending.id,
+        expectedRequestKey: pending.aiRunRequestKey,
+      );
+      await ref
+          .read(agentClientToolLifecycleProvider)
+          .revokeRun(pending.aiRunId!);
+      await sessions.requestServerRunCancellation(
+        messageId: pending.id,
+        expectedRequestKey: pending.aiRunRequestKey,
+        runId: pending.aiRunId!,
+      );
+      return;
+    }
+    setState(() => control.cancelRequested = true);
+    control.observer?.cancelPendingCreate();
 
     final messageId = control.messageId;
     if (messageId == null) return;
@@ -1819,11 +1865,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   void _finishLoading(int runId) {
-    // Only the current run may release the loading flag; a stale run must not
-    // unlock the input while a retry is already in progress.
-    if (runId != _answerRunId) return;
+    _answerRunControls.remove(runId);
     if (mounted) {
-      setState(() => _loading = false);
+      setState(() {});
       _schedulePendingServerRunResume();
     }
   }
@@ -2107,9 +2151,34 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     return title.length > 60 ? title.substring(0, 60) : title;
   }
 
+  void _switchComposer(String? previous, String? next) {
+    if (previous != null) {
+      _savedDrafts[previous] = (
+        _controller.value,
+        List.of(_attachmentDrafts),
+        ref.read(chatWebSearchEnabledProvider),
+      );
+    } else if (_attachmentDrafts.isNotEmpty) {
+      unawaited(
+        ref
+            .read(chatAttachmentServiceProvider)
+            .discardDrafts(List.of(_attachmentDrafts)),
+      );
+    }
+    _blankRevision++;
+    final draft = _savedDrafts.remove(next);
+    _attachmentDrafts
+      ..clear()
+      ..addAll(draft?.$2 ?? const []);
+    _controller.value = draft?.$1 ?? TextEditingValue.empty;
+    ref.read(chatWebSearchEnabledProvider.notifier).state = draft?.$3 ?? false;
+  }
+
   Future<void> _startNewThread() async {
+    if (ref.read(chatSessionsProvider).valueOrNull?.activeThreadId == null) {
+      _switchComposer(null, null);
+    }
     await ref.read(chatSessionsProvider.notifier).startNewThread();
-    _controller.clear();
   }
 
   Future<void> _selectThread(String threadId) async {
@@ -2127,13 +2196,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         .toList(growable: false);
     for (final control in controls) {
       control.cancelRequested = true;
+      control.observer?.cancelPendingCreate();
     }
-    if (controls.any((control) => control.localRunId == _answerRunId)) {
-      _answerRunId++;
-      ref.invalidate(hostedAgentServiceProvider);
-      if (mounted) setState(() => _loading = false);
-    }
-
     final sessions = ref.read(chatSessionsProvider.notifier);
     // Persist Stop intent before the repository deletion. If onRunCreated won
     // first, deleteThread captures its run id in the tombstone; if deletion
@@ -2150,6 +2214,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       threadId,
       ownerUserId: ref.read(hostedAgentServiceProvider)?.currentUserId,
     );
+    final draft = _savedDrafts.remove(threadId);
+    if (draft != null) {
+      await ref.read(chatAttachmentServiceProvider).discardDrafts(draft.$2);
+    }
     // Only after the deletion tombstone is durable may local tool receipts be
     // erased. A crash at any earlier await leaves an explicit cancel intent;
     // a crash after deletion leaves the tombstone as the recovery authority.
@@ -2175,6 +2243,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       previous,
       next,
     ) {
+      final before = previous?.valueOrNull;
+      final after = next.valueOrNull;
+      if (before != null &&
+          after != null &&
+          before.activeThreadId != after.activeThreadId) {
+        // The first send assigns a durable id to this same composer.
+        final created =
+            before.activeThreadId == null &&
+            after.activeThreadId != null &&
+            !before.threads.any((thread) => thread.id == after.activeThreadId);
+        if (!created) {
+          _switchComposer(before.activeThreadId, after.activeThreadId);
+        }
+      }
       if (next.hasValue && previous?.hasValue != true) {
         _schedulePendingServerRunResume();
       }

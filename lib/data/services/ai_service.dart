@@ -33,7 +33,16 @@ class AiSummaryResult {
   final List<String> tags;
   final MemoryDocument? memory;
 
-  const AiSummaryResult({this.title, this.tags = const [], this.memory});
+  final bool includesClassification;
+  final String? suggestedFolderId;
+
+  const AiSummaryResult({
+    this.title,
+    this.tags = const [],
+    this.memory,
+    this.includesClassification = false,
+    this.suggestedFolderId,
+  });
 
   String? get summary {
     final rendered = memory?.toMarkdown().trim();

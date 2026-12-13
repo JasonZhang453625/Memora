@@ -33,6 +33,7 @@ class HostedAiService implements AiGateway, MultimodalAiGateway {
   final HostedTaskGateway? _taskGateway;
   final String model;
   final HostedAiPurpose purpose;
+  final bool supportsArticleSummary;
   final Duration timeout;
 
   @override
@@ -48,6 +49,7 @@ class HostedAiService implements AiGateway, MultimodalAiGateway {
     required Future<AuthSession?> Function() refreshSession,
     required this.model,
     required this.purpose,
+    this.supportsArticleSummary = false,
     HostedTaskGateway? taskGateway,
     this.timeout = AiService.defaultTimeout,
     this.thinkingLevel = AiThinkingLevel.none,
@@ -156,6 +158,9 @@ class HostedAiService implements AiGateway, MultimodalAiGateway {
     String title,
     String content, {
     required HostedTaskSummaryLanguage language,
+    bool detailed = false,
+    List<String> existingTags = const [],
+    List<HostedTaskFolderCandidate> folders = const [],
     String? operationKey,
     HostedTaskOperationContext? operation,
   }) async {
@@ -173,6 +178,70 @@ class HostedAiService implements AiGateway, MultimodalAiGateway {
     }
 
     try {
+      final bound = gateway is HostedTaskRunService && operation != null
+          ? await gateway.boundSummary(operation)
+          : null;
+      if (bound == HostedTaskProfile.summaryArticle ||
+          bound == null && supportsArticleSummary) {
+        if (normalizedContent.length > 204000) {
+          throw const HostedTaskRunException(
+            code: 'hosted_task_request_too_large',
+            message: 'Article exceeds the supported length.',
+            statusCode: 413,
+            retryable: false,
+          );
+        }
+        final input = <String, dynamic>{
+          if (title.trim().isNotEmpty) 'title': _limit(title.trim(), 2000),
+          'content': normalizedContent,
+          'style': detailed ? 'detailed' : 'brief',
+          'language': language.wireName,
+          if (existingTags.isNotEmpty)
+            'existingTags': existingTags
+                .map((t) => _limit(t.trim(), 80))
+                .where((t) => t.isNotEmpty)
+                .take(200)
+                .toList(),
+          'folders': _folderInput(folders),
+        };
+        _preflight(gateway, HostedTaskProfile.summaryArticle, input);
+        return await _runValidatedTask<AiSummaryResult>(
+          gateway: gateway,
+          profile: HostedTaskProfile.summaryArticle,
+          idempotencyKey: _taskKey(
+            'summary-article',
+            operationKey: operationKey,
+          ),
+          input: input,
+          operation: operation?.child('summary.article'),
+          validate: (task) {
+            final core = _parseSummaryFinal(task);
+            final tags = task.result['tags'];
+            final folderId = task.result['folderId'];
+            if (tags is! List ||
+                tags.any((t) => t is! String) ||
+                folderId != null && folderId is! String) {
+              throw const FormatException('Invalid article classification.');
+            }
+            return AiSummaryResult(
+              title: core.title,
+              memory: core.memory,
+              includesClassification: true,
+              tags: tags
+                  .cast<String>()
+                  .map((t) => t.trim())
+                  .where((t) => t.isNotEmpty)
+                  .toSet()
+                  .take(12)
+                  .toList(),
+              suggestedFolderId: folders.any((f) => f.id == folderId)
+                  ? folderId as String?
+                  : null,
+            );
+          },
+        );
+      }
+
       final chunkCount = (normalizedContent.length / _taskChunkSize).ceil();
       if (chunkCount > 1000) {
         lastError = 'Article is too long for hosted Pi summarization.';
@@ -185,8 +254,11 @@ class HostedAiService implements AiGateway, MultimodalAiGateway {
         chunkCount: chunkCount,
       );
       final summaryOperation = operation?.withPlanDigest(planDigest);
+      // A single source fits the legacy final profile's 20k item limit.
+      // Keep existing chunk bindings replayable after an app upgrade.
+      final direct = chunkCount == 1 && bound != HostedTaskProfile.summaryChunk;
       final chunkInputs = <Map<String, dynamic>>[];
-      for (var index = 0; index < chunkCount; index++) {
+      for (var index = 0; !direct && index < chunkCount; index++) {
         final start = index * _taskChunkSize;
         final end = (start + _taskChunkSize).clamp(0, normalizedContent.length);
         final input = <String, dynamic>{
@@ -199,14 +271,16 @@ class HostedAiService implements AiGateway, MultimodalAiGateway {
         _preflight(gateway, HostedTaskProfile.summaryChunk, input);
         chunkInputs.add(input);
       }
-      _preflightSummaryFinalPlan(
-        gateway,
-        title: title,
-        chunkCount: chunkCount,
-        language: language,
-      );
-      final chunkSummaries = <String>[];
-      for (var index = 0; index < chunkCount; index++) {
+      if (!direct) {
+        _preflightSummaryFinalPlan(
+          gateway,
+          title: title,
+          chunkCount: chunkCount,
+          language: language,
+        );
+      }
+      final chunkSummaries = <String>[if (direct) normalizedContent];
+      for (var index = 0; index < chunkInputs.length; index++) {
         final idempotencyKey = _taskKey(
           'summary-chunk-$index',
           operationKey: operationKey,
@@ -238,6 +312,7 @@ class HostedAiService implements AiGateway, MultimodalAiGateway {
       );
     } on HostedTaskRunException catch (error) {
       _captureTaskError(error);
+      lastError = '${error.code}: ${error.message}';
       return const AiSummaryResult();
     } on FormatException catch (error) {
       lastError = error.message;
@@ -311,7 +386,8 @@ class HostedAiService implements AiGateway, MultimodalAiGateway {
     final input = <String, dynamic>{
       if (title.trim().isNotEmpty) 'title': _limit(title.trim(), 2000),
       if (summary.trim().isNotEmpty) 'summary': _limit(summary.trim(), 500000),
-      if (content.trim().isNotEmpty) 'content': _limit(content.trim(), 500000),
+      if (content.trim().isNotEmpty && content.trim() != summary.trim())
+        'content': _limit(content.trim(), 500000),
       if (existingTags.isNotEmpty)
         'existingTags': existingTags
             .map((tag) => _limit(tag.trim(), 80))
@@ -346,6 +422,19 @@ class HostedAiService implements AiGateway, MultimodalAiGateway {
     );
   }
 
+  static List<Map<String, String>> _folderInput(
+    List<HostedTaskFolderCandidate> folders,
+  ) => folders
+      .where((f) => f.id.trim().isNotEmpty && f.name.trim().isNotEmpty)
+      .take(5000)
+      .map(
+        (f) => {
+          'id': _limit(f.id.trim(), 200),
+          'name': _limit(f.name.trim(), 500),
+        },
+      )
+      .toList(growable: false);
+
   Future<String?> suggestFolderTask({
     required String title,
     required String summary,
@@ -372,21 +461,10 @@ class HostedAiService implements AiGateway, MultimodalAiGateway {
             .where((tag) => tag.isNotEmpty)
             .take(200)
             .toList(growable: false),
-      'folders': folders
-          .where(
-            (folder) =>
-                folder.id.trim().isNotEmpty && folder.name.trim().isNotEmpty,
-          )
-          .take(5000)
-          .map(
-            (folder) => {
-              'id': _limit(folder.id.trim(), 200),
-              'name': _limit(folder.name.trim(), 500),
-            },
-          )
-          .toList(growable: false),
+      'folders': _folderInput(folders),
       'language': language.wireName,
     };
+    if ((input['folders'] as List).isEmpty) return null;
     _preflight(gateway, HostedTaskProfile.memoryFolder, input);
     final idempotencyKey = _taskKey(
       'memory-folder',

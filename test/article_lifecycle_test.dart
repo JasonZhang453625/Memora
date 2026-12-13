@@ -56,7 +56,10 @@ class _PausedHostedTaskGateway implements HostedTaskGateway {
           resultSchemaVersion: 1,
           result: const {'summaryMarkdown': 'Chunk summary'},
         );
+      case HostedTaskProfile.summaryArticle:
       case HostedTaskProfile.summaryFinal:
+        if (!start.isCompleted) start.complete();
+        await finish.future;
         return HostedTaskRunResult(
           runId: 'run-final',
           profile: profile,

@@ -121,22 +121,7 @@ class ProcessingPipeline {
       await _notifyStage(current, ProcessingStage.summary);
     }
 
-    // Stage 4: Tag generation (dedicated hosted memory.tags task)
-    current = await _stageTags(current);
-    if (current.processingStatus == ProcessingStatus.failed) {
-      await _articles.saveProgress(current);
-      return current;
-    }
-
-    // Stage 5: Folder suggestion (writes suggestedFolderId for confirmation)
-    current = await _stageFolderSuggestion(current);
-    if (current.processingStatus == ProcessingStatus.failed) {
-      await _articles.saveProgress(current);
-      return current;
-    }
-
-    // Mark completed.
-    return _complete(article, current);
+    return _finishClassification(article, current);
   }
 
   /// Full-text save path: metadata → extract body → store body as summary
@@ -188,18 +173,7 @@ class ProcessingPipeline {
     );
     await _articles.saveProgress(current);
 
-    current = await _stageTags(current);
-    if (current.processingStatus == ProcessingStatus.failed) {
-      await _articles.saveProgress(current);
-      return current;
-    }
-    current = await _stageFolderSuggestion(current);
-    if (current.processingStatus == ProcessingStatus.failed) {
-      await _articles.saveProgress(current);
-      return current;
-    }
-
-    return _complete(article, current);
+    return _finishClassification(article, current);
   }
 
   /// Continues a durable queued job after an app restart.
@@ -219,18 +193,44 @@ class ProcessingPipeline {
       for (final image in article.imageAttachments) {
         if (await _attachments.resolve(image.localPath) == null) return null;
       }
+    }
+    if (article.attachments.isEmpty &&
+        article.localFilePath != null &&
+        await _attachments.resolve(article.localFilePath) == null) {
+      return null;
+    }
+    final savedFullText =
+        article.isFullText &&
+        article.memory?.kind == MemoryKind.fullText &&
+        (article.processingStage == ProcessingStage.tags ||
+            article.processingStage == ProcessingStage.folderSuggestion);
+    if (!article.regenerateMemory &&
+        (savedFullText || article.hasSummary && !article.isFullText)) {
+      _settings = _getSettings();
+      _folders = List<Folder>.from(_getFolders());
+      return _finishClassification(
+        article,
+        article.copyWith(processingStatus: ProcessingStatus.processing),
+      );
+    }
+    if (article.isLocalImage) {
       return processImages(article);
     }
     if (article.attachments.any((item) => !item.isImage)) {
       return _processSources(article);
     }
     if (article.isLocalAttachment && article.localFilePath != null) {
-      if (await _attachments.resolve(article.localFilePath) == null) {
-        return null;
-      }
       return _resumeLocalAttachment(article);
     }
     if (!article.hasSourceLink && article.originalText.isNotEmpty) {
+      return processFile(article, article.originalText);
+    }
+    // A pending web task already has a persisted source snapshot. Do not
+    // refetch a changed or unavailable page to observe a paid run.
+    if (!article.isFullText &&
+        !article.regenerateMemory &&
+        article.hostedTaskGeneration != null &&
+        article.originalText.isNotEmpty) {
       return processFile(article, article.originalText);
     }
     return article.isFullText ? processFullText(article) : process(article);
@@ -264,6 +264,9 @@ class ProcessingPipeline {
     return article.copyWith(
       processingStatus: ProcessingStatus.pending,
       processingError: Article.clearValue,
+      processingStage: article.processingError?.startsWith('folder:') == true
+          ? ProcessingStage.folderSuggestion
+          : article.processingStage,
       retryCount: article.retryCount + 1,
       hostedTaskGeneration: generation,
     );
@@ -483,6 +486,12 @@ class ProcessingPipeline {
 
     var current = article;
 
+    if (!fullText && article.hasSummary && !article.regenerateMemory) {
+      return _finishClassification(
+        article,
+        article.copyWith(processingStatus: ProcessingStatus.processing),
+      );
+    }
     if (fullText) {
       current = current.copyWith(
         processingStatus: ProcessingStatus.processing,
@@ -521,20 +530,61 @@ class ProcessingPipeline {
       }
     }
 
-    current = await _stageTags(current);
-    if (current.processingStatus == ProcessingStatus.failed) {
-      await _articles.saveProgress(current);
-      return current;
+    return _finishClassification(article, current);
+  }
+
+  Future<Article> _finishClassification(
+    Article started,
+    Article current,
+  ) async {
+    if (current.memory?.generation?.promptVersion == 'pi-article-v1') {
+      return _complete(started, current);
     }
 
-    // Stage 5: Folder suggestion
+    // Publish the legacy summary independently of the optional tasks.
+    // Save generated tags before folder selection, using the same edit merge
+    // as completion so retries never resurrect a removed user tag.
+    final hasResult =
+        current.hasSummary || current.memory?.kind == MemoryKind.fullText;
+    final resumeFolder =
+        current.processingStage == ProcessingStage.folderSuggestion &&
+        hasResult &&
+        !current.regenerateMemory;
+    if (!resumeFolder) {
+      if (hasResult) {
+        final published = await _articles.saveProgress(
+          current.copyWith(processingStage: ProcessingStage.tags),
+          started: started,
+        );
+        if (published != null) {
+          started = current = published;
+        } else if (!current.url.startsWith('memora://chat/')) {
+          return _complete(started, current);
+        }
+      }
+      current = await _stageTags(current);
+      if (current.processingStatus == ProcessingStatus.failed) {
+        await _articles.saveProgress(current);
+        return current;
+      }
+      if (hasResult && _folderCandidates.isNotEmpty) {
+        final tagged = await _articles.saveProgress(
+          current.copyWith(processingStage: ProcessingStage.folderSuggestion),
+          started: started,
+        );
+        if (tagged != null) {
+          started = current = tagged;
+        } else if (!current.url.startsWith('memora://chat/')) {
+          return _complete(started, current);
+        }
+      }
+    }
     current = await _stageFolderSuggestion(current);
     if (current.processingStatus == ProcessingStatus.failed) {
       await _articles.saveProgress(current);
       return current;
     }
-
-    return _complete(article, current);
+    return _complete(started, current);
   }
 
   Future<Article> _complete(Article started, Article current) async {
@@ -599,6 +649,7 @@ class ProcessingPipeline {
   }
 
   Future<Article> _stageSummary(Article article) async {
+    article = article.copyWith(processingStage: ProcessingStage.summary);
     await _notifyStage(article, ProcessingStage.summary);
     final settings = _settings;
     final ai = _aiGateway;
@@ -631,6 +682,9 @@ class ProcessingPipeline {
         article.title,
         cachedContent,
         language: taskLanguage,
+        detailed: settings.summaryVerbosityIndex == 1,
+        existingTags: article.tags,
+        folders: _folderCandidates,
         operationKey: operation.key,
         operation: operation.context,
       );
@@ -659,7 +713,9 @@ class ProcessingPipeline {
           method: 'llm',
           provider: 'memora-hosted',
           model: ai.model,
-          promptVersion: 'pi-summary-v1',
+          promptVersion: result.includesClassification
+              ? 'pi-article-v1'
+              : 'pi-summary-v1',
           generatedAt: DateTime.now(),
         ),
       );
@@ -667,7 +723,10 @@ class ProcessingPipeline {
         title: article.hasCustomTitle
             ? article.title
             : newTitle ?? article.title,
-        tags: article.tags,
+        tags: {...article.tags, ...result.tags}.toList(),
+        suggestedFolderId: result.includesClassification
+            ? result.suggestedFolderId ?? Article.clearValue
+            : article.suggestedFolderId ?? Article.clearValue,
         summary: Article.clearValue,
         memory: generatedMemory,
         isFullText: false,
@@ -678,7 +737,11 @@ class ProcessingPipeline {
   }
 
   Future<Article> _stageTags(Article article) async {
-    final live = await _notifyStage(article, ProcessingStage.tags);
+    article = article.copyWith(processingStage: ProcessingStage.tags);
+    final live =
+        article.hasSummary || article.memory?.kind == MemoryKind.fullText
+        ? article
+        : await _notifyStage(article, ProcessingStage.tags);
     if (live == null && !article.url.startsWith('memora://chat/')) {
       return article;
     }
@@ -697,7 +760,7 @@ class ProcessingPipeline {
         final existing = Set<String>.from(article.tags);
         final merged = [...article.tags];
         for (final tag in tags) {
-          if (!existing.contains(tag)) merged.add(tag);
+          if (existing.add(tag)) merged.add(tag);
         }
         article = article.copyWith(tags: merged);
       }
@@ -724,7 +787,7 @@ class ProcessingPipeline {
     return ai.generateTagsTask(
       title: article.title,
       summary: summary,
-      content: summary,
+      content: '',
       existingTags: article.tags,
       language: language,
       operationKey: operation.key,
@@ -732,9 +795,21 @@ class ProcessingPipeline {
     );
   }
 
+  List<HostedTaskFolderCandidate> get _folderCandidates => _folders
+      .where((f) => f.id.trim().isNotEmpty && f.name.trim().isNotEmpty)
+      .map((f) => HostedTaskFolderCandidate(id: f.id, name: f.name))
+      .toList(growable: false);
+
   /// Stage 5: Ask AI to suggest the best matching folder. Protocol-v4 hosted
   /// tasks write [Article.suggestedFolderId] for user confirmation.
   Future<Article> _stageFolderSuggestion(Article article) async {
+    final candidates = _folderCandidates;
+    if (candidates.isEmpty) {
+      return article.copyWith(suggestedFolderId: Article.clearValue);
+    }
+    article = article.copyWith(
+      processingStage: ProcessingStage.folderSuggestion,
+    );
     final live = await _notifyStage(article, ProcessingStage.folderSuggestion);
     if (live == null && !article.url.startsWith('memora://chat/')) {
       return article;
@@ -763,12 +838,7 @@ class ProcessingPipeline {
         title: article.title,
         summary: _truncateForAi(article.retrievalText),
         tags: article.tags,
-        folders: _folders
-            .map(
-              (folder) =>
-                  HostedTaskFolderCandidate(id: folder.id, name: folder.name),
-            )
-            .toList(growable: false),
+        folders: candidates,
         language: language,
         operationKey: operation.key,
         operation: operation.context,
@@ -909,6 +979,15 @@ class ProcessingPipeline {
     _contentCache.remove(article.id);
     return article.copyWith(
       processingStatus: ProcessingStatus.failed,
+      processingStage: switch (stage) {
+        'metadata' => ProcessingStage.metadata,
+        'content' => ProcessingStage.content,
+        'summary' => ProcessingStage.summary,
+        'tags' => ProcessingStage.tags,
+        'folder' => ProcessingStage.folderSuggestion,
+        'image_understanding' => ProcessingStage.imageUnderstanding,
+        _ => article.processingStage,
+      },
       processingError: msg,
       lastProcessedAt: DateTime.now(),
     );

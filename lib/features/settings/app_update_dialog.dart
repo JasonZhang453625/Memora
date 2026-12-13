@@ -51,6 +51,11 @@ class AppUpdateDialog extends ConsumerWidget {
     return PopScope(
       canPop: !isMandatory,
       child: AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+        titlePadding: const EdgeInsets.fromLTRB(24, 24, 24, 12),
+        contentPadding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+        actionsPadding: const EdgeInsets.fromLTRB(24, 4, 24, 22),
+        actionsAlignment: MainAxisAlignment.spaceBetween,
         title: Text(
           isMandatory ? s.mandatoryUpdateTitle : s.newVersionAvailable,
         ),
@@ -90,10 +95,20 @@ class AppUpdateDialog extends ConsumerWidget {
                 if (check != null && manifest != null) ...[
                   Text('${s.currentVersion}：v${check.currentVersion}'),
                   const SizedBox(height: 4),
-                  Text(
-                    '${s.latestVersion}：v${manifest.version} · '
-                    '${formatUpdateBytes(artifact?.size ?? manifest.size)}',
-                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  Text.rich(
+                    TextSpan(
+                      children: [
+                        TextSpan(
+                          text: '${s.latestVersion}：',
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        TextSpan(
+                          text:
+                              'v${manifest.version} · '
+                              '${formatUpdateBytes(artifact?.size ?? manifest.size)}',
+                        ),
+                      ],
+                    ),
                   ),
                   if (manifest.releaseNotes.isNotEmpty) ...[
                     const SizedBox(height: 16),
@@ -101,17 +116,22 @@ class AppUpdateDialog extends ConsumerWidget {
                       s.releaseNotes,
                       style: theme.textTheme.titleSmall,
                     ),
-                    const SizedBox(height: 6),
-                    ...manifest.releaseNotes.map(
-                      (note) => Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Text('• $note'),
+                    const SizedBox(height: 8),
+                    ...manifest.releaseNotes.asMap().entries.map(
+                      (entry) => Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Text(
+                          '${entry.key + 1}. ${entry.value}',
+                          style: const TextStyle(height: 1.45),
+                        ),
                       ),
                     ),
                   ],
                 ],
-                const SizedBox(height: 16),
-                _UpdateProgress(state: state),
+                if (state.phase != AppUpdatePhase.available) ...[
+                  const SizedBox(height: 16),
+                  _UpdateProgress(state: state),
+                ],
               ],
             ),
           ),
@@ -134,25 +154,17 @@ class AppUpdateDialog extends ConsumerWidget {
     switch (state.phase) {
       case AppUpdatePhase.available:
         return [
-          if (!isMandatory) ...[
+          if (!isMandatory)
             GlassButton(
-              dimension: 40,
-              material: GlassMaterial.clear,
-              onPressed: () async {
-                await controller.skipCurrentVersion();
-                if (context.mounted) Navigator.of(context).pop();
-              },
-              child: Text(s.skipVersion),
-            ),
-            GlassButton(
-              dimension: 40,
+              dimension: 42,
               material: GlassMaterial.clear,
               onPressed: () => Navigator.of(context).pop(),
-              child: Text(s.later),
-            ),
-          ],
+              child: Text(s.cancel),
+            )
+          else
+            const SizedBox.shrink(),
           GlassButton(
-            dimension: 40,
+            dimension: 42,
             material: GlassMaterial.tinted,
             tintColor: primary,
             foregroundColor: Colors.white,

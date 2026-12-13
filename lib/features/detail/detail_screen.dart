@@ -18,7 +18,6 @@ class DetailScreen extends ConsumerStatefulWidget {
 
 class _DetailScreenState extends ConsumerState<DetailScreen> {
   late TextEditingController _titleController;
-  late TextEditingController _notesController;
   late TextEditingController _tagController;
   late List<String> _tags;
   late bool _isFavorite;
@@ -29,14 +28,12 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   void initState() {
     super.initState();
     _titleController = TextEditingController(text: widget.article.title);
-    _notesController = TextEditingController(text: widget.article.notes);
     _tagController = TextEditingController();
     _tags = List.from(widget.article.tags);
     _isFavorite = widget.article.isFavorite;
     _selectedFolderId = widget.article.folderId;
 
     _titleController.addListener(_markChanged);
-    _notesController.addListener(_markChanged);
   }
 
   void _markChanged() {
@@ -50,7 +47,6 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
   @override
   void dispose() {
     _titleController.dispose();
-    _notesController.dispose();
     _tagController.dispose();
     super.dispose();
   }
@@ -64,7 +60,6 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
     try {
       final updated = widget.article.copyWith(
         title: _titleController.text.trim(),
-        notes: _notesController.text,
         tags: _tags,
         isFavorite: _isFavorite,
         folderId: _selectedFolderId ?? Article.clearValue,
@@ -139,7 +134,7 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
             onPressed: _handleBack,
             tooltip: s.back,
           ),
-          title: Text(s.articleDetails),
+          title: Text(s.isChinese ? '编辑记忆信息' : 'Edit memory info'),
           actions: [
             IconButton(
               icon: Icon(
@@ -275,17 +270,6 @@ class _DetailScreenState extends ConsumerState<DetailScreen> {
                         }).toList(),
                       ),
                     ),
-                  const SizedBox(height: 16),
-
-                  TextFormField(
-                    controller: _notesController,
-                    decoration: InputDecoration(
-                      labelText: s.isChinese ? '笔记正文' : 'Note text',
-                      alignLabelWithHint: true,
-                    ),
-                    minLines: 4,
-                    maxLines: 12,
-                  ),
                   const SizedBox(height: 16),
 
                   _FolderDropdown(

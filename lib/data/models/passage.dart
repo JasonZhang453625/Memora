@@ -166,7 +166,11 @@ class Article extends HiveObject {
 
   /// A queued replacement keeps the last published version available.
   bool get hasPublishedMemory =>
-      (processingStatus == ProcessingStatus.completed || regenerateMemory) &&
+      (processingStatus == ProcessingStatus.completed ||
+          regenerateMemory ||
+          (hasSummary &&
+              (processingStage == ProcessingStage.tags ||
+                  processingStage == ProcessingStage.folderSuggestion))) &&
       hasMemory;
 
   String get displayMemoryMarkdown =>

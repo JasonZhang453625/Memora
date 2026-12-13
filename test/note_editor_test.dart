@@ -25,6 +25,7 @@ import 'package:memora/data/services/sync_outbox_service.dart';
 import 'package:memora/data/services/sync_service.dart';
 import 'package:memora/features/chat/note_review_card.dart';
 import 'package:memora/features/chat/note_difference.dart';
+import 'package:memora/features/reader/note_body_session.dart';
 import 'package:memora/features/reader/summary_screen.dart';
 import 'package:memora/shared/providers/connectivity_provider.dart';
 import 'package:memora/shared/widgets/auto_sync_host.dart';
@@ -216,6 +217,110 @@ void main() {
     await Hive.close();
     await dir.delete(recursive: true);
   });
+  test(
+    'private drafts recover without publishing, undo clears and commit enqueues',
+    () async {
+      container.read(currentSessionProvider);
+      final first = await NoteBodySession.open(seed, notifier);
+      first.controller.text = '临时草稿';
+      await first.flushDraft();
+      expect(first.draftSaved, isTrue);
+      first.dispose();
+      await Hive.box(NoteBodySession.boxName).close();
+      final restored = await NoteBodySession.open(seed, notifier);
+      expect(restored.controller.text, '临时草稿');
+      expect(repo.getById(seed.id)!.notes, seed.notes);
+      expect(await outbox.count(accountId: 'user'), 0);
+      restored.undo();
+      await restored.flushDraft();
+      expect(restored.dirty, isFalse);
+      expect(Hive.box(NoteBodySession.boxName).isEmpty, isTrue);
+      restored.redo();
+      expect(await restored.commit(), isTrue);
+      expect(repo.getById(seed.id)!.notes, '临时草稿');
+      expect(await outbox.count(accountId: 'user'), 1);
+      expect(Hive.box(NoteBodySession.boxName).isEmpty, isTrue);
+      restored.dispose();
+    },
+  );
+  test(
+    'IME composition stays private and overwrite rechecks every revision',
+    () async {
+      container.read(currentSessionProvider);
+      final session = await NoteBodySession.open(seed, notifier);
+      addTearDown(session.dispose);
+      session.controller.value = const TextEditingValue(
+        text: 'pinyin',
+        composing: TextRange(start: 0, end: 6),
+      );
+      await session.flushDraft();
+      expect(session.canUndo, isFalse);
+      expect(Hive.box(NoteBodySession.boxName).isEmpty, isTrue);
+      session.controller.text = '拼音';
+      session.undo();
+      expect(session.controller.text, seed.notes);
+      session.redo();
+      for (final revision in ['其他设备', '再次修改']) {
+        await repo.update(seed.copyWith(notes: revision));
+        expect(await session.commit(replace: session.latest != null), isFalse);
+        expect(session.issue, BodySaveIssue.changed);
+        expect(session.latest, revision);
+        expect(session.controller.text, '拼音');
+        expect(await outbox.count(accountId: 'user'), 0);
+      }
+      expect(await session.commit(replace: true), isTrue);
+      expect(repo.getById(seed.id)!.notes, '拼音');
+      expect(await outbox.count(accountId: 'user'), 1);
+    },
+  );
+
+  test(
+    'inline text saves preserve new metadata and enqueue verbatim text',
+    () async {
+      container.read(currentSessionProvider);
+      await notifier.updateDetails(
+        seed,
+        seed.copyWith(title: '新标题', tags: ['研究']),
+      );
+      const text = '  手写 **Markdown**\n\n';
+      await notifier.saveNoteText(
+        owner: 'user',
+        article: seed,
+        expected: seed.notes,
+        text: text,
+      );
+      final current = repo.getById(seed.id)!;
+      expect(current.notes, text);
+      expect(current.title, '新标题');
+      expect(current.tags, ['研究']);
+      expect(current.originalText, seed.originalText);
+      expect(current.retrievalText, seed.retrievalText);
+      final queued = (await outbox.pending(accountId: 'user')).last;
+      expect(Article.fromJson(queued.payload!).notes, text);
+      await expectLater(
+        notifier.saveNoteText(
+          owner: 'user',
+          article: seed,
+          expected: seed.notes,
+          text: '过期草稿',
+        ),
+        throwsA(isA<NoteTextConflict>()),
+      );
+      expect(repo.getById(seed.id)!.notes, text);
+      await repo.delete(seed.id);
+      await expectLater(
+        notifier.saveNoteText(
+          owner: 'user',
+          article: seed,
+          expected: text,
+          text: '迟到的写入',
+        ),
+        throwsA(isA<NoteTextConflict>()),
+      );
+      expect(repo.getById(seed.id), isNull);
+    },
+  );
+
   test(
     'listing intersects metadata and keyword filters with local date boundaries',
     () async {

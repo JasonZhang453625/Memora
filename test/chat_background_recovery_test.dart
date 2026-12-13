@@ -94,13 +94,16 @@ void main() {
               ),
             ),
           if (conversation != null)
-            ragConversationServiceProvider.overrideWith((ref) => conversation),
+            ragConversationFactoryProvider.overrideWithValue(
+              (_) => conversation,
+            ),
           if (dynamicHostedAgent)
-            hostedAgentServiceProvider.overrideWith(
-              (ref) => ref.watch(_hostedAgentAvailabilityProvider),
-            )
+            hostedAgentFactoryProvider.overrideWith((ref) {
+              final agent = ref.watch(_hostedAgentAvailabilityProvider);
+              return agent == null ? null : () => agent;
+            })
           else if (hostedAgent != null)
-            hostedAgentServiceProvider.overrideWith((ref) => hostedAgent),
+            hostedAgentFactoryProvider.overrideWithValue(() => hostedAgent),
           articleRepositoryProvider.overrideWith(
             (ref) async => _InMemoryArticleRepository(articles),
           ),
@@ -992,7 +995,7 @@ void main() {
   });
 
   testWidgets(
-    'lifecycle resume before onRunCreated queues recovery until live completion',
+    'lifecycle resume recovers another thread while a create is pending',
     (tester) async {
       final now = DateTime.utc(2026, 8, 9, 13);
       final liveThread = ChatThread(
@@ -1038,16 +1041,16 @@ void main() {
           hostedAgent;
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pump(const Duration(milliseconds: 100));
-      expect(hostedAgent.resumeRunIds, isEmpty);
+      expect(hostedAgent.resumeRunIds, ['old-run']);
 
       hostedAgent.allowRunCreation();
       await pumpUntil(tester, () => hostedAgent.runCreated.isCompleted);
-      expect(hostedAgent.resumeRunIds, isEmpty);
+      expect(hostedAgent.resumeRunIds, ['old-run']);
 
       hostedAgent.completeLiveAnswer();
       await pumpUntil(
         tester,
-        () => hostedAgent.resumeRunIds.contains('old-run'),
+        () => find.text('live answer').evaluate().isNotEmpty,
       );
       await pumpUntil(
         tester,

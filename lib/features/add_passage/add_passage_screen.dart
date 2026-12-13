@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -54,7 +55,6 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
   String _lastFetchedUrl = '';
   String? _selectedFolderId;
   List<PlatformFile> _selectedImages = [];
-  bool _imagePrivacyAccepted = false;
 
   @override
   void initState() {
@@ -189,27 +189,6 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
         message: '${s.selectImages}: ${s.pdfNotSupportedOnWeb}',
       );
       return;
-    }
-    if (!_imagePrivacyAccepted) {
-      final accepted = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: Text(s.selectImages),
-          content: Text(s.imagePrivacyNotice),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
-              child: Text(s.cancel),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(context).pop(true),
-              child: Text(s.add),
-            ),
-          ],
-        ),
-      );
-      if (accepted != true || !mounted) return;
-      _imagePrivacyAccepted = true;
     }
 
     final result = await FilePicker.platform.pickFiles(
@@ -384,15 +363,26 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
         child: Column(
           children: [
             Expanded(
-              child: SingleChildScrollView(
-                keyboardDismissBehavior:
-                    ScrollViewKeyboardDismissBehavior.onDrag,
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                child: Form(
-                  key: _formKey,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
+              child: LayoutBuilder(
+                builder: (context, viewportConstraints) {
+                  final minNoteHeight =
+                      MediaQuery.sizeOf(context).height < 700 ? 120.0 : 158.0;
+                  // Reserve space for scroll padding, URL field, note toolbar,
+                  // AI hint row, and collapsed Title/Tags/Folder selector so
+                  // the note box stops growing right above the Save button.
+                  final maxNoteHeight = math.max(
+                    minNoteHeight,
+                    viewportConstraints.maxHeight - 292.0,
+                  );
+                  return SingleChildScrollView(
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                    child: Form(
+                      key: _formKey,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
                       if (_selectedImages.isNotEmpty)
                         _SelectedImagesPanel(
                           images: _selectedImages,
@@ -448,10 +438,11 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
                         padding: const EdgeInsets.fromLTRB(9, 18, 9, 3),
                         child: Column(
                           children: [
-                            SizedBox(
-                              height: MediaQuery.sizeOf(context).height < 700
-                                  ? 120
-                                  : 158,
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                minHeight: minNoteHeight,
+                                maxHeight: maxNoteHeight,
+                              ),
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 10,
@@ -464,7 +455,10 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
                                       setState(() => _hasBody = hasBody);
                                     }
                                   },
-                                  expands: true,
+                                  minLines:
+                                      MediaQuery.sizeOf(context).height < 700
+                                      ? 5
+                                      : 6,
                                   maxLines: null,
                                   textAlignVertical: TextAlignVertical.top,
                                   cursorColor: cyan,
@@ -681,15 +675,12 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
                     ],
                   ),
                 ),
+                  );
+                },
               ),
             ),
             Padding(
-              padding: EdgeInsets.fromLTRB(
-                15,
-                8,
-                15,
-                MediaQuery.viewInsetsOf(context).bottom > 0 ? 8 : 16,
-              ),
+              padding: const EdgeInsets.fromLTRB(15, 8, 15, 16),
               child: SizedBox(
                 width: double.infinity,
                 child: GlassButton(

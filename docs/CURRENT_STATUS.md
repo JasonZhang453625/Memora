@@ -6,12 +6,19 @@
 
 2026-12-13 的[统一笔记与对话编辑卡片](NOTE_EDITOR.md)记录 2.8.0 的行为和升级顺序。新增的编辑能力依赖兼容后端。以下基线的核对日期和生产验收范围保持原记录。
 
+新摘要流程按 `/ai/capabilities` 中当前模型的 `summary.article@1` 能力启用。先部署兼容后端，再更新客户端。尚未启用该能力时，单块原文直接交给 `summary.final`，多块仍由客户端按旧协议处理。已有任务按原绑定恢复。纯手写笔记继续跳过 AI，用户备注不随来源正文送入摘要。
+
+新版客户端创建 `summary.article` 任务时，将摘要偏好 `summaryVerbosityIndex` 映射为 `style`（1 为 `detailed`，其余为 `brief`）。已发布的 2.8.2 仍走旧流程，不传递风格。后端在 Admin → Agent 管理 → Prompt 管理 → 记忆风格中分别配置整篇和分块的风格提示词与输出上限。旧配置缺少 `summaryStyles` 时自动使用默认值。
+
+- 新任务在服务端接收正文后独立运行。每块最多 12,000 个 UTF-16 单元，整篇上限为 204,000 个单元，另受请求体限制。单块一次生成标题、结构化摘要、标签和文件夹建议。多块最多并行处理两块，分块结果加密保存，最后按原顺序合并。提交时按单块 1 次、多块按有效块数加 1 次预扣摘要额度。相同幂等请求和服务重启续跑不重复扣额。
+- 来源抓取、文件提取、识图、结果落库和建索引仍需设备执行。应用回到前台后取回结果。旧流程中已生成的摘要和标签分阶段保存，后续分类失败可从对应阶段重试。文件夹建议仍需用户确认。
+
 ## 能力与源码依据
 
 | 能力 | 当前实现与限制 | 源码入口（相对仓库根目录） |
 |---|---|---|
 | 来源与收集 | 9 类网页来源加 local，共 10 个枚举值；URL、Android 分享、本地文件入口 | `lib/data/models/source_platform.dart` |
-| 知识化 | metadata → content → summary → tags → folder；阶段状态持久化，正文缓存不写入 notes | `lib/data/services/processing_pipeline.dart` |
+| 知识化 | 提取来源后按模型能力选择整篇任务或分阶段处理，正文缓存不写入 notes | `lib/data/services/processing_pipeline.dart` |
 | 队列恢复 | 前台恢复及 Hosted gateway 就绪时唤醒队列；显式重试通过 prepareRetry 处理失败绑定 | `lib/shared/widgets/processing_queue_host.dart`、`lib/data/services/processing_pipeline.dart` |
 | 文件夹整理 | 托管 v4 写入 `suggestedFolderId` 待用户确认 | `lib/data/services/processing_pipeline.dart` |
 | 本地检索 | Android 的 `local_search` 在设备上融合关键词和 BGE 中文向量，以记忆卡片为检索单元。无本机模型或索引时使用关键词 | `lib/data/services/retrieval_service.dart` |
