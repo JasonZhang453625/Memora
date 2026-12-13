@@ -381,8 +381,7 @@ class _GlassToasterOverlayState extends State<GlassToasterOverlay> {
   }
 }
 
-/// Positioned top-center Liquid Glass toast stack matching `GlassToaster` in
-/// `liquidglass.onemorethink.dev/docs/toast`.
+/// Positioned bottom-center Liquid Glass toast stack.
 class GlassToasterViewport extends StatefulWidget {
   final GlassToasterController controller;
   final bool ownsController;
@@ -440,6 +439,7 @@ class _GlassToasterViewportState extends State<GlassToasterViewport> {
     if (entries.isEmpty) return const SizedBox.shrink();
 
     final padding = MediaQuery.paddingOf(context);
+    final viewInsets = MediaQuery.viewInsetsOf(context);
     final screenWidth = MediaQuery.sizeOf(context).width;
     final toastWidth = math.min(360.0, math.max(200.0, screenWidth - 32.0));
     final expanded = widget.controller.expanded;
@@ -450,7 +450,7 @@ class _GlassToasterViewportState extends State<GlassToasterViewport> {
     final zh = Localizations.maybeLocaleOf(context)?.languageCode == 'zh';
 
     return Positioned(
-      top: padding.top + 12.0,
+      bottom: math.max(padding.bottom, viewInsets.bottom) + 12.0,
       left: 16.0,
       right: 16.0,
       child: Center(
@@ -493,7 +493,7 @@ class _GlassToasterViewportState extends State<GlassToasterViewport> {
               else
                 Stack(
                   clipBehavior: Clip.none,
-                  alignment: Alignment.topCenter,
+                  alignment: Alignment.bottomCenter,
                   children: [
                     // Render back-to-front so index 0 (newest) paints on top.
                     for (var i = visible.length - 1; i >= 0; i--)
@@ -514,7 +514,7 @@ class _GlassToasterViewportState extends State<GlassToasterViewport> {
                         )
                       else
                         Positioned(
-                          top: i * _pilePeek,
+                          bottom: i * _pilePeek,
                           left: 0,
                           right: 0,
                           child: _AnimatedGlassToastSlot(
@@ -716,7 +716,7 @@ class _AnimatedGlassToastSlotState extends State<_AnimatedGlassToastSlot>
     setState(() {
       _swipeX.snap(_swipeX.x + details.delta.dx);
       final nextY = _swipeY.x + details.delta.dy;
-      _swipeY.snap(nextY < 0 ? nextY : glassRubberBand(nextY, 24));
+      _swipeY.snap(nextY > 0 ? nextY : -glassRubberBand(-nextY, 24));
     });
   }
 
@@ -726,12 +726,12 @@ class _AnimatedGlassToastSlotState extends State<_AnimatedGlassToastSlot>
     final vx = details.velocity.pixelsPerSecond.dx;
     final vy = details.velocity.pixelsPerSecond.dy;
     final dismissHorizontal = _swipeX.x.abs() > 56 || vx.abs() > 420;
-    final dismissUp = _swipeY.x < -36 || vy < -420;
+    final dismissDown = _swipeY.x > 36 || vy > 420;
     if (dismissHorizontal) {
       final dir = _swipeX.x != 0 ? _swipeX.x.sign : vx.sign;
       widget.onDismiss(Offset(dir * 260, _swipeY.x));
-    } else if (dismissUp) {
-      widget.onDismiss(Offset(_swipeX.x, -120));
+    } else if (dismissDown) {
+      widget.onDismiss(Offset(_swipeX.x, 120));
     } else {
       _wake();
     }
@@ -766,7 +766,7 @@ class _AnimatedGlassToastSlotState extends State<_AnimatedGlassToastSlot>
             offset: Offset(_swipeX.x, _swipeY.x),
             child: Transform.scale(
               scale: _arriveScale.x * stackScale,
-              alignment: Alignment.topCenter,
+              alignment: Alignment.bottomCenter,
               child: GlassToastCard(
                 item: widget.entry.item,
                 showContent: isFront,
@@ -811,7 +811,7 @@ class GlassToastCard extends StatelessWidget {
         clipBehavior: Clip.none,
         children: [
           GlassSurface(
-            material: GlassMaterial.clear,
+            material: GlassMaterial.tinted,
             optics: GlassOptics.toast(dark: dark),
             tintColor: dark ? Colors.black : Colors.white,
             borderRadius: 22.0,

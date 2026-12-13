@@ -89,7 +89,15 @@ class _ChatSkillTextFieldState extends State<ChatSkillTextField> {
   List<HostedAgentSkill> get _matches {
     final query = _mention?.query.toLowerCase() ?? '';
     return _catalog?.skills
-            .where((skill) => skill.name.toLowerCase().contains(query))
+            .where(
+              (skill) =>
+                  isVisibleSkill(skill.name) &&
+                  (skill.name.toLowerCase().contains(query) ||
+                      localizedSkillTitle(
+                        widget.s,
+                        name: skill.name,
+                      ).toLowerCase().contains(query)),
+            )
             .toList() ??
         [];
   }
@@ -245,7 +253,7 @@ class _ChatSkillTextFieldState extends State<ChatSkillTextField> {
                             key: ValueKey('chat-skill-mention-${skill.name}'),
                             selected: index == _highlighted,
                             title: Text(
-                              skill.name,
+                              localizedSkillTitle(widget.s, name: skill.name),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),

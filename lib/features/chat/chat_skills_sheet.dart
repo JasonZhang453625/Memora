@@ -33,6 +33,7 @@ class _ChatSkillsSheetState extends State<ChatSkillsSheet> {
     final theme = Theme.of(context);
     final zh = widget.s.isChinese;
     final visual = _skillVisual(skill.name, theme.colorScheme);
+    final title = localizedSkillTitle(widget.s, name: skill.name);
     final description = localizedSkillDescription(
       widget.s,
       name: skill.name,
@@ -51,7 +52,7 @@ class _ChatSkillsSheetState extends State<ChatSkillsSheet> {
             const SizedBox(width: 12),
             Expanded(
               child: Text(
-                skill.name,
+                title,
                 style: theme.textTheme.titleLarge?.copyWith(
                   fontSize: 19,
                   fontWeight: FontWeight.w700,
@@ -158,7 +159,9 @@ class _ChatSkillsSheetState extends State<ChatSkillsSheet> {
                           ),
                         );
                       }
-                      final skills = snapshot.data!.skills;
+                      final skills = snapshot.data!.skills
+                          .where((skill) => isVisibleSkill(skill.name))
+                          .toList(growable: false);
                       if (skills.isEmpty) {
                         return Padding(
                           padding: const EdgeInsets.symmetric(vertical: 16),
@@ -215,7 +218,10 @@ class _ChatSkillsSheetState extends State<ChatSkillsSheet> {
                                           const SizedBox(width: 14),
                                           Expanded(
                                             child: Text(
-                                              skill.name,
+                                              localizedSkillTitle(
+                                                widget.s,
+                                                name: skill.name,
+                                              ),
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: theme.textTheme.titleMedium
@@ -289,24 +295,9 @@ _SkillVisual _skillVisual(String name, ColorScheme colors) {
         icon: Icons.summarize_rounded,
         color: Color(0xFF0D9488),
       );
-    case 'source-compare':
-      return const _SkillVisual(
-        icon: Icons.compare_arrows_rounded,
-        color: Color(0xFF7C3AED),
-      );
-    case 'memory-timeline':
-      return const _SkillVisual(
-        icon: Icons.timeline_rounded,
-        color: Color(0xFFD97706),
-      );
-    case 'evidence-check':
-      return const _SkillVisual(
-        icon: Icons.fact_check_rounded,
-        color: Color(0xFF16A34A),
-      );
     case 'active-recall':
       return const _SkillVisual(
-        icon: Icons.psychology_rounded,
+        icon: Icons.quiz_rounded,
         color: Color(0xFFDB2777),
       );
     case 'related-memories':

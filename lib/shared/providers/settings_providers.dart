@@ -346,7 +346,7 @@ String aiChatLanguagePrompt(int languageIndex) {
 final hideInboxTabProvider = Provider<bool>((ref) {
   return ref
       .watch(settingsProvider)
-      .maybeWhen(data: (s) => s.hideInboxTab, orElse: () => false);
+      .maybeWhen(data: (s) => s.hideInboxTab, orElse: () => true);
 });
 
 final fontWeightIndexProvider = Provider<int>((ref) {

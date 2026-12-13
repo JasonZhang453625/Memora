@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:memora/shared/utils/snackbar_helpers.dart';
+import 'package:memora/shared/widgets/glass_surface.dart';
 import 'package:memora/shared/widgets/glass_toast.dart';
 
 void main() {
@@ -126,5 +127,49 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(GlassToastCard), findsNothing);
+  });
+
+  testWidgets('toast renders opaque at bottom and dismisses on downward swipe', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GlassToasterOverlay(
+          child: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: ElevatedButton(
+                  onPressed: () => showAppSnackBar(
+                    context,
+                    message: 'Bottom opaque toast',
+                    duration: Duration.zero,
+                  ),
+                  child: const Text('Show'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Show'));
+    await tester.pumpAndSettle();
+
+    final cardFinder = find.byType(GlassToastCard);
+    expect(cardFinder, findsOneWidget);
+    final rect = tester.getRect(cardFinder);
+    expect(rect.bottom, greaterThan(500));
+
+    final surface = tester.widget<GlassSurface>(
+      find.descendant(of: cardFinder, matching: find.byType(GlassSurface)),
+    );
+    expect(surface.material, GlassMaterial.tinted);
+    expect(surface.optics?.tintCover, 1.0);
+
+    await tester.drag(cardFinder, const Offset(0, 80));
+    await tester.pumpAndSettle();
+
+    expect(cardFinder, findsNothing);
   });
 }

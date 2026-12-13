@@ -92,6 +92,9 @@ class AppTheme {
         ),
       ),
       dividerColor: const Color(0xFFD7E3EA),
+      tooltipTheme: const TooltipThemeData(
+        triggerMode: TooltipTriggerMode.manual,
+      ),
       snackBarTheme: const SnackBarThemeData(
         showCloseIcon: true,
         behavior: SnackBarBehavior.floating,
@@ -222,6 +225,9 @@ class AppTheme {
         ),
       ),
       dividerColor: _darkOutline,
+      tooltipTheme: const TooltipThemeData(
+        triggerMode: TooltipTriggerMode.manual,
+      ),
       snackBarTheme: const SnackBarThemeData(
         showCloseIcon: true,
         behavior: SnackBarBehavior.floating,

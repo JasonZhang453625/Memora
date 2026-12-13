@@ -1,5 +1,26 @@
 import 'locale_strings.dart';
 
+/// Backend skill names hidden from the client skill picker and mention menu.
+const Set<String> kHiddenSkillNames = {
+  'source-compare',
+  'memory-timeline',
+  'evidence-check',
+};
+
+/// Whether a server-advertised skill should be displayed in client UI.
+bool isVisibleSkill(String name) =>
+    !kHiddenSkillNames.contains(name.trim().toLowerCase());
+
+/// Returns the user-facing display name for a skill.
+String localizedSkillTitle(LocaleStrings s, {required String name}) {
+  switch (name.trim().toLowerCase()) {
+    case 'active-recall':
+      return s.isChinese ? '复习出题' : 'review-quiz';
+    default:
+      return name;
+  }
+}
+
 /// Returns a user-facing description for a server-owned Pi Skill.
 ///
 /// The catalog remains authoritative for names and the original English
@@ -25,14 +46,8 @@ String localizedSkillDescription(
       return '在最新信息或外部证据有助于回答，或用户明确要求搜索时指导网页搜索。是否允许联网由联网开关控制。';
     case 'memory-brief':
       return '记忆简报。从相关收藏和笔记提炼要点，附来源和待确认的问题。';
-    case 'source-compare':
-      return '来源对照。对齐口径和时间范围，比较不同资料的共识、分歧和证据缺口。';
-    case 'memory-timeline':
-      return '事件时间线。合并重复报道，区分事件日期和发布日期，标明日期冲突。';
-    case 'evidence-check':
-      return '证据核对。逐条检查稿件里的数字、引述与事实，给出有出处的修正。';
     case 'active-recall':
-      return '主动回忆。用收藏内容出复习题，附答案、易错点和出处。';
+      return '复习出题。用收藏内容出复习题，附答案、易错点和出处。';
     case 'related-memories':
       return '关联记忆。从资料库中找出能互相印证、补充或反驳的内容，建议交叉引用。';
     default:

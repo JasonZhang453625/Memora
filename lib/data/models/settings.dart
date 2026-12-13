@@ -122,7 +122,7 @@ class AppSettings {
     this.summaryVerbosityIndex = 0,
     this.chatAnswerLengthIndex = 0,
     this.chatKnowledgeSourceIndex = 0,
-    this.hideInboxTab = false,
+    this.hideInboxTab = true,
     this.fontWeightIndex = 0,
     this.startupTabIndex = 0,
     this.memorySortNewestFirst = true,
@@ -378,7 +378,7 @@ class AppSettings {
           (json['chatKnowledgeSourceIndex'] as num?)?.toInt() ?? 0,
       hideInboxTab: json['hideInboxTab'] is bool
           ? json['hideInboxTab'] as bool
-          : false,
+          : true,
       fontWeightIndex: (json['fontWeightIndex'] as num?)?.toInt() ?? 0,
       startupTabIndex: (json['startupTabIndex'] as num?)?.toInt() ?? 0,
       memorySortNewestFirst: json['memorySortNewestFirst'] is bool
@@ -434,7 +434,7 @@ class AppSettingsAdapter extends TypeAdapter<AppSettings> {
         summaryVerbosityIndex: (fields[13] as num?)?.toInt() ?? 0,
         chatAnswerLengthIndex: (fields[14] as num?)?.toInt() ?? 0,
         chatKnowledgeSourceIndex: (fields[15] as num?)?.toInt() ?? 0,
-        hideInboxTab: (fields[16] as bool?) ?? false,
+        hideInboxTab: (fields[16] as bool?) ?? true,
         fontWeightIndex: (fields[17] as num?)?.toInt() ?? 0,
         startupTabIndex: (fields[18] as num?)?.toInt() ?? 0,
         firstLaunchMs: fields[19] as int?,

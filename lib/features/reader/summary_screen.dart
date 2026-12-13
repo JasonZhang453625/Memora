@@ -482,34 +482,32 @@ class SummaryContent extends ConsumerWidget {
                               showAppSnackBar(context, message: s.urlCopied);
                             }
                           },
-                          child: Tooltip(
-                            message: a.url,
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(minHeight: 36),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    Icons.link_rounded,
-                                    color: accent,
-                                    size: 20,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Flexible(
-                                    child: Text(
-                                      Uri.tryParse(a.url)?.host ?? a.url,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.labelLarge
-                                          ?.copyWith(color: accent),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 36),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.link_rounded,
+                                  color: accent,
+                                  size: 20,
+                                ),
+                                const SizedBox(width: 6),
+                                Flexible(
+                                  child: Text(
+                                    Uri.tryParse(a.url)?.host ?? a.url,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.labelLarge?.copyWith(
+                                      color: accent,
                                     ),
                                   ),
-                                  const SizedBox(width: 4),
-                                  Icon(
-                                    Icons.north_east_rounded,
-                                    size: 16,
-                                    color: accent,
-                                  ),
-                                ],
-                              ),
+                                ),
+                                const SizedBox(width: 4),
+                                Icon(
+                                  Icons.north_east_rounded,
+                                  size: 16,
+                                  color: accent,
+                                ),
+                              ],
                             ),
                           ),
                         ),

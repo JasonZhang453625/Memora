@@ -339,7 +339,7 @@ class GlassOptics {
       bendCurve: 2.8,
       bendDepth: 0.7,
       frostBlur: 3.4,
-      tintCover: dark ? 0.62 : 0.68,
+      tintCover: 1.0,
       saturation: 1.5,
       rim: dark ? 0.28 : 0.22,
       topRefl: 0.0,

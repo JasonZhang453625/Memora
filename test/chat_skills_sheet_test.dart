@@ -94,4 +94,34 @@ void main() {
     expect(calls, 2);
     expect(find.text(LocaleStrings.of(1).chatSkillsEmpty), findsOneWidget);
   });
+
+  testWidgets('hides removed skills and renames active-recall display title', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ChatSkillsSheet(
+            s: LocaleStrings.of(1),
+            loadCatalog: () async => const HostedAgentSkillCatalog(
+              resourceRevision: 2,
+              skills: [
+                HostedAgentSkill(name: 'source-compare', description: 'Compare'),
+                HostedAgentSkill(name: 'memory-timeline', description: 'Timeline'),
+                HostedAgentSkill(name: 'evidence-check', description: 'Check'),
+                HostedAgentSkill(name: 'active-recall', description: 'Quiz'),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('chat-skill-source-compare')), findsNothing);
+    expect(find.byKey(const ValueKey('chat-skill-memory-timeline')), findsNothing);
+    expect(find.byKey(const ValueKey('chat-skill-evidence-check')), findsNothing);
+    expect(find.byKey(const ValueKey('chat-skill-active-recall')), findsOneWidget);
+    expect(find.text('复习出题'), findsOneWidget);
+  });
 }
