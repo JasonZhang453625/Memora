@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 
 import '../../config/backend_config.dart';
 import 'agent_client_tool_store.dart';
+import 'note_listing.dart';
 import '../models/note_proposal.dart';
 import 'auth_service.dart';
 import 'hosted_agent_service.dart';
@@ -13,6 +14,7 @@ class AgentClientToolCall {
   static const Set<String> supportedTools = {
     'local_search',
     'read_article',
+    'list_notes',
     ...NoteProposal.tools,
   };
   static const Set<String> supportedStatuses = {'pending', 'claimed'};
@@ -89,6 +91,7 @@ class AgentClientToolCall {
   }
 
   static void _validateArguments(String tool, Map<String, dynamic> arguments) {
+    if (tool == 'list_notes') return NoteListing.validate(arguments);
     if (NoteProposal.tools.contains(tool)) {
       return NoteProposal.validate(tool, arguments);
     }
@@ -622,6 +625,12 @@ void validateAgentClientToolResult({
   required String argumentsJson,
   required Map<String, dynamic> result,
 }) {
+  if (tool == 'list_notes') {
+    final args = jsonDecode(argumentsJson) as Map<String, dynamic>;
+    NoteListing.validate(args);
+    NoteListing.validateResult(result);
+    return;
+  }
   final kindPattern = RegExp(r'^[A-Za-z0-9_-]{1,32}$');
   bool boundedString(dynamic value, int min, int max) =>
       value is String && value.runes.length >= min && value.runes.length <= max;

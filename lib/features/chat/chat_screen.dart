@@ -596,6 +596,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       await _runAnswer(
         pending: pending,
         userMessage: persistedUser.message,
+        previousRunId: _previousRun(chatState.messages),
         history: history,
         threadPrivateEvidenceContext: threadPrivateEvidenceContext,
         runControl: runControl,
@@ -688,6 +689,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       await _runAnswer(
         pending: retried,
         userMessage: retrySourceUser,
+        previousRunId: _previousRun(retryHistoryMessages),
         history: history,
         threadPrivateEvidenceContext: threadPrivateEvidenceContext,
         runControl: runControl,
@@ -705,12 +707,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
+  String? _previousRun(List<ChatMessageRecord> messages) {
+    for (final message in messages.reversed) {
+      if (message.role == ChatMessageRole.assistant &&
+          message.status == ChatMessageStatus.completed) {
+        return message.aiRunId;
+      }
+    }
+    return null;
+  }
+
   /// Runs the RAG pipeline and writes the outcome back onto [pending].
   ///
   /// [runId] identifies this specific answer run. If the widget started a
   /// newer run (retry) in the meantime, this run's result and loading-flag
   /// reset are discarded.
   Future<void> _runAnswer({
+    required String? previousRunId,
     required ChatMessageRecord pending,
     required ChatMessageRecord userMessage,
     required List<RagConversationTurn> history,
@@ -1137,7 +1150,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             );
             if (!runControl.cancelRequested &&
                 _ownerKey == runControl.editorOwner) {
-              await editor.authorize(pending.threadId);
+              await editor.authorize(
+                pending.threadId,
+                previousRunId: previousRunId,
+              );
             }
           }
           final attached = await sessions.attachServerRun(

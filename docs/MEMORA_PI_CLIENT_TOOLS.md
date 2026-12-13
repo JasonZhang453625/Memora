@@ -37,6 +37,30 @@ status and protocol fields. The first successful proposal ends the run.
 `pending_review` indicates a device-local draft. Applying it requires the
 device's own confirmation UI. Neither messages nor tool output authorize a write.
 
+## Device note listing v1
+
+When the server advertises `agent.noteListingVersion = 1`, a v4 note-enabled
+client includes `note_listing_offset_minutes` (the current device UTC offset,
+including zero). The server freezes the clock in the run instructions and
+enables `list_notes` only for that opt-in. The v1 editor tool list stays unchanged.
+
+The default query lists all types by descending `created_at`. Use `sort_by`,
+`order`, and optionally a separate `time_field` for `start_time` (inclusive)
+and `end_time` (exclusive), both ISO timestamps with explicit offsets.
+`updated_at` includes automatic processing. Filters combine by intersection.
+`type` accepts all, web, file or note. Use an exact unique folder name in
+`folder` (empty for unfiled), exact `tags` (all required) and a case-insensitive
+literal `query`. Pages default to 10 and allow up to 20 rows within device budgets.
+Repeat the same arguments with the returned cursor. A change in ordered IDs
+or sort timestamps invalidates the cursor. Start again on `stale_cursor`.
+
+A single matching result, an explicit first-page limit of one or a successful
+`read_note` can select a target. The next completed-history follow-up in the
+same account, device and thread can request `{"previous":true}` alone.
+The phone resolves its local journal and issues a fresh run-scoped reference.
+Missing targets return `not_found`. Never replace them with the newest item.
+A fresh read and revision check still precede an edit proposal.
+
 ## Legacy client prompt
 
 The Flutter asset `assets/prompts/chat/agent_system.txt` is sent only for a

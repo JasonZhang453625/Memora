@@ -51,6 +51,19 @@ void main() {
         HostedAiCapabilities.fromJson(json).agentClientTools!.combinedNoteTools,
         isFalse,
       );
+      expect(
+        HostedAiCapabilities.fromJson(
+          json,
+        ).agentClientTools!.noteListingAvailable,
+        isFalse,
+      );
+      agent['noteListingVersion'] = 1;
+      expect(
+        HostedAiCapabilities.fromJson(
+          json,
+        ).agentClientTools!.noteListingAvailable,
+        isTrue,
+      );
       agent['combinedNoteTools'] = true;
       expect(
         HostedAiCapabilities.fromJson(json).agentClientTools!.combinedNoteTools,

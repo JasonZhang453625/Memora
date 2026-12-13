@@ -6,6 +6,7 @@ import '../models/folder.dart';
 import '../models/note_proposal.dart';
 import '../models/passage.dart';
 import 'agent_client_tool_store.dart';
+import 'note_listing.dart';
 import 'rag_context_builder.dart';
 import 'sync_outbox_service.dart';
 import 'sync_protocol.dart';
@@ -30,14 +31,29 @@ class NoteEditor {
     return record['owner'] == binding.storageKey ? record : null;
   }
 
-  Future<void> authorize(String threadId) async {
+  Future<void> authorize(String threadId, {String? previousRunId}) async {
     if (_box.containsKey(_key)) {
       if (!belongsToThread(threadId)) throw const NoteChangeError('denied');
       return;
     }
+    String? previousId;
+    if (previousRunId != null && previousRunId != binding.runId) {
+      final previous = NoteEditor._(
+        AgentToolRunBinding(
+          ownerUserId: binding.ownerUserId,
+          ownerDeviceId: binding.ownerDeviceId,
+          runId: previousRunId,
+        ),
+        _box,
+      )._read();
+      if (previous?['thread'] == threadId) {
+        previousId = previous?['selected'] as String?;
+      }
+    }
     await _box.put(
       _key,
       jsonEncode({
+        'previous': ?previousId,
         'owner': binding.storageKey,
         'thread': threadId,
         'drafts': <String, dynamic>{},
@@ -144,7 +160,11 @@ class NoteEditor {
     required int maxTokens,
     void Function()? guard,
   }) async {
-    NoteProposal.validate(tool, args);
+    if (tool == 'list_notes') {
+      NoteListing.validate(args);
+    } else {
+      NoteProposal.validate(tool, args);
+    }
     final ref = args['article_ref'] as String?;
     Map<String, dynamic> result(String status) => {
       'schemaVersion': 1,
@@ -154,6 +174,28 @@ class NoteEditor {
     };
     guard?.call();
     if (!enabled) return result('denied');
+    Future<void> select(String? id) async {
+      guard?.call();
+      final record = _read();
+      if (record == null) throw const NoteChangeError('denied');
+      record['selected'] = id;
+      await _box.put(_key, jsonEncode(record));
+    }
+
+    if (tool == 'list_notes') {
+      return NoteListing.execute(
+        args: args,
+        articles: articles,
+        folders: folders,
+        binding: binding,
+        refs: refs,
+        previousId: _read()?['previous'] as String?,
+        select: select,
+        maxBytes: maxBytes,
+        maxTokens: maxTokens,
+        guard: guard,
+      );
+    }
     Article? current;
     if (ref != null) {
       final reference = await refs.resolveArticleReference(
@@ -212,6 +254,7 @@ class NoteEditor {
       }
       setLength(low);
       if (!fits() || low == 0 && chars.isNotEmpty) return result('denied');
+      if (current != null) await select(current.id);
       return response;
     }
     try {

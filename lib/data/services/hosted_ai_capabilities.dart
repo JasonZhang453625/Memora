@@ -665,6 +665,7 @@ class HostedAgentClientToolsCapabilities {
   final Set<String> tools;
   final int maxTotalCalls;
   final bool noteEditorAvailable;
+  final bool noteListingAvailable;
   final bool combinedNoteTools;
   final int maxLocalSearchCalls;
   final int maxReadArticleCalls;
@@ -681,6 +682,7 @@ class HostedAgentClientToolsCapabilities {
     required this.tools,
     required this.maxTotalCalls,
     this.noteEditorAvailable = false,
+    this.noteListingAvailable = false,
     this.combinedNoteTools = false,
     required this.maxLocalSearchCalls,
     required this.maxReadArticleCalls,
@@ -804,6 +806,9 @@ class HostedAgentClientToolsCapabilities {
       tools: Set.unmodifiable(tools),
       maxTotalCalls: maxTotalCalls,
       noteEditorAvailable: _supportsEditor(agentSection),
+      noteListingAvailable:
+          agentSection['noteListingVersion'] == 1 &&
+          _supportsEditor(agentSection),
       combinedNoteTools: agentSection['combinedNoteTools'] == true,
       maxLocalSearchCalls: maxLocalSearchCalls,
       maxReadArticleCalls: maxReadArticleCalls,

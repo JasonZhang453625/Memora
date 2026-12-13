@@ -48,7 +48,10 @@ class AgentClientToolExecutor {
     NoteEditor? editor,
     List<Folder> folders = const [],
   }) async {
-    if (NoteProposal.tools.contains(call.tool)) {
+    if (call.tool == 'list_notes' && !capabilities.noteListingAvailable) {
+      throw const FormatException('Note listing unavailable.');
+    }
+    if (call.tool == 'list_notes' || NoteProposal.tools.contains(call.tool)) {
       if (!capabilities.noteEditorAvailable || editor == null) {
         throw const FormatException('Note editor unavailable.');
       }

@@ -134,6 +134,7 @@ void main() {
                 webSearch: true,
                 localKnowledge: local,
                 noteEditing: editing,
+                noteListing: true,
                 attachments: editing
                     ? const [
                         AiTextAttachmentInput(id: 't1', text: 'private note'),
@@ -152,6 +153,11 @@ void main() {
       }, () => client);
       expect(requests, hasLength(2));
       expect(requests.first['note_editing'], true);
+      expect(
+        requests.first['note_listing_offset_minutes'],
+        DateTime.now().timeZoneOffset.inMinutes,
+      );
+      expect(requests.last.containsKey('note_listing_offset_minutes'), isFalse);
       expect(requests.first['local_knowledge'], true);
       expect(requests.first['web_search'], true);
       expect(requests.first['attachments'], isNotEmpty);

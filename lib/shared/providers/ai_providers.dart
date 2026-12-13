@@ -619,6 +619,7 @@ final ragConversationServiceProvider = Provider<RagConversationService?>((ref) {
               webSearch: webSearch,
               localKnowledge: localKnowledge,
               noteEditing: noteEditing,
+              noteListing: clientToolsCapabilities?.noteListingAvailable == true,
               enabledSkills: enabledSkills,
               attachments: attachments,
               files: files,

@@ -217,6 +217,132 @@ void main() {
     await dir.delete(recursive: true);
   });
   test(
+    'listing intersects metadata and keyword filters with local date boundaries',
+    () async {
+      final start = DateTime.utc(2026, 12, 11, 16);
+      final a = seed.copyWith(
+        id: 'private-a',
+        title: 'Alpha',
+        source: SourcePlatform.local,
+        url: '',
+        tags: ['a', 'b'],
+        folderId: folders.single.id,
+        createdAt: start,
+        updatedAt: start.add(const Duration(days: 4)),
+      );
+      await repo.add(a);
+      await repo.add(
+        a.copyWith(
+          id: 'private-b',
+          title: 'Beta',
+          createdAt: start.add(const Duration(hours: 1)),
+          updatedAt: start,
+        ),
+      );
+      await repo.add(
+        a.copyWith(
+          id: 'private-end',
+          createdAt: start.add(const Duration(days: 1)),
+        ),
+      );
+      await repo.add(a.copyWith(id: 'private-tag', tags: ['b']));
+      await repo.add(
+        a.copyWith(id: 'private-folder', folderId: Article.clearValue),
+      );
+      await repo.add(a.copyWith(id: 'private-keyword', notes: 'blank'));
+      final args = {
+        'type': 'note',
+        'limit': 1,
+        'tags': ['a', 'b'],
+        'folder': '研究',
+        'query': '基准',
+        'start_time': '2026-12-12T00:00:00+08:00',
+        'end_time': '2026-12-13T00:00:00+08:00',
+      };
+      final first = await tool('list_notes', args);
+      expect(first['total'], 2);
+      expect(first['results'].single['title'], 'Beta');
+      expect(jsonEncode(first), isNot(contains('private-')));
+      final next = {...args, 'cursor': first['cursor']};
+      final second = await tool('list_notes', next);
+      expect(second['results'].single['title'], 'Alpha');
+      expect(second['truncated'], false);
+      for (final extra in [
+        {'order': 'asc'},
+        {'sort_by': 'updated_at', 'time_field': 'created_at'},
+      ]) {
+        final page = await tool('list_notes', {...args, ...extra});
+        expect(page['results'].single['title'], 'Alpha');
+      }
+      await repo.delete('private-b');
+      expect((await tool('list_notes', next))['status'], 'stale_cursor');
+      expect(
+        () => tool('list_notes', {'previous': true, 'limit': 1}),
+        throwsFormatException,
+      );
+      expect(
+        () => tool('list_notes', {'start_time': 'yesterday'}),
+        throwsFormatException,
+      );
+    },
+  );
+
+  test(
+    'follow-up rebinds a selected note only in its thread, never the new latest',
+    () async {
+      final first = await tool('list_notes', {'limit': 1});
+      final oldRef = first['results'].single['article_ref'];
+      await repo.add(
+        seed.copyWith(
+          id: 'other',
+          title: 'New',
+          createdAt: seed.createdAt.add(const Duration(days: 1)),
+        ),
+      );
+      Future<void> resume(String run, String thread) async {
+        editor = await NoteEditor.open(
+          AgentToolRunBinding(
+            ownerUserId: 'user',
+            ownerDeviceId: 'device',
+            runId: run,
+          ),
+        );
+        await editor.authorize(thread, previousRunId: 'run');
+      }
+
+      await resume('wrong', 'different');
+      expect(
+        (await tool('list_notes', {'previous': true}))['status'],
+        'not_found',
+      );
+      await resume('next', 'thread');
+      final rebound = await tool('list_notes', {'previous': true});
+      final row = rebound['results'].single;
+      expect(row['title'], seed.title);
+      expect(row['article_ref'], isNot(oldRef));
+      expect(
+        (await tool('read_note', {
+          'article_ref': oldRef,
+          'field': 'text',
+        }))['status'],
+        'not_found',
+      );
+      expect(
+        (await tool('read_note', {
+          'article_ref': row['article_ref'],
+          'field': 'text',
+        }))['text'],
+        seed.notes,
+      );
+      await repo.delete(seed.id);
+      expect(
+        (await tool('list_notes', {'previous': true}))['status'],
+        'not_found',
+      );
+    },
+  );
+
+  test(
     'one local confirmation writes once, syncs through v3, and undo enqueues an inverse change',
     () async {
       final draft = await propose();

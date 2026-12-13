@@ -1322,6 +1322,7 @@ class HostedAgentService {
     required bool webSearch,
     required bool localKnowledge,
     bool noteEditing = false,
+    bool noteListing = false,
     List<String>? enabledSkills,
     List<AiTextAttachmentInput> attachments = const [],
     List<AiFileAttachmentInput> files = const [],
@@ -1339,6 +1340,7 @@ class HostedAgentService {
       webSearch: webSearch,
       localKnowledge: localKnowledge,
       noteEditing: noteEditing,
+      noteListing: noteListing,
       enabledSkills: enabledSkills,
       attachments: attachments,
       files: files,
@@ -1358,6 +1360,7 @@ class HostedAgentService {
     required bool webSearch,
     required bool localKnowledge,
     bool noteEditing = false,
+    bool noteListing = false,
     required List<String>? enabledSkills,
     required List<AiTextAttachmentInput> attachments,
     required List<AiFileAttachmentInput> files,
@@ -1417,6 +1420,8 @@ class HostedAgentService {
       'web_search': effectiveWebSearch,
       'local_knowledge': localKnowledge,
       if (noteEditing) 'note_editing': true,
+      if (noteEditing && noteListing)
+        'note_listing_offset_minutes': DateTime.now().timeZoneOffset.inMinutes,
       if (normalizedAttachments.isNotEmpty)
         'attachments': normalizedAttachments,
       if (normalizedFiles.isNotEmpty) 'files': normalizedFiles,
