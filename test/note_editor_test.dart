@@ -753,6 +753,41 @@ void main() {
     },
   );
   test(
+    'confirmed creation becomes the follow-up target until undone',
+    () async {
+      Future<String?> previousTitle(String run) async {
+        final next = await NoteEditor.open(
+          AgentToolRunBinding(
+            ownerUserId: 'user',
+            ownerDeviceId: 'device',
+            runId: run,
+          ),
+        );
+        await next.authorize('thread', previousRunId: 'run');
+        final result = await next.execute(
+          tool: 'list_notes',
+          callId: 'follow',
+          args: {'previous': true},
+          articles: repo.getAll(),
+          folders: folders,
+          refs: refs,
+          maxBytes: 24576,
+          maxTokens: 4000,
+        );
+        return result['results']?.single['title'] as String?;
+      }
+
+      await tool('read_note', {'article_ref': articleRef, 'field': 'text'});
+      await tool('propose_note', {'action': 'create', 'title': 'new target'});
+      expect(await previousTitle('pending'), isNull);
+      await notifier.confirmNote(editor, editor.drafts.single);
+      expect(await previousTitle('confirmed'), 'new target');
+      await notifier.confirmNote(editor, editor.drafts.single, undo: true);
+      expect(await previousTitle('undone'), isNull);
+    },
+  );
+
+  test(
     'create is confirmed separately, undo queues a delete, links require AI work',
     () async {
       final args = {

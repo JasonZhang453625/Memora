@@ -69,8 +69,16 @@ class ChatNoteCards extends ConsumerWidget {
         !data.$1.belongsToThread(record.threadId)) {
       return fallback;
     }
+    // Older servers returned only a UI receipt. Current replies may contain
+    // explanations, citations and answers beyond the proposed changes.
+    final reply = record.content.trim();
     return Column(
       children: [
+        if (reply.isNotEmpty &&
+            reply != '已生成笔记编辑卡片，请在发起编辑的设备上查看和确认。' &&
+            reply !=
+                'Review the note card on the device that started this edit.')
+          fallback,
         for (final draft in data.$2)
           NoteReviewCard(
             key: ValueKey(draft.editId),

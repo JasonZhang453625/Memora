@@ -47,7 +47,15 @@ class NoteEditor {
         _box,
       )._read();
       if (previous?['thread'] == threadId) {
-        previousId = previous?['selected'] as String?;
+        // The proposal target wins over any other note read for context.
+        // A creation only has a usable target after the user saves it.
+        final draft = (previous!['drafts'] as Map).values.singleOrNull;
+        if (draft == null) {
+          previousId = previous['selected'] as String?;
+        } else if (draft['before'] != null ||
+            draft['state'] == NoteDecision.applied.name) {
+          previousId = draft['after']['id'] as String?;
+        }
       }
     }
     await _box.put(

@@ -237,7 +237,7 @@ void main() {
                   maxBytes: 24576,
                   maxTokens: 4000,
                 );
-                yield 'Review your draft.';
+                yield 'I shortened the title to keep the date visible.';
               } else {
                 yield 'Ordinary reply';
               }
@@ -306,7 +306,10 @@ void main() {
       expect(turns, [true]);
       expect(granted, [true]);
       expect(find.text('确认创建'), findsOneWidget);
-      expect(find.text('Review your draft.'), findsNothing);
+      expect(
+        find.text('I shortened the title to keep the date visible.'),
+        findsOneWidget,
+      );
       expect(find.textContaining('本轮编辑笔记'), findsNothing);
       expect(vault.getAll(), isEmpty);
       await tester.ensureVisible(find.text('拒绝'));
