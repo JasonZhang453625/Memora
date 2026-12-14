@@ -20,6 +20,7 @@ import '../providers/auth_provider.dart';
 import '../providers/chat_providers.dart';
 import '../providers/folder_providers.dart';
 import '../providers/recall_preferences_provider.dart';
+import '../providers/sync_providers.dart';
 import '../../data/services/note_editor.dart';
 
 class AgentClientToolLifecycleCoordinator {
@@ -205,6 +206,8 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
     void guard() => _guard(generation, binding);
 
     try {
+      guard();
+      await ref.read(syncStateProvider).loadVaultAccess();
       guard();
       final sessions = ref.read(chatSessionsProvider.notifier);
       // ChatScreen may be inside the foreground create window. Serializing
@@ -401,6 +404,10 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
     }
   }
 
+  bool _permitted(AgentToolRunBinding binding, bool automatic) => ref
+      .read(syncStateProvider)
+      .permitsVaultAccess(binding.ownerUserId, automatic: automatic);
+
   bool _canUseEvidence(ChatRecall? recall) =>
       recall != null &&
       recall.sources.isNotEmpty &&
@@ -423,7 +430,13 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
     final recall = message.recall;
     final protected = lookup || recall?.sources.isNotEmpty == true;
     bool Function()? current;
-    if (protected && receipt.result?['status'] == 'ok') {
+    final hasContent =
+        receipt.result?['status'] == 'ok' ||
+        receipt.result?['status'] == 'pending_review';
+    if (hasContent && !_permitted(receipt.binding, protected)) {
+      receipt = await store.withdrawEvidence(receipt);
+      guard();
+    } else if (protected && hasContent) {
       if (recall?.epoch != null) {
         await ref.read(recallPreferencesProvider.notifier).ready;
         guard();
@@ -453,7 +466,11 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
       // an old lease must never restore a changed or deleted article.
       final references = <AgentArticleReference?>[];
       final result = receipt.result!;
-      if (context != null) {
+      // Only published article receipts carry versioned article handles.
+      // Note receipts have their own schemas and can contain no handle at all.
+      final published =
+          receipt.tool == 'local_search' || receipt.tool == 'read_article';
+      if (context != null && published) {
         for (final row in result['results'] ?? [result]) {
           references.add(
             await store.resolveArticleReference(
@@ -467,7 +484,8 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
       current = () {
         final articles = ref.read(articlesProvider).asData?.value;
         final attempt = repo?.getMessage(message.id);
-        if (context == null ||
+        if (!_permitted(binding, true) ||
+            context == null ||
             repo == null ||
             articles == null ||
             !_canUseEvidence(recall) ||
@@ -509,7 +527,11 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
       receipt: receipt,
       guard: () {
         guard();
-        if (current?.call() == false) throw const _AgentToolGenerationChanged();
+        if (current?.call() == false ||
+            (receipt.result?['status'] == 'ok' &&
+                !_permitted(receipt.binding, protected))) {
+          throw const _AgentToolGenerationChanged();
+        }
       },
     );
   }
@@ -705,7 +727,12 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
         }
         // A pending call can outlive consent. Complete the lease with an
         // empty result without passing the vault to retrieval in that case.
-        final permitted = !personalContext || _canUseEvidence(recall);
+        final permitted =
+            _permitted(runBinding, personalContext) &&
+            (!personalContext || _canUseEvidence(recall));
+        final noteTool =
+            activeCall.tool != 'local_search' &&
+            activeCall.tool != 'read_article';
         final retrieval = ref.read(retrievalServiceProvider);
         if (retrieval == null) return;
         final articlesState = ref.read(articlesProvider);
@@ -715,7 +742,11 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
           store: store,
         );
         guard();
-        final editor = !personalContext && capabilities.noteEditorAvailable
+        final editor =
+            permitted &&
+                capabilities.noteEditorAvailable &&
+                (!personalContext ||
+                    (noteTool && capabilities.combinedContextNoteTools))
             ? await NoteEditor.open(runBinding)
             : null;
         guard();
@@ -723,26 +754,31 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
             ? ref.read(foldersProvider)
             : null;
         if (folders != null && folders.isLoading) return;
-        final result = await executor.execute(
-          personalContext: personalContext,
-          editor: editor,
-          folders: folders?.valueOrNull ?? const [],
-          binding: runBinding,
-          call: activeCall,
-          articles: permitted ? articlesState.requireValue : const [],
-          capabilities: capabilities,
-          guard: () {
-            guard();
-            if (permitted && personalContext && !_canUseEvidence(recall)) {
-              throw const _AgentToolGenerationChanged();
-            }
-          },
-        );
-        guard();
-        receipt = await store.recordResultReady(
-          receipt: receipt,
-          result: result,
-        );
+        if (!permitted) {
+          receipt = await store.withdrawEvidence(receipt);
+        } else {
+          final result = await executor.execute(
+            personalContext: personalContext,
+            editor: editor,
+            folders: folders?.valueOrNull ?? const [],
+            binding: runBinding,
+            call: activeCall,
+            articles: articlesState.requireValue,
+            capabilities: capabilities,
+            guard: () {
+              guard();
+              if (!_permitted(runBinding, personalContext) ||
+                  (personalContext && !_canUseEvidence(recall))) {
+                throw const _AgentToolGenerationChanged();
+              }
+            },
+          );
+          guard();
+          receipt = await store.recordResultReady(
+            receipt: receipt,
+            result: result,
+          );
+        }
         guard();
       }
 

@@ -35,37 +35,19 @@ final _private = RegExp(
   r'no memory|(?:this|one) (?:chat|time|turn|conversation|session) only',
   caseSensitive: false,
 );
+// Match an entire command, never a prefix of a longer message. A bare
+// "忘记..." can be the start of a request to recover a forgotten detail.
 final _forget = RegExp(
-  r'^(?:请|麻烦|请你|我想请你|我希望你)?(?:你)?(?:帮我)?(?:'
-  r'忘[记掉]了?(?:我|之前|以前|上次|刚才|所有|这次|关于|刚刚|那件|那条|那段|那个|过去|这件|这条|这段|这个|前面|刚说|[“「"])|'
-  r'把.{1,36}(?:忘掉|忘记|从记忆中删除)|'
-  r'(?:清除|删除|清空|关闭|停用).{0,14}(?:跨会话|跨对话|对话记忆|聊天记忆|关于我的记忆|记忆功能)|'
-  r'(?:清除|清空|关闭|停用)(?:全部|所有)?记忆[。!！\s]*$|'
-  r'(?:以后)?(?:别再|不要再|停止)(?:记着|参考|使用|用|提起|提及).{0,14}(?:聊天|对话|记忆|上次|以前|之前|这件事|这段话))|'
-  r'^(?:please )?(?:forget (?:my|what I|all|everything|our|the previous|that I|about me|about my|this conversation|this chat)|'
-  r'(?:clear|disable|turn off) (?:your |my )?(?:memory|past chats)|'
-  r'stop using (?:my|our|past|previous))\b',
+  r'^(?:(?:请你?|麻烦你?|我想请你|我希望你)?(?:帮我)?'
+  r'(?:清除|删除|清空|关闭|停用)(?:全部|所有)?(?:跨会话参考|跨对话参考|对话记忆|聊天记忆|关于我的记忆|记忆功能|记忆)|'
+  r'(?:请你?|麻烦你?|我想请你|我希望你)(?:帮我)?忘[记掉](?:我(?:之前|刚才|以前|上次)?(?:的(?:偏好|计划|目标)|说过的话)|“[^”]+”这句话)|'
+  r'(?:please )?(?:forget (?:my previous plans|everything|all|this conversation|this chat)|'
+  r'(?:clear|disable|turn off) (?:your |my )?(?:memory|past chats)))'
+  r'(?:[，, ]?(?:可以吗|好吗|行吗)[?？]?|[。.!！]?)$',
   caseSensitive: false,
 );
 
-// Never turn a translation, quotation or request for help recovering a
-// forgotten detail into a device-wide preference change.
-final _describesForgetting = RegExp(
-  r'翻译|译成|改写|润色|怎么办|怎么找|忘[记掉].{0,32}(?:了[吗么]|是什么|在哪里|怎么做|如何|有哪些)|'
-  r'\b(?:translate|rewrite|what should i do|how can i|how do i)\b',
-  caseSensitive: false,
-);
-
-bool requestsRecallReset(String text) {
-  final command = text.trim().replaceFirst(
-    RegExp(r'[，, ]?(?:可以吗|好吗|行吗)[?？]?$'),
-    '',
-  );
-  return _forget.hasMatch(command) &&
-      !RegExp(r'[？?]|[吗么呢]$').hasMatch(command) &&
-      !_describesForgetting.hasMatch(command) &&
-      (!_quote.hasMatch(command) || RegExp(r'^请(?:你)?忘[记掉]').hasMatch(command));
-}
+bool requestsRecallReset(String text) => _forget.hasMatch(text.trim());
 
 final _task = RegExp(
   r'翻译|译成|英译|中译|润色|改写|纠错字|拼写|天气|气温|几点了|计算一下|只(?:返回|输出)|'

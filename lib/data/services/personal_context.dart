@@ -153,12 +153,21 @@ class RecallScope {
         return null;
       }
     }
+    final history = <Article>[];
+    for (final id in recall.historyArticleIds) {
+      final other = articles.where((a) => a.id == id).singleOrNull;
+      if (other == null || !remaining.remove(articleRevision(other))) {
+        return null;
+      }
+      history.add(other);
+    }
     final items = remaining.isEmpty
         ? const <RecallStatement>[]
         : statements(repo, now).where((item) => remaining.contains(item.runId));
     final restored = PersonalContext.build(
       now: now,
       candidates: items,
+      history: history,
       article: article,
     );
     if (restored == null || restored.sources.length != recall.sources.length) {
@@ -178,22 +187,29 @@ class PersonalContext {
   final Map<String, String>? lookup;
   final Map<String, dynamic> evidence;
 
+  // Only the primary lookup goes on the wire. The other revisions guard
+  // replay of the previous turn and never become new model citations.
+  final Map<String, String> historyRevisions;
+
   PersonalContext._(
     this.statements,
     this.articleId,
     this.lookup,
     this.evidence,
+    this.historyRevisions,
   );
 
   List<String> get sources => [
     for (final item in statements) item.runId,
     if (lookup != null) lookup!['revision']!,
+    ...historyRevisions.values,
   ];
 
   static PersonalContext? build({
     required DateTime now,
     required Iterable<RecallStatement> candidates,
     Article? article,
+    Iterable<Article> history = const [],
   }) {
     final lookup = article == null
         ? null
@@ -226,7 +242,9 @@ class PersonalContext {
       selected.add(item);
     }
     if (rows.isEmpty && lookup == null) return null;
-    return PersonalContext._(selected, article?.id, lookup, evidence);
+    return PersonalContext._(selected, article?.id, lookup, evidence, {
+      for (final other in history) other.id: articleRevision(other),
+    });
   }
 
   bool isCurrent(
@@ -237,6 +255,14 @@ class PersonalContext {
   ) {
     if (!statements.every((item) => scope.stillValid(repo, item, now))) {
       return false;
+    }
+    for (final entry in historyRevisions.entries) {
+      final other = articles.where((a) => a.id == entry.key).singleOrNull;
+      if (other == null ||
+          !allowsRecallEvidence(other, now) ||
+          entry.value != articleRevision(other)) {
+        return false;
+      }
     }
     final cue = lookup;
     return cue == null ||

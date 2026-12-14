@@ -11,9 +11,9 @@ class SyncStateService {
 
   Box<dynamic>? _box;
 
-  Future<Box<dynamic>> _openBox() async {
+  Future<Box<dynamic>> _openBox({bool initialized = false}) async {
     try {
-      await Hive.initFlutter();
+      if (!initialized) await Hive.initFlutter();
     } catch (_) {
       // Hive may already be initialized.
     }
@@ -70,6 +70,23 @@ class SyncStateService {
   Future<String?> vaultOwner() async {
     final box = await _openBox();
     return box.get(_vaultOwnerKey) as String?;
+  }
+
+  // Read-only. Opening chat must never claim the local library for sync.
+  Future<void> loadVaultAccess() async {
+    if (_box?.isOpen == true) return;
+    await _openBox(initialized: true);
+  }
+
+  // Check the live Hive value again after every asynchronous boundary that
+  // can move data off the device. Automatic suggestions require a known owner.
+  bool permitsVaultAccess(String? accountId, {bool automatic = false}) {
+    final box = _box;
+    if (accountId == null || accountId.isEmpty || box == null || !box.isOpen) {
+      return false;
+    }
+    final owner = box.get(_vaultOwnerKey) ?? box.get(_legacyOwnerKey);
+    return owner == accountId || (owner == null && !automatic);
   }
 
   Future<void> setInitialized(

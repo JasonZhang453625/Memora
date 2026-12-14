@@ -57,6 +57,7 @@ Future<Article?> _article(
   DateTime now,
   List<double>? vector,
   Map<String, IndexRecord> records,
+  bool Function() cancelled,
 ) async {
   final terms = _terms(question);
   Article? best;
@@ -68,8 +69,10 @@ Future<Article?> _article(
     // between batches without copying the entire index to another isolate.
     if (slice.elapsedMilliseconds >= 6) {
       await Future<void>.delayed(Duration.zero);
+      if (cancelled()) return null;
       slice.reset();
     }
+    if (!allowsArticle(article, now)) continue;
     final direct =
         question.contains(article.title) ||
         article.tags.any(
@@ -85,7 +88,7 @@ Future<Article?> _article(
         : 0.0;
     final lexical = direct ? 0.75 : 0.0;
     // Only a potential top-two result needs its full content fingerprint.
-    if (max(score, lexical) <= second || !allowsArticle(article, now)) continue;
+    if (max(score, lexical) <= second) continue;
     final rank =
         score > lexical &&
             record?.fingerprint ==
@@ -245,6 +248,7 @@ Future<List<RecallStatement>> _statements(
   DateTime now,
   DeviceEmbeddingService? embedding,
   List<double>? vector,
+  bool Function() cancelled,
 ) async {
   if (statements.isEmpty || !_personalRequest.hasMatch(question)) {
     return const [];
@@ -294,6 +298,7 @@ Future<List<RecallStatement>> _statements(
   final fallback = <_Ranked>[];
   final questions = <_Ranked>[];
   for (final item in shortlist) {
+    if (cancelled()) return const [];
     final hit = overlap(item);
     if (item.kind != RecallKind.inquiry && (hit >= 2 || matchesStyle(item))) {
       settled[item] = 0.90;
@@ -348,7 +353,10 @@ Future<PersonalContext?> selectRecall({
   required IndexService index,
   required DateTime now,
   ChatMessageRecord? previous,
+  bool Function()? isCancelled,
 }) async {
+  bool cancelled() => isCancelled?.call() == true;
+  if (cancelled()) return null;
   if (!allowsRecall(question) || (articles.isEmpty && statements.isEmpty)) {
     return null;
   }
@@ -367,24 +375,38 @@ Future<PersonalContext?> selectRecall({
         prior.isEmpty) {
       return null;
     }
-    final article = articles
-        .where(
-          (a) =>
-              previous.articleIds.contains(a.id) &&
-              allowsArticle(a, now) &&
-              prior.contains(articleRevision(a)),
-        )
-        .singleOrNull;
+    final ids = {
+      ...previous.articleIds,
+      ?previous.recall?.lookupArticleId,
+      ...previous.recall!.historyArticleIds,
+    };
+    final byId = {
+      for (final a in articles)
+        if (ids.contains(a.id)) a.id: a,
+    };
+    final matched = <Article>[];
+    for (final id in ids) {
+      final a = byId[id];
+      if (a != null &&
+          allowsRecallEvidence(a, now) &&
+          prior.contains(articleRevision(a))) {
+        matched.add(a);
+      }
+    }
     return PersonalContext.build(
       now: now,
-      article: article,
+      article: matched.firstOrNull,
+      history: matched.skip(1),
       candidates: statements.where((item) => prior.contains(item.runId)),
     );
   }
   final records = <String, IndexRecord>{};
-  if (articles.isNotEmpty && embedding?.isConfigured == true) {
+  final searchArticles = articles.isNotEmpty && !_openPlan.hasMatch(question);
+  if (searchArticles && embedding?.isConfigured == true) {
     try {
-      for (final record in await index.getAll()) {
+      final all = await index.getAll();
+      if (cancelled()) return null;
+      for (final record in all) {
         records[record.articleId] = record;
       }
     } catch (_) {
@@ -394,16 +416,19 @@ Future<PersonalContext?> selectRecall({
   final vector = records.isEmpty && statements.isEmpty
       ? null
       : (await embedding?.embed(question))?.vector;
-  var article = _openPlan.hasMatch(question)
-      ? null
-      : await _article(question, articles, now, vector, records);
+  if (cancelled()) return null;
+  var article = searchArticles
+      ? await _article(question, articles, now, vector, records, cancelled)
+      : null;
   final matches = await _statements(
     question,
     statements,
     now,
     embedding,
     vector,
+    cancelled,
   );
+  if (cancelled()) return null;
   if (article != null && !_explicitSearch.hasMatch(question)) {
     final unrelatedPlan =
         _goalPlanning.hasMatch(question) && !_sharesSubject(question, article);

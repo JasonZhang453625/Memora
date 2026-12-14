@@ -74,6 +74,8 @@ void main() {
     late ProviderContainer container;
     late _Repository repo;
     setUp(() async {
+      final state = await Hive.openBox('sync_state', bytes: Uint8List(0));
+      await state.put('local_vault_owner', 'one');
       await Hive.openBox('recall_preferences', bytes: Uint8List(0));
       repo = _Repository([fresh, old]);
       container = ProviderContainer(

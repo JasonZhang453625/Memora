@@ -5,6 +5,8 @@ import 'package:go_router/go_router.dart';
 import '../../../config/routes.dart';
 import '../../../data/services/related_memory.dart';
 import '../../../shared/providers/article_providers.dart';
+import '../../../shared/providers/sync_providers.dart';
+import '../../../shared/providers/auth_provider.dart';
 import '../../../shared/providers/locale_provider.dart';
 import '../../../shared/providers/recall_preferences_provider.dart';
 
@@ -71,8 +73,18 @@ class _SuggestionState extends ConsumerState<_Suggestion>
     });
   }
 
+  bool get _ownsLibrary => ref
+      .read(syncStateProvider)
+      .permitsVaultAccess(
+        ref.read(currentSessionProvider)?.user.id,
+        automatic: true,
+      );
+
   bool _current(RelatedMemory pair) {
-    if (!mounted || !_foreground || !TickerMode.valuesOf(context).enabled) {
+    if (!mounted ||
+        !_foreground ||
+        !_ownsLibrary ||
+        !TickerMode.valuesOf(context).enabled) {
       return false;
     }
     final route = GoRouter.of(context).routerDelegate.currentConfiguration;
@@ -99,6 +111,12 @@ class _SuggestionState extends ConsumerState<_Suggestion>
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       try {
         if (!mounted || !_foreground) return;
+        try {
+          await ref.read(syncStateProvider).loadVaultAccess();
+        } catch (_) {
+          return;
+        }
+        if (!mounted || !_foreground || !_ownsLibrary) return;
         final articles = ref.read(articlesProvider).asData?.value;
         if (articles == null) return;
         final now = DateTime.now();

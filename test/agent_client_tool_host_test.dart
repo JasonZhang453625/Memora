@@ -36,6 +36,11 @@ import 'package:memora/shared/widgets/agent_client_tool_host.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() async {
+    final state = await Hive.openBox('sync_state', bytes: Uint8List(0));
+    await state.put('local_vault_owner', 'user-1');
+    addTearDown(state.close);
+  });
 
   for (final signOut in [false, true]) {
     test(
@@ -186,6 +191,7 @@ void main() {
 
   for (final state in [
     'deleted',
+    'other-owner',
     'revoked',
     'current',
     'changed',
@@ -196,6 +202,9 @@ void main() {
     testWidgets('a restored lookup checks the source and consent ($state)', (
       tester,
     ) async {
+      if (state == 'other-owner') {
+        await Hive.box('sync_state').put('local_vault_owner', 'someone-else');
+      }
       if (state == 'revoked') {
         await Hive.openBox('recall_preferences', bytes: Uint8List(0));
         addTearDown(Hive.close);

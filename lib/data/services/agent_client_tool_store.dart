@@ -311,17 +311,24 @@ class AgentClientToolStore {
     AgentClientToolReceipt receipt,
   ) {
     final read = receipt.tool == 'read_article';
+    final search = receipt.tool == 'local_search';
+    final args = jsonDecode(receipt.argumentsJson) as Map;
     return recordResultReady(
       receipt: receipt.copyWith(resultReceiptKey: _randomRequestKey('result')),
       result: {
         'schemaVersion': 1,
-        'status': read ? 'not_found' : 'empty',
+        'status': read
+            ? 'not_found'
+            : search
+            ? 'empty'
+            : 'denied',
         if (read) ...{
-          'article_ref': receipt.result!['article_ref'],
+          'article_ref': args['article_ref'],
           'title': '',
           'sections': [],
-        } else
+        } else if (search)
           'results': [],
+        if (receipt.tool == 'read_note') 'article_ref': args['article_ref'],
         'truncated': false,
       },
     );
@@ -436,12 +443,12 @@ class AgentClientToolStore {
     required Article? Function(String id) getArticle,
   }) async {
     await init();
-    final seen = <String>{};
-    final cited = citedNumbers(answer);
+    final byId = {for (final source in localSources) source.id: source};
+    if (byId.length != localSources.length) return const {};
     final articles = <String, String?>{};
-    for (final source in localSources) {
-      if (!seen.add(source.id)) return const {};
-      if (!cited.contains(source.id)) continue;
+    for (final id in citedNumbers(answer)) {
+      final source = byId[id];
+      if (source == null) continue;
       final reference = await resolveArticleReference(
         binding: binding,
         articleRef: source.articleRef,

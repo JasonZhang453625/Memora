@@ -254,13 +254,10 @@ final hostedAgentFactoryProvider = Provider<HostedAgentFactory?>((ref) {
   final wake = ref.watch(hostedAgentClientToolWakeProvider).emit;
   // A run can outlive the capabilities snapshot that created its observer.
   final container = ref.container;
+  final tools = hostedAgentClientToolsForModel(capabilities, model);
   return () => HostedAgentService(
-    personalContextAvailable:
-        hostedAgentClientToolsForModel(
-          capabilities,
-          model,
-        )?.personalContextAvailable ==
-        true,
+    combinedContextNoteTools: tools?.combinedContextNoteTools == true,
+    personalContextAvailable: tools?.personalContextAvailable == true,
     getSession: () => container.read(currentSessionProvider),
     refreshSession: () =>
         container.read(authControllerProvider.notifier).refresh(),

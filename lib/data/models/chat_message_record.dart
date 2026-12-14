@@ -11,12 +11,14 @@ class ChatRecall {
   final String? epoch;
   final String? questionId;
   final String? lookupArticleId;
+  final List<String> historyArticleIds;
   final List<String> sources;
 
   const ChatRecall({
     this.epoch,
     this.questionId,
     this.lookupArticleId,
+    this.historyArticleIds = const [],
     this.sources = const [],
   });
 
@@ -28,6 +30,7 @@ class ChatRecall {
       epoch: epoch,
       questionId: questionId,
       lookupArticleId: lookupArticleId,
+      historyArticleIds: historyArticleIds,
       sources: List.unmodifiable({...sources, ...revisions}),
     );
   }
@@ -36,6 +39,7 @@ class ChatRecall {
     if (epoch != null) 'epoch': epoch,
     if (questionId != null) 'questionId': questionId,
     if (lookupArticleId != null) 'lookupArticleId': lookupArticleId,
+    if (historyArticleIds.isNotEmpty) 'historyArticleIds': historyArticleIds,
     'sources': sources,
   };
 
@@ -61,6 +65,7 @@ class ChatRecall {
       epoch: value['epoch'] as String?,
       questionId: value['questionId'] as String?,
       lookupArticleId: value['lookupArticleId'] as String?,
+      historyArticleIds: _stringList(value['historyArticleIds']),
       sources: _stringList(value['sources']),
     );
   }

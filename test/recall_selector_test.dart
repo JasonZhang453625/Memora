@@ -95,6 +95,15 @@ void main() {
       expect(allowsRecall('我不记得之前收藏的文章叫什么了？'), isTrue);
       expect(statementKind('我喜欢猫咪🐈。'), RecallKind.preference);
       expect(requestsRecallReset('请关闭跨对话参考。'), isTrue);
+      for (final query in [
+        '忘记我的密码了，帮我找回',
+        '忘记了之前的安排，帮我回顾一下',
+        '忘记我带伞了没，帮我回想一下',
+        '关闭跨对话参考有什么影响',
+        'turn off memory for this question',
+      ]) {
+        expect(requestsRecallReset(query), isFalse, reason: query);
+      }
       expect(requestsRecallReset('Forget my previous plans.'), isTrue);
       expect(requestsRecallReset('把“忘记我”翻译成英文。'), isFalse);
       expect(requestsRecallReset('我忘记了保修日期。'), isFalse);
@@ -264,6 +273,45 @@ void main() {
         statements: [question, current],
       );
       expect(isolated?.statements, [current]);
+    },
+  );
+
+  test(
+    'follow-up retains every verified dependency in citation order',
+    () async {
+      final other = saved.copyWith(id: 'two', title: 'More ceramics');
+      final record = ChatMessageRecord(
+        id: 'reply',
+        threadId: 'current',
+        role: ChatMessageRole.assistant,
+        content: 'First [1], second [2]',
+        createdAt: now,
+        articleIds: [saved.id, other.id],
+        recall: ChatRecall(
+          lookupArticleId: saved.id,
+          sources: [articleRevision(saved), articleRevision(other)],
+        ),
+      );
+      for (final q in ['继续', '来源呢？']) {
+        final result = (await find(
+          q,
+          articles: [other, saved],
+          previous: record,
+        ))!;
+        expect(result.sources, record.recall!.sources);
+        expect(result.lookup?['title'], saved.title);
+        expect(result.historyRevisions.keys, [other.id]);
+        expect(jsonEncode(result.evidence), isNot(contains(other.title)));
+        final changed = await find(
+          q,
+          articles: [
+            saved,
+            other.copyWith(summary: 'Updated'),
+          ],
+          previous: record,
+        );
+        expect(changed?.sources, [articleRevision(saved)]);
+      }
     },
   );
 

@@ -50,7 +50,14 @@ class AgentClientToolExecutor {
     NoteEditor? editor,
     List<Folder> folders = const [],
   }) async {
-    if (personalContext) editor = null;
+    // A suggestion cannot grant editor access. Even with a run-bound grant,
+    // search stays published-only; note tools use their own authorization.
+    if (personalContext &&
+        (!capabilities.combinedContextNoteTools ||
+            call.tool == 'local_search' ||
+            call.tool == 'read_article')) {
+      editor = null;
+    }
     if (call.tool == 'list_notes' && !capabilities.noteListingAvailable) {
       throw const FormatException('Note listing unavailable.');
     }

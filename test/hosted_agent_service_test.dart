@@ -114,6 +114,7 @@ void main() {
       bool supported = true,
       bool web = false,
       bool notes = false,
+      bool combined = false,
       bool only = false,
       bool historyOnly = false,
     }) =>
@@ -122,6 +123,7 @@ void main() {
               refreshSession: () async => null,
               model: 'mimo-v2.5',
               personalContextAvailable: supported,
+              combinedContextNoteTools: combined,
             )
             .chatStreamV4(
               question: 'What is my goal?',
@@ -150,9 +152,13 @@ void main() {
       await expectLater(send(), denied);
       expect(requests.single['personal_context'], evidence);
       allowed = true;
+      await expectLater(send(notes: true, combined: true), denied);
+      expect(requests.last['note_editing'], true);
+      expect(requests.last['personal_context'], evidence);
+      allowed = true;
       await expectLater(send(historyOnly: true), denied);
     }, () => client);
-    expect(requests, hasLength(2));
+    expect(requests, hasLength(3));
     expect(requests.last['history'], isEmpty);
     expect(requests.last['question'], 'What is my goal?');
     expect(requests.last.containsKey('personal_context'), isFalse);

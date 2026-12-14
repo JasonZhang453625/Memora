@@ -32,6 +32,7 @@ import '../../shared/providers/auth_provider.dart';
 import '../../shared/providers/locale_provider.dart';
 import '../../shared/providers/passage_providers.dart';
 import '../../shared/providers/recall_preferences_provider.dart';
+import '../../shared/providers/sync_providers.dart';
 import '../../shared/providers/settings_providers.dart';
 import '../../shared/utils/ai_error_messages.dart';
 import '../../shared/utils/locale_strings.dart';
@@ -503,13 +504,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     HostedAgentService agent,
     List<ChatAttachmentDraft> drafts,
   ) {
-    _validateHostedAttachments(
-      agent,
-      [
-        ...?_editingMessage?.attachments,
-        ...drafts.map((draft) => draft.attachment),
-      ],
-    );
+    _validateHostedAttachments(agent, [
+      ...?_editingMessage?.attachments,
+      ...drafts.map((draft) => draft.attachment),
+    ]);
   }
 
   void _validateHostedAttachments(
@@ -617,8 +615,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   void _toggleUserMessageActions(String messageId) {
     setState(() {
-      _selectedUserMessageId =
-          _selectedUserMessageId == messageId ? null : messageId;
+      _selectedUserMessageId = _selectedUserMessageId == messageId
+          ? null
+          : messageId;
     });
   }
 
@@ -1240,6 +1239,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         user.attachmentIdsForCleanup.isNotEmpty) {
       return plain;
     }
+    final vault = ref.read(syncStateProvider);
+    if (!vault.permitsVaultAccess(session.user.id, automatic: true)) {
+      return plain;
+    }
     final repository = ref.read(chatRepositoryProvider).valueOrNull;
     if (repository == null) return plain;
     final epoch =
@@ -1259,15 +1262,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       final last = previous.lastOrNull;
       try {
         final now = DateTime.now();
-        selected = await selectRecall(
-          question: question,
-          articles: articles,
-          statements: scope.statements(repository, now),
-          previous: last != null && scope.includes(last) ? last : null,
-          embedding: embedding is DeviceEmbeddingService ? embedding : null,
-          index: ref.read(indexServiceProvider),
-          now: now,
-        ).timeout(const Duration(seconds: 3));
+        var timedOut = false;
+        selected =
+            await selectRecall(
+              isCancelled: () =>
+                  timedOut ||
+                  !mounted ||
+                  run.cancelRequested ||
+                  run.editorOwner != _ownerKey ||
+                  (scope.epoch != null &&
+                      scope.epoch !=
+                          ref.read(recallPreferencesProvider)?.epoch),
+              question: question,
+              articles: articles,
+              statements: scope.statements(repository, now),
+              previous: last != null && scope.includes(last) ? last : null,
+              embedding: embedding is DeviceEmbeddingService ? embedding : null,
+              index: ref.read(indexServiceProvider),
+              now: now,
+            ).timeout(
+              const Duration(seconds: 3),
+              onTimeout: () {
+                timedOut = true;
+                return null;
+              },
+            );
       } catch (_) {
         // Local recall is optional. Index failure must not block chat.
       }
@@ -1281,6 +1300,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         mounted &&
         !run.cancelRequested &&
         _ownerKey == run.editorOwner &&
+        vault.permitsVaultAccess(session.user.id, automatic: true) &&
         !ref.read(chatWebSearchEnabledProvider) &&
         ref.read(settingsProvider).valueOrNull?.chatKnowledgeSourceIndex ==
             mode &&
@@ -1307,6 +1327,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         epoch: epoch,
         questionId: remember ? user.id : null,
         lookupArticleId: selected?.articleId,
+        historyArticleIds: selected?.historyRevisions.keys.toList() ?? const [],
         sources: selected?.sources ?? const [],
       ),
       request: (evidence: selected?.evidence, isCurrent: isCurrent),
@@ -1391,6 +1412,36 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         ? ref.read(hostedAgentClientToolsCapabilitiesProvider)
         : null;
     final wantsWeb = runControl.wantsWeb;
+    final vault = ref.read(syncStateProvider);
+    if (agentClientTools?.personalContextAvailable == true) {
+      try {
+        await vault.loadVaultAccess();
+      } catch (_) {
+        // Unreadable ownership must not grant access to device content.
+      }
+      if (!mounted || runControl.cancelRequested) {
+        await _finishUnstartedCancellation(runControl, sessions);
+        return;
+      }
+      if (!vault.permitsVaultAccess(
+        ref.read(currentSessionProvider)?.user.id,
+      )) {
+        await finish(
+          pending.copyWith(
+            status: ChatMessageStatus.failed,
+            errorCode: 'vault_owner_mismatch',
+            content: s.isChinese
+                ? '无法确认本机资料库归属，请检查登录账号。'
+                : 'Cannot verify this library. Check the signed-in account.',
+          ),
+        );
+        return;
+      }
+    }
+    // On an older server, keep the editor rather than silently dropping it.
+    final supportsCombinedContext =
+        agentClientTools?.combinedContextNoteTools == true &&
+        hostedAgentForCreate?.combinedContextNoteTools == true;
     final prepared = await _prepareRecall(
       pending: pending,
       user: userMessage,
@@ -1400,7 +1451,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       mode: activeSettings.chatKnowledgeSourceIndex,
       supported:
           agentClientTools?.personalContextAvailable == true &&
-          hostedAgentForCreate?.personalContextAvailable == true,
+          hostedAgentForCreate?.personalContextAvailable == true &&
+          (agentClientTools?.noteEditorAvailable != true ||
+              supportsCombinedContext),
     );
     if (!mounted || runControl.cancelRequested) {
       await _finishUnstartedCancellation(runControl, sessions);
@@ -1431,7 +1484,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         );
     final combined = agentClientTools?.combinedNoteTools == true;
     final noteEditing =
-        !hasContext &&
+        (!hasContext || supportsCombinedContext) &&
         agentClientTools?.noteEditorAvailable == true &&
         runControl.editorOwner != null &&
         runControl.editorOwner == _ownerKey &&
@@ -2025,7 +2078,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     void onResumeEvent(HostedAgentEvent event) {
       if (!toolLog.record(event) || !isStillCurrent()) return;
       sessions.replaceMessageInMemory(
-        message.copyWith(content: buffer.toString(), toolEvents: toolLog.encoded),
+        message.copyWith(
+          content: buffer.toString(),
+          toolEvents: toolLog.encoded,
+        ),
       );
     }
 
@@ -2970,7 +3026,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                     return bubble;
                                   }
                                   return ChatNoteCards(
-                                    key: ValueKey('note-turn-${record.aiRunId}'),
+                                    key: ValueKey(
+                                      'note-turn-${record.aiRunId}',
+                                    ),
                                     record: record,
                                     fallback: bubble,
                                   );

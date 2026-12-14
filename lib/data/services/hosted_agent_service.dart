@@ -732,6 +732,7 @@ class HostedAgentControlService {
 /// [resumeStream] reads the persisted run events/result.
 class HostedAgentService {
   final bool personalContextAvailable;
+  final bool combinedContextNoteTools;
   final AuthSession? Function() _getSession;
   final Future<AuthSession?> Function() _refreshSession;
   final String model;
@@ -775,6 +776,7 @@ class HostedAgentService {
 
   HostedAgentService({
     this.personalContextAvailable = false,
+    this.combinedContextNoteTools = false,
     required AuthSession? Function() getSession,
     required Future<AuthSession?> Function() refreshSession,
     required this.model,
@@ -1413,7 +1415,7 @@ class HostedAgentService {
         (!personalContextAvailable ||
             !localKnowledge ||
             webSearch ||
-            noteEditing ||
+            (noteEditing && !combinedContextNoteTools) ||
             normalizedAttachments.isNotEmpty ||
             normalizedFiles.isNotEmpty ||
             images.isNotEmpty ||

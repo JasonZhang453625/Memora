@@ -668,6 +668,7 @@ class HostedAgentClientToolsCapabilities {
   final bool noteListingAvailable;
   final bool combinedNoteTools;
   final bool personalContextAvailable;
+  final bool combinedContextNoteTools;
   final int maxLocalSearchCalls;
   final int maxReadArticleCalls;
   final int maxResultBytes;
@@ -686,6 +687,7 @@ class HostedAgentClientToolsCapabilities {
     this.noteListingAvailable = false,
     this.combinedNoteTools = false,
     this.personalContextAvailable = false,
+    this.combinedContextNoteTools = false,
     required this.maxLocalSearchCalls,
     required this.maxReadArticleCalls,
     required this.maxResultBytes,
@@ -813,6 +815,8 @@ class HostedAgentClientToolsCapabilities {
           agentSection['noteListingVersion'] == 1 &&
           _supportsEditor(agentSection),
       combinedNoteTools: agentSection['combinedNoteTools'] == true,
+      combinedContextNoteTools:
+          agentSection['combinedContextNoteTools'] == true,
       personalContextAvailable:
           agentSection['protocolVersion'] == 4 &&
           agentSection['available'] == true &&

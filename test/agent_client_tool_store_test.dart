@@ -5,6 +5,7 @@ import 'package:hive/hive.dart';
 import 'package:memora/data/models/passage.dart';
 import 'package:memora/data/models/source_platform.dart';
 import 'package:memora/data/services/agent_client_tool_store.dart';
+import 'package:memora/data/services/agent_client_tool_api.dart';
 import 'package:memora/data/services/recall_policy.dart';
 
 void main() {
@@ -62,6 +63,39 @@ void main() {
       isNull,
     );
   });
+
+  test(
+    'revoking a cached note receipt submits a valid denial with a new key',
+    () async {
+      final claim = await store.beginClaimIntent(
+        binding: binding,
+        callId: 'read',
+        tool: 'read_note',
+        arguments: {
+          'article_ref': 'ar_abcdefghijklmnopqrstuvwxyz123456',
+          'field': 'text',
+        },
+      );
+      final claimed = await store.recordClaim(
+        receipt: claim,
+        claimToken: '11111111-1111-4111-8111-111111111111',
+        leaseEpoch: '1',
+      );
+      final ready = await store.recordResultReady(
+        receipt: claimed,
+        result: {'status': 'ok', 'text': 'old content'},
+      );
+      final safe = await store.withdrawEvidence(ready);
+      expect(safe.resultReceiptKey, isNot(ready.resultReceiptKey));
+      expect(safe.result!['status'], 'denied');
+      expect(safe.result!.containsKey('text'), isFalse);
+      validateAgentClientToolResult(
+        tool: safe.tool,
+        argumentsJson: safe.argumentsJson,
+        result: safe.result!,
+      );
+    },
+  );
 
   test('claim intent is durable and canonical across response loss', () async {
     final first = await store.beginClaimIntent(

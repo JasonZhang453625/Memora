@@ -144,7 +144,11 @@ void main() {
           appVersion: null,
         ),
       );
+      final owners = await Hive.openBox('sync_state', bytes: Uint8List(0));
+      await owners.put('local_vault_owner', session.user.id);
       const tools = HostedAgentClientToolsCapabilities(
+        personalContextAvailable: true,
+        combinedContextNoteTools: true,
         version: 1,
         models: [AppSettings.defaultHostedTextModel],
         tools: {'local_search', 'read_article'},
@@ -176,6 +180,7 @@ void main() {
         agentProtocolVersion: 4,
         agentClientTools: tools,
       );
+      final contexts = <HostedPersonalContext?>[];
       final turns = <bool>[];
       final granted = <bool>[];
       final conversation = RagConversationService(
@@ -208,6 +213,7 @@ void main() {
               FutureOr<void> Function(String runId)? onRunCreated,
               required String idempotencyKey,
             }) async* {
+              contexts.add(personalContext);
               turns.add(noteEditing);
               final runId = 'test-run-${turns.length}';
               await onRunCreated!(runId);
@@ -256,6 +262,7 @@ void main() {
             hiveInitProvider.overrideWith((ref) => Completer<void>().future),
             languageIndexProvider.overrideWithValue(1),
             currentSessionProvider.overrideWithValue(session),
+            embeddingServiceProvider.overrideWithValue(null),
             chatWebSearchEnabledProvider.overrideWith((ref) => true),
             settingsProvider.overrideWith(
               (ref) => _TestSettingsNotifier(
@@ -276,6 +283,8 @@ void main() {
             ),
             hostedAgentFactoryProvider.overrideWithValue(
               () => HostedAgentService(
+                personalContextAvailable: true,
+                combinedContextNoteTools: true,
                 getSession: () => session,
                 refreshSession: () async => null,
                 model: AppSettings.defaultHostedTextModel,
@@ -330,6 +339,30 @@ void main() {
       expect(turns, [true, true]);
       expect(granted, [true, true]);
       expect(vault.getAll(), isEmpty);
+      container.read(chatWebSearchEnabledProvider.notifier).state = false;
+      await vault.add(
+        Article(
+          id: 'a',
+          title: '陶瓷工艺',
+          source: SourcePlatform.web,
+          url: 'https://example.org/demo',
+          summary: '瓷器',
+          createdAt: DateTime(2024),
+        ),
+      );
+      container.invalidate(articlesProvider);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '帮我修改陶瓷工艺的备注');
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await tester.pumpAndSettle();
+      expect(turns, [true, true, true]);
+      expect(granted.last, isTrue);
+      expect(contexts.last?.evidence?['lookup']?['title'], '陶瓷工艺');
+      await owners.put('local_vault_owner', 'different-owner');
+      await tester.enterText(find.byType(TextField), '陶瓷工艺该怎么学？');
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await tester.pumpAndSettle();
+      expect(turns, hasLength(3));
       final thread = repository.getThreads().single;
       final messages = repository.getMessages(thread.id);
       expect(
@@ -1931,7 +1964,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(recordedCalls.length, 1);
-      expect(recordedCalls.last.userMessage, contains('Revised second question'));
+      expect(
+        recordedCalls.last.userMessage,
+        contains('Revised second question'),
+      );
       expect(recordedCalls.last.history.length, 2);
       expect(recordedCalls.last.history[0]['content'], 'First question');
       expect(recordedCalls.last.history[1]['content'], 'First answer');
@@ -1951,7 +1987,10 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(recordedCalls.length, 2);
-      expect(recordedCalls.last.userMessage, contains('Revised first question'));
+      expect(
+        recordedCalls.last.userMessage,
+        contains('Revised first question'),
+      );
       expect(recordedCalls.last.history, isEmpty);
       expect(repo.getThread(thread.id)?.title, 'Revised first question');
       expect(find.text('Revised first question'), findsOneWidget);

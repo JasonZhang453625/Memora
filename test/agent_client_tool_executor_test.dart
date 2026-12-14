@@ -163,6 +163,70 @@ void main() {
   );
 
   test(
+    'combined context keeps automatic lookup private and permits a reviewed edit',
+    () async {
+      final editor = await NoteEditor.open(binding);
+      final article = Article(
+        id: 'ceramics',
+        title: 'Garden drainage',
+        source: SourcePlatform.web,
+        url: 'https://example.org/soil',
+        summary: 'Sandy soil.',
+        notes: 'My original note',
+      );
+      final combined = HostedAgentClientToolsCapabilities(
+        version: 1,
+        models: capabilities.models,
+        tools: capabilities.tools,
+        noteEditorAvailable: true,
+        personalContextAvailable: true,
+        combinedContextNoteTools: true,
+        maxTotalCalls: 6,
+        maxLocalSearchCalls: 4,
+        maxReadArticleCalls: 4,
+        maxResultBytes: 65536,
+        leaseSeconds: 60,
+        waitSeconds: 600,
+        wallSeconds: 900,
+        localSearch: capabilities.localSearch,
+        readArticle: capabilities.readArticle,
+      );
+      Future<Map> run(String tool, Map<String, dynamic> args) =>
+          executor.execute(
+            binding: binding,
+            call: call(tool, args),
+            articles: [article],
+            capabilities: combined,
+            personalContext: true,
+            editor: editor,
+          );
+      final lookup = await run('local_search', {
+        'query': article.title,
+        'published_title': true,
+        'revision': articleRevision(article),
+      });
+      expect(jsonEncode(lookup), isNot(contains(article.notes)));
+      final result = await run('local_search', {'query': 'drainage'});
+      final ref = result['results'].single['article_ref'];
+      final args = <String, dynamic>{'article_ref': ref, 'field': 'text'};
+      expect((await run('read_note', args))['status'], 'denied');
+      await editor.authorize('thread');
+      final read = await run('read_note', args);
+      expect(read['text'], article.notes);
+      final draft = await run('propose_note', {
+        'action': 'edit',
+        'article_ref': ref,
+        'revision': read['revision'],
+        'operations': [
+          {'field': 'text', 'type': 'append', 'text': 'New line.'},
+        ],
+      });
+      expect(draft['status'], 'pending_review');
+      expect(article.notes, 'My original note');
+    },
+  );
+
+  test(
     'title lookup needs one unchanged published source and ignores notes',
     () async {
       final editor = await NoteEditor.open(binding);
