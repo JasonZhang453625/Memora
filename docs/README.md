@@ -1,12 +1,13 @@
 # 文档导航
 
-更新：2026-09-07。本轮依据本地客户端源码和受跟踪的 CI 配置整理，未连接生产服务器或进行设备验收。
+2026-12-15 更新。新用户先读[使用指南](OVERVIEW.md)，维护者先看[版本对照与源码入口](CURRENT_STATUS.md)。需要核对安装包时，以 [GitHub Releases](https://github.com/JasonZhang453625/Memora/releases) 中的版本和制品为准。
 
 | 需要了解什么 | 文档 | 定位 |
 |---|---|---|
 | 安装与运行 | [项目 README](../README.md) | 使用者和新贡献者入口 |
-| 产品定位 | [产品概览](OVERVIEW.md) | 核心闭环与数据边界 |
+| 实际使用 | [使用指南](OVERVIEW.md) | 添加资料、提问、换机和常见问题 |
 | 当前实现 | [实现基线](CURRENT_STATUS.md) | 当前能力、源码及验证范围 |
+| 登录与同步 | [访客、账号与同步规则](ACCOUNT_DATA_RULES.md) | 开发中的隔离规则、同步范围与验收场景 |
 | 产品需求 | [PRD](PRD.md) | 需求与验收目标，不是测试报告 |
 | 后续工作 | [路线图](ROADMAP.md) | 阶段计划与未完成项 |
 | 组件与开发约束 | [AGENTS.md](../AGENTS.md) | Flutter、Landing、后端和发布边界 |
@@ -15,7 +16,7 @@
 
 - [统一笔记与对话编辑卡片](NOTE_EDITOR.md)
 - [Pi 客户端工具契约](MEMORA_PI_CLIENT_TOOLS.md)
-- [账号与同步 v3 交接要求](SERVER_AUTH_SYNC_AGENT_PROMPT.md)
+- [同步 v3 接口、版本兼容与排查](SERVER_AUTH_SYNC_AGENT_PROMPT.md)
 - [APK 下载契约](APK_DISTRIBUTION_SERVER.md)
 - [发布环境配置](RELEASE_AUTOMATION_SETUP.md)
 - [APK 服务端交接材料](APK_DISTRIBUTION_SERVER_AGENT_PROMPT.md)
@@ -28,8 +29,14 @@
 
 - [Agent loop 历史审计](AGENT_LOOP_AUDIT_2026-08-09.md)
 - [结构化记忆计划](superpowers/plans/2026-07-16-structured-memory-storage.md)、[RAG 质量计划](superpowers/plans/2026-07-16-rag-conversation-quality.md)、[图像理解计划](superpowers/plans/2026-08-01-sensenova-image-understanding-contract.md)
-- [调研分析](调研分析报告.md)、[问题映射](调研问题映射表.md)、[竞品与商业分析](竞品调研，商业分析.md)
+- [竞品与商业分析](竞品调研，商业分析.md)
 - 根目录历史设计：[界面设计](../design.md)、[深度分析](../深度分析.md)、[高级 RAG 构想](../知识库结构advance%20RAG.md)
+
+## 开发入口
+
+- [产品设计约束](../PRODUCT.md)与[项目协作说明](../AGENTS.md)分别记录体验原则和仓库边界。
+- [客户端配置](../lib/config/backend_config.dart)、[Flutter CI 环境](../.github/actions/flutter-ci/action.yml)和[正式发布工作流](../.github/workflows/release.yml)可用于核对运行环境。
+- 官网与后端独立维护。发布前分别确认服务端能力、客户端下载和用户实际操作结果。
 
 ## 维护原则
 
