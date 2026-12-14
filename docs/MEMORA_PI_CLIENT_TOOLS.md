@@ -3,9 +3,9 @@
 This document records the exact client-side contract. The backend harness
 document remains authoritative for the complete Pi loop and provider prompts.
 
-## Protocol scope (checked 2026-09-07)
+## Protocol scope (v2.9.0 client, reviewed 2026-12-15)
 
-The current production client request path in `hosted_agent_service.dart` sends
+The v2.9.0 client request path in `hosted_agent_service.dart` sends
 `protocol_version: 4` and `prompt_spec: memora.chat@2`, with structured question,
 history, knowledge mode, length, language and tool settings. Chat protocol v4,
 device-tool capabilities and sync protocol v3 are separate contracts.
@@ -19,7 +19,7 @@ server capabilities or authenticated acceptance.
 
 See [current implementation](CURRENT_STATUS.md) and [documentation index](README.md).
 
-## Optional note editor v1 (development)
+## Optional note editor v1
 
 The v4 client checks the model's existing device-tool capability and the separate
 `agent.noteEditor` descriptor. It requires version 1 and exactly `read_note`,
@@ -33,7 +33,7 @@ See [note review, storage and migration](NOTE_EDITOR.md).
 
 A read returns one bounded field and a run-scoped revision. An edit must carry
 a reference from this run and a matching revision. A proposal returns only
-status and protocol fields. The first successful proposal ends the run.
+status and protocol fields. After a successful proposal, a compatible agent may explain the proposed changes and answer follow-up questions. Do not infer that the note has been saved from the text of that response.
 `pending_review` indicates a device-local draft. Applying it requires the
 device's own confirmation UI. Neither messages nor tool output authorize a write.
 
