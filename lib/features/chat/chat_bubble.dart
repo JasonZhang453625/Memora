@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -17,6 +16,7 @@ import 'chat_citation_chips.dart';
 import 'chat_feedback.dart';
 import 'chat_no_result.dart';
 import 'chat_typing_indicator.dart';
+import 'chat_working_indicator.dart';
 
 class ChatBubble extends ConsumerWidget {
   final ChatMessage message;
@@ -55,23 +55,6 @@ class ChatBubble extends ConsumerWidget {
     final theme = Theme.of(context);
     final s = ref.watch(stringsProvider);
     final isUser = message.role == MessageRole.user;
-
-    if (message.isPending &&
-        message.text.trim().isEmpty &&
-        message.toolEvents.isEmpty) {
-      // The in-flight answer is a real (persisted) message now. Show the
-      // animated working label while the Agent thinks, before any tool call
-      // or visible text has arrived.
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 12),
-        child: _WorkingIndicator(
-          toolEvents: message.toolEvents,
-          thinkingLabel: s.chatWorkingThinking,
-          retrievingLabel: s.chatWorkingRetrieving,
-          boilingLabel: s.chatWorkingBoiling,
-        ),
-      );
-    }
 
     if (message.isInterrupted && message.text.trim().isEmpty) {
       return Padding(
@@ -252,18 +235,16 @@ class ChatBubble extends ConsumerWidget {
     // bubble height grows smoothly as tokens arrive, so text appears from
     // the top downward instead of popping in all at once. The viewport
     // itself never auto-scrolls; only the user's own scrolling moves it.
+    final tools = message.toolEvents
+        .map(_decodeToolEvent)
+        .nonNulls
+        .toList(growable: false);
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (message.isPending && message.text.trim().isEmpty)
-          _WorkingIndicator(
-            toolEvents: message.toolEvents,
-            thinkingLabel: s.chatWorkingThinking,
-            retrievingLabel: s.chatWorkingRetrieving,
-            boilingLabel: s.chatWorkingBoiling,
-          ),
-        if (message.toolEvents.isNotEmpty)
-          _ToolCallList(events: message.toolEvents, s: s),
+          ChatWorkingIndicator(strings: s, stage: _workingStage(tools)),
+        if (tools.isNotEmpty) _ToolCallList(events: tools, s: s),
         MarkdownBody(
           data: message.text,
           selectable: true,
@@ -872,166 +853,30 @@ class _InterruptedAnswerNotice extends StatelessWidget {
   }
 }
 
-class _WorkingIndicator extends StatefulWidget {
-  final List<String> toolEvents;
-  final String thinkingLabel;
-  final String retrievingLabel;
-  final String boilingLabel;
-
-  const _WorkingIndicator({
-    required this.toolEvents,
-    required this.thinkingLabel,
-    required this.retrievingLabel,
-    required this.boilingLabel,
-  });
-
-  @override
-  State<_WorkingIndicator> createState() => _WorkingIndicatorState();
+ChatWorkStage _workingStage(List<Map<String, dynamic>> tools) {
+  if (tools.any((event) => event['state'] == 'started')) {
+    return ChatWorkStage.gathering;
+  }
+  return tools.any((event) => event['state'] == 'completed')
+      ? ChatWorkStage.organizing
+      : ChatWorkStage.thinking;
 }
 
-class _WorkingIndicatorState extends State<_WorkingIndicator> {
-  static const _stepDuration = Duration(milliseconds: 260);
-  static const _chineseThinkingLabels = <String>[
-    '思考中',
-    '分析中',
-    '梳理中',
-    '推理中',
-    '探索中',
-    '构思中',
-    '核对中',
-    '组织中',
-  ];
-  static const _englishThinkingLabels = <String>[
-    'Thinking',
-    'Analyzing',
-    'Reasoning',
-    'Exploring',
-    'Planning',
-    'Reviewing',
-  ];
-
-  Timer? _timer;
-  int _labelIndex = 0;
-  int _step = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _timer = Timer.periodic(_stepDuration, (_) => _advanceAnimation());
-  }
-
-  @override
-  void didUpdateWidget(covariant _WorkingIndicator oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.toolEvents != widget.toolEvents ||
-        oldWidget.thinkingLabel != widget.thinkingLabel) {
-      _labelIndex = 0;
-      _step = 0;
+Map<String, dynamic>? _decodeToolEvent(String raw) {
+  try {
+    final event = jsonDecode(raw);
+    if (event is Map<String, dynamic> &&
+        (event['tool'] ?? '').toString().trim().isNotEmpty) {
+      return event;
     }
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  void _advanceAnimation() {
-    if (!mounted) return;
-    final labels = _labels;
-    final label = labels[_labelIndex % labels.length];
-    final characterCount = label.runes.length;
-    final stepCount = characterCount + 3;
-    setState(() {
-      _step++;
-      if (_step >= stepCount) {
-        _step = 0;
-        _labelIndex = (_labelIndex + 1) % labels.length;
-      }
-    });
-  }
-
-  List<String> get _labels {
-    if (widget.toolEvents.isNotEmpty) {
-      final hasCompletedTool = widget.toolEvents.any(
-        (raw) => raw.contains('"state":"completed"'),
-      );
-      return [
-        _withoutTrailingDots(
-          hasCompletedTool ? widget.boilingLabel : widget.retrievingLabel,
-        ),
-      ];
-    }
-
-    final isChinese = RegExp(r'[\u3400-\u9fff]').hasMatch(widget.thinkingLabel);
-    return isChinese ? _chineseThinkingLabels : _englishThinkingLabels;
-  }
-
-  String _withoutTrailingDots(String value) =>
-      value.trim().replaceFirst(RegExp(r'[\s.\u2026]+$'), '');
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final labels = _labels;
-    final label = labels[_labelIndex % labels.length];
-    final characters = label.runes
-        .map((rune) => String.fromCharCode(rune))
-        .toList(growable: false);
-    final dotCount = (_step - characters.length + 1).clamp(0, 3);
-    final mutedColor = colorScheme.onSurfaceVariant.withValues(alpha: 0.48);
-    final activeColor = colorScheme.onSurface;
-    final textStyle = theme.textTheme.bodySmall;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Row(
-        children: [
-          const SizedBox(
-            width: 16,
-            height: 16,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          ),
-          const SizedBox(width: 10),
-          Semantics(
-            label: label,
-            excludeSemantics: true,
-            child: Text.rich(
-              key: const ValueKey('chat-working-status-text'),
-              TextSpan(
-                children: [
-                  for (var index = 0; index < characters.length; index++)
-                    TextSpan(
-                      text: characters[index],
-                      style: textStyle?.copyWith(
-                        color: _step == index ? activeColor : mutedColor,
-                        fontWeight: _step == index
-                            ? FontWeight.w600
-                            : FontWeight.w400,
-                      ),
-                    ),
-                  for (var index = 0; index < 3; index++)
-                    TextSpan(
-                      text: '.',
-                      style: textStyle?.copyWith(
-                        color: index < dotCount
-                            ? activeColor
-                            : Colors.transparent,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
+    return null;
+  } on FormatException {
+    return null;
   }
 }
 
 class _ToolCallList extends StatelessWidget {
-  final List<String> events;
+  final List<Map<String, dynamic>> events;
   final LocaleStrings s;
 
   const _ToolCallList({required this.events, required this.s});
@@ -1041,18 +886,10 @@ class _ToolCallList extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final theme = Theme.of(context);
     final rows = <Widget>[];
-    for (final raw in events) {
-      Map<String, dynamic> event;
-      try {
-        final decoded = jsonDecode(raw);
-        if (decoded is! Map<String, dynamic>) continue;
-        event = decoded;
-      } catch (_) {
-        continue;
-      }
-      final tool = (event['tool'] ?? '').toString().trim();
+    for (final event in events) {
+      final tool = event['tool'].toString().trim();
       final state = (event['state'] ?? '').toString();
-      if (tool.isEmpty || state.isEmpty) continue;
+      if (state.isEmpty) continue;
 
       final String line;
       final IconData icon;

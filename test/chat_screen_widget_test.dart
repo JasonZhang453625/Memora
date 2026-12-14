@@ -31,6 +31,7 @@ import 'package:memora/data/services/sync_outbox_service.dart';
 import 'package:memora/data/services/sync_shadow_service.dart';
 import 'package:memora/features/chat/chat_screen.dart';
 import 'package:memora/features/chat/chat_typing_indicator.dart';
+import 'package:memora/features/chat/chat_working_indicator.dart';
 import 'package:memora/shared/providers/chat_providers.dart';
 import 'package:memora/shared/providers/pipeline_provider.dart';
 import 'package:memora/shared/providers/settings_providers.dart';
@@ -648,8 +649,12 @@ void main() {
   });
 
   testWidgets(
-    'working status highlights characters, reveals dots, and rotates',
+    'thinking ripples through a phrase and yields to the first answer token',
     (tester) async {
+      tester.view.physicalSize = const Size(1440, 3200);
+      tester.view.devicePixelRatio = 3.75;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       final streamController = StreamController<String>();
       final conversation = RagConversationService(
         retrieve: (query, articles) async => const RetrievalResult(
@@ -688,32 +693,40 @@ void main() {
       await tester.tap(find.byIcon(Icons.send_rounded));
       await tester.pump();
 
-      TextSpan statusSpan() {
-        final text = tester.widget<Text>(
-          find.byKey(const ValueKey('chat-working-status-text')),
-        );
-        return text.textSpan! as TextSpan;
-      }
-
-      var spans = statusSpan().children!.cast<TextSpan>();
-      expect(statusSpan().toPlainText(), '思考中...');
-      expect(spans[0].style!.fontWeight, FontWeight.w600);
-      expect(spans[0].style!.color, isNot(spans[1].style!.color));
-      expect(spans[3].style!.color, Colors.transparent);
-
-      await tester.pump(const Duration(milliseconds: 260));
-      spans = statusSpan().children!.cast<TextSpan>();
-      expect(spans[1].style!.fontWeight, FontWeight.w600);
-      expect(spans[0].style!.fontWeight, FontWeight.w400);
-
+      final working = find.byType(ChatWorkingIndicator);
+      expect(working, findsOneWidget);
+      expect(tester.getTopLeft(working).dx, 16);
+      expect(
+        find.descendant(
+          of: working,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsNothing,
+      );
+      final label = find.byKey(const ValueKey('思考中…'));
+      final bounds = tester.getRect(label);
+      final first = find.descendant(of: label, matching: find.text('思'));
+      final last = find.descendant(of: label, matching: find.text('中'));
+      final baseline = tester.getTopLeft(first);
+      final style = tester.widget<Text>(first).style;
+      await tester.pump(const Duration(milliseconds: 860));
+      expect(tester.getTopLeft(last).dy, lessThan(baseline.dy - 1));
       await tester.pump(const Duration(milliseconds: 520));
-      spans = statusSpan().children!.cast<TextSpan>();
-      expect(spans[3].style!.color, isNot(Colors.transparent));
-      expect(spans[4].style!.color, Colors.transparent);
+      expect(tester.getTopLeft(first).dy, lessThan(baseline.dy - 1));
+      expect(tester.getRect(label), bounds);
+      expect(tester.widget<Text>(first).style, style);
+      await tester.pump(const Duration(milliseconds: 2700));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(const ValueKey('推敲中…')), findsOneWidget);
+      expect(tester.getTopLeft(working).dx, 16);
+      expect(label, findsNothing);
+      expect(find.bySemanticsLabel('思考中…'), findsOneWidget);
 
-      await tester.pump(const Duration(milliseconds: 780));
-      expect(statusSpan().toPlainText(), '分析中...');
-
+      streamController.add('答案');
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(working, findsNothing);
+      expect(find.textContaining('答案'), findsOneWidget);
+      expect(tester.getTopLeft(find.textContaining('答案')).dx, 16);
       await streamController.close();
       await tester.pumpAndSettle();
     },
@@ -784,6 +797,7 @@ void main() {
       await tester.tap(find.byIcon(Icons.send_rounded));
       await tester.pump(const Duration(milliseconds: 50));
 
+      expect(find.bySemanticsLabel('Gathering evidence…'), findsOneWidget);
       expect(find.textContaining('Searching the web'), findsOneWidget);
       expect(find.textContaining('中国人口 最新数据'), findsOneWidget);
       expect(find.textContaining('thinking'), findsNothing);
