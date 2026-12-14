@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -436,12 +437,22 @@ void main() {
       createdAt: now,
       status: ChatMessageStatus.sending,
       webUrls: const ['https://stale.example'],
+      toolEvents: const [
+        '{"tool":"web_search","state":"completed","callId":"search-1"}',
+        '{"tool":"web_search","state":"started","callId":"search-2","query":"tides"}',
+      ],
       aiRunId: 'run-citations',
       aiRunEventSeq: 3,
     );
     final hostedAgent = _RecoveryHostedAgentService(
       answer: 'Recovered answer [w2] [w99]',
       eventSeq: 9,
+      events: const [
+        HostedAgentEvent(
+          type: 'tool.call.completed',
+          data: {'tool': 'web_search', 'callId': 'search-2', 'sourceCount': 2},
+        ),
+      ],
       sources: const [
         HostedAgentSource(
           id: 'w1',
@@ -480,8 +491,13 @@ void main() {
     expect(recovered?.content, 'Recovered answer [w2] [w99]');
     expect(recovered?.status, ChatMessageStatus.completed);
     expect(recovered?.webUrls, ['https://cited.example']);
-    expect(recovered?.method, 'web');
-    expect(recovered?.aiRunEventSeq, 9);
+    final calls = recovered!.toolEvents.map(jsonDecode).toList();
+    expect(calls, hasLength(2));
+    expect(calls.last['state'], 'completed');
+    expect(calls.last['query'], 'tides');
+    expect(calls.last['sourceCount'], 2);
+    expect(recovered.method, 'web');
+    expect(recovered.aiRunEventSeq, 9);
   });
 
   testWidgets(
@@ -1294,6 +1310,7 @@ class _TransportInterruptedHostedAgentService extends HostedAgentService {
 class _RecoveryHostedAgentService extends HostedAgentService {
   final String answer;
   final int eventSeq;
+  final List<HostedAgentEvent> events;
   final List<HostedAgentSource> sources;
   final String? terminalStatus;
   final String? terminalError;
@@ -1303,6 +1320,7 @@ class _RecoveryHostedAgentService extends HostedAgentService {
   _RecoveryHostedAgentService({
     required this.answer,
     required this.eventSeq,
+    this.events = const [],
     this.sources = const [],
     this.terminalStatus,
     this.terminalError,
@@ -1326,6 +1344,9 @@ class _RecoveryHostedAgentService extends HostedAgentService {
     lastRunId = runId;
     lastEventSeq = eventSeq;
     lastSources = List.unmodifiable(sources);
+    for (final event in events) {
+      onEvent?.call(event);
+    }
     lastRunStatus = terminalStatus;
     lastError = terminalError;
     if (answer.isEmpty) return;

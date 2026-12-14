@@ -1,6 +1,5 @@
 import 'dart:async';
 import '../../shared/providers/pipeline_provider.dart';
-import 'dart:convert';
 import 'dart:developer' as developer;
 import 'dart:math' as math;
 
@@ -44,6 +43,7 @@ import 'chat_input_bar.dart';
 import 'chat_settings_sheet.dart';
 import 'chat_skills_sheet.dart';
 import '../../shared/utils/skill_mentions.dart';
+import 'chat_tool_log.dart';
 import 'chat_tools_sheet.dart';
 import 'note_review_card.dart';
 import '../../data/services/note_editor.dart';
@@ -1306,8 +1306,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
 
     final streamedAnswer = StringBuffer();
-    final toolProgress = <String, String>{};
-    final activeToolEvents = <String, Map<String, dynamic>>{};
+    final toolLog = ChatToolLog();
     var lastPartialPersist = DateTime.fromMillisecondsSinceEpoch(0);
     var partialPersistChain = Future<void>.value();
     String? liveServerRunId;
@@ -1335,10 +1334,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         ),
       );
     }
-
-    List<String> serializedToolEvents() => [
-      for (final entry in activeToolEvents.values) jsonEncode(entry),
-    ];
 
     void publishDelta(String delta) {
       if (!mounted || runControl.cancelRequested || delta.isEmpty) return;
@@ -1372,53 +1367,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
     void publishAgentEvent(HostedAgentEvent event) {
       if (!mounted || runControl.cancelRequested) return;
-      // Reasoning text is deliberately never surfaced in the client; the
-      // working indicator in the bubble animates while the Agent is busy.
-      if (event.type == 'thinking.delta') return;
-      final tool = (event.data['tool'] ?? '').toString().trim();
-      if (tool.isEmpty) return;
-      final callId = (event.data['callId'] ?? '').toString().trim();
-      final key = callId.isEmpty ? '$tool-${toolProgress.length}' : callId;
-      switch (event.type) {
-        case 'tool.call.started':
-          final query = (event.data['query'] ?? '').toString().trim();
-          toolProgress[key] = tool == 'web_search'
-              ? query.isEmpty
-                    ? '🔎 ${s.chatToolSearching}'
-                    : '🔎 ${s.chatToolSearching}: $query'
-              : '🛠️ ${s.chatToolCalling}: $tool';
-          activeToolEvents[key] = <String, dynamic>{
-            'tool': tool,
-            'state': 'started',
-            if (query.isNotEmpty) 'query': query,
-          };
-          break;
-        case 'tool.call.completed':
-          final sourceCount = event.data['sourceCount'];
-          final sources = sourceCount is num && sourceCount > 0
-              ? ' (${sourceCount.toInt()} ${s.chatToolSources})'
-              : '';
-          toolProgress[key] = '✓ ${s.chatToolCompleted}: $tool$sources';
-          activeToolEvents[key] = <String, dynamic>{
-            'tool': tool,
-            'state': 'completed',
-            if (sourceCount is num && sourceCount > 0)
-              'sourceCount': sourceCount.toInt(),
-          };
-          break;
-        case 'tool.call.failed':
-          toolProgress[key] = '⚠️ ${s.chatToolFailed}: $tool';
-          activeToolEvents[key] = <String, dynamic>{
-            'tool': tool,
-            'state': 'failed',
-          };
-          break;
-        default:
-          return;
-      }
+      if (!toolLog.record(event)) return;
+      // Keep the log on the same snapshot that subsequent answer tokens use.
+      activePending = activePending.copyWith(toolEvents: toolLog.encoded);
       final partial = activePending.copyWith(
         content: streamedAnswer.toString(),
-        toolEvents: serializedToolEvents(),
         status: ChatMessageStatus.sending,
       );
       sessions.replaceMessageInMemory(partial);
@@ -1634,7 +1587,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               logId: result.logId,
               status: ChatMessageStatus.completed,
               privateEvidenceUsed: privateEvidenceUsed,
-              toolEvents: serializedToolEvents(),
             ),
           );
           break;
@@ -1825,60 +1777,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }) async {
     final sessions = ref.read(chatSessionsProvider.notifier);
     final buffer = StringBuffer(message.content);
-    final toolEvents = <String, Map<String, dynamic>>{};
-    for (final raw in message.toolEvents) {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) continue;
-      final key =
-          (decoded['callId'] as String?) ??
-          decoded['tool']?.toString() ??
-          raw.hashCode.toString();
-      toolEvents[key] = decoded;
-    }
+    final toolLog = ChatToolLog(message.toolEvents);
 
     bool isStillCurrent() {
       return sessions.isPendingServerRun(messageId: message.id, runId: runId);
     }
 
     void onResumeEvent(HostedAgentEvent event) {
-      if (event.type == 'thinking.delta') return;
-      final tool = (event.data['tool'] ?? '').toString().trim();
-      if (tool.isEmpty) return;
-      final callId = (event.data['callId'] ?? '').toString().trim();
-      final key = callId.isEmpty ? '$tool-${toolEvents.length}' : callId;
-      switch (event.type) {
-        case 'tool.call.started':
-          toolEvents[key] = <String, dynamic>{
-            'tool': tool,
-            'state': 'started',
-            if (callId.isNotEmpty) 'callId': callId,
-            if ((event.data['query'] ?? '').toString().trim().isNotEmpty)
-              'query': (event.data['query'] ?? '').toString().trim(),
-          };
-          break;
-        case 'tool.call.completed':
-          final sourceCount = event.data['sourceCount'];
-          toolEvents[key] = <String, dynamic>{
-            'tool': tool,
-            'state': 'completed',
-            if (callId.isNotEmpty) 'callId': callId,
-            if (sourceCount is num && sourceCount > 0)
-              'sourceCount': sourceCount.toInt(),
-          };
-          break;
-        case 'tool.call.failed':
-          toolEvents[key] = <String, dynamic>{
-            'tool': tool,
-            'state': 'failed',
-            if (callId.isNotEmpty) 'callId': callId,
-          };
-          break;
-      }
+      if (!toolLog.record(event) || !isStillCurrent()) return;
+      sessions.replaceMessageInMemory(
+        message.copyWith(content: buffer.toString(), toolEvents: toolLog.encoded),
+      );
     }
-
-    List<String> serializedToolEvents() => [
-      for (final entry in toolEvents.values) jsonEncode(entry),
-    ];
 
     try {
       await for (final delta in hostedAgent.resumeStream(
@@ -1893,7 +1803,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         await sessions.updateMessage(
           message.copyWith(
             content: buffer.toString(),
-            toolEvents: serializedToolEvents(),
+            toolEvents: toolLog.encoded,
             status: ChatMessageStatus.sending,
             aiRunEventSeq: hostedAgent.lastEventSeq,
             webUrls: hostedAgent.lastWebUrls,
@@ -1913,7 +1823,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         await sessions.updateMessage(
           message.copyWith(
             content: answer.isEmpty ? friendly : '$answer\n\n$friendly',
-            toolEvents: serializedToolEvents(),
+            toolEvents: toolLog.encoded,
             status: ChatMessageStatus.failed,
             errorCode: hostedAgent.lastRunStatus == 'cancelled'
                 ? 'hosted_run_cancelled'
@@ -1931,7 +1841,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         await sessions.updateMessage(
           message.copyWith(
             content: error,
-            toolEvents: serializedToolEvents(),
+            toolEvents: toolLog.encoded,
             status: ChatMessageStatus.failed,
             errorCode: 'hosted_run_failed',
             aiRunEventSeq: hostedAgent.lastEventSeq,
@@ -1984,7 +1894,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       await sessions.updateMessage(
         message.copyWith(
           content: answer,
-          toolEvents: serializedToolEvents(),
+          toolEvents: toolLog.encoded,
           status: ChatMessageStatus.completed,
           articleIds: citedArticleIds,
           webUrls: citedWebUrls,
@@ -2018,6 +1928,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               ? friendly
               : '${buffer.toString()}\n\n$friendly',
           status: ChatMessageStatus.failed,
+          toolEvents: toolLog.encoded,
           errorCode: error.statusCode == 404
               ? 'hosted_run_not_found'
               : 'hosted_run_failed',

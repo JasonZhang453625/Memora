@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
@@ -10,13 +8,12 @@ import 'package:markdown/markdown.dart' as md;
 import '../../data/models/passage.dart';
 import '../../data/models/chat_attachment.dart';
 import '../../shared/providers/locale_provider.dart';
-import '../../shared/utils/locale_strings.dart';
 import 'chat_message.dart';
 import 'chat_citation_chips.dart';
 import 'chat_feedback.dart';
 import 'chat_no_result.dart';
+import 'chat_tool_activity.dart';
 import 'chat_typing_indicator.dart';
-import 'chat_working_indicator.dart';
 
 class ChatBubble extends ConsumerWidget {
   final ChatMessage message;
@@ -235,16 +232,18 @@ class ChatBubble extends ConsumerWidget {
     // bubble height grows smoothly as tokens arrive, so text appears from
     // the top downward instead of popping in all at once. The viewport
     // itself never auto-scrolls; only the user's own scrolling moves it.
-    final tools = message.toolEvents
-        .map(_decodeToolEvent)
-        .nonNulls
-        .toList(growable: false);
+    final waiting = message.isPending && message.text.trim().isEmpty;
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (message.isPending && message.text.trim().isEmpty)
-          ChatWorkingIndicator(strings: s, stage: _workingStage(tools)),
-        if (tools.isNotEmpty) _ToolCallList(events: tools, s: s),
+        if (waiting || message.toolEvents.isNotEmpty)
+          ChatToolActivity(
+            key: ValueKey('chat-activity-${message.id}'),
+            events: message.toolEvents,
+            pending: message.isPending,
+            waiting: waiting,
+            strings: s,
+          ),
         MarkdownBody(
           data: message.text,
           selectable: true,
@@ -848,116 +847,6 @@ class _InterruptedAnswerNotice extends StatelessWidget {
             label: Text(retryLabel),
           ),
         ],
-      ),
-    );
-  }
-}
-
-ChatWorkStage _workingStage(List<Map<String, dynamic>> tools) {
-  if (tools.any((event) => event['state'] == 'started')) {
-    return ChatWorkStage.gathering;
-  }
-  return tools.any((event) => event['state'] == 'completed')
-      ? ChatWorkStage.organizing
-      : ChatWorkStage.thinking;
-}
-
-Map<String, dynamic>? _decodeToolEvent(String raw) {
-  try {
-    final event = jsonDecode(raw);
-    if (event is Map<String, dynamic> &&
-        (event['tool'] ?? '').toString().trim().isNotEmpty) {
-      return event;
-    }
-    return null;
-  } on FormatException {
-    return null;
-  }
-}
-
-class _ToolCallList extends StatelessWidget {
-  final List<Map<String, dynamic>> events;
-  final LocaleStrings s;
-
-  const _ToolCallList({required this.events, required this.s});
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final theme = Theme.of(context);
-    final rows = <Widget>[];
-    for (final event in events) {
-      final tool = event['tool'].toString().trim();
-      final state = (event['state'] ?? '').toString();
-      if (state.isEmpty) continue;
-
-      final String line;
-      final IconData icon;
-      switch (state) {
-        case 'started':
-          icon = Icons.build_circle_outlined;
-          final query = (event['query'] ?? '').toString().trim();
-          line = tool == 'web_search'
-              ? query.isEmpty
-                    ? '🔎 ${s.chatToolSearching}'
-                    : '🔎 ${s.chatToolSearching}: $query'
-              : '🛠️ ${s.chatToolCalling}: $tool';
-          break;
-        case 'completed':
-          icon = Icons.check_circle_outline;
-          final sourceCount = event['sourceCount'];
-          final sources = sourceCount is num && sourceCount > 0
-              ? ' (${sourceCount.toInt()} ${s.chatToolSources})'
-              : '';
-          line = '✓ ${s.chatToolCompleted}: $tool$sources';
-          break;
-        case 'failed':
-          icon = Icons.error_outline;
-          line = '⚠️ ${s.chatToolFailed}: $tool';
-          break;
-        default:
-          icon = Icons.settings_outlined;
-          line = tool;
-      }
-      rows.add(
-        Padding(
-          padding: const EdgeInsets.only(bottom: 6),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Icon(
-                  icon,
-                  size: 16,
-                  color: colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  line,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-    if (rows.isEmpty) return const SizedBox.shrink();
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: rows,
       ),
     );
   }

@@ -797,18 +797,28 @@ void main() {
       await tester.tap(find.byIcon(Icons.send_rounded));
       await tester.pump(const Duration(milliseconds: 50));
 
-      expect(find.bySemanticsLabel('Gathering evidence…'), findsOneWidget);
+      expect(find.bySemanticsLabel('Searching the web…'), findsOneWidget);
       expect(find.textContaining('Searching the web'), findsOneWidget);
-      expect(find.textContaining('中国人口 最新数据'), findsOneWidget);
+      expect(find.textContaining('中国人口 最新数据'), findsNothing);
       expect(find.textContaining('thinking'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('chat-tool-activity')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.textContaining('中国人口 最新数据'), findsOneWidget);
+      expect(find.text('Running'), findsOneWidget);
 
       releaseTool.complete();
       await tester.pumpAndSettle();
 
       expect(find.textContaining('Final sourced answer'), findsOneWidget);
       expect(find.textContaining('Searching the web'), findsNothing);
-      expect(find.textContaining('Tool completed'), findsOneWidget);
+      expect(find.text('3 sources'), findsOneWidget);
+      expect(find.text('Running'), findsNothing);
+      expect(find.textContaining('中国人口 最新数据'), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.close_rounded).last);
+      await tester.pumpAndSettle();
       expect(find.textContaining('中国人口 最新数据'), findsNothing);
+      expect(find.text('1 call'), findsOneWidget);
     },
   );
 

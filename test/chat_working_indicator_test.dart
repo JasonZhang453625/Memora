@@ -92,7 +92,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 380));
       await pending(['invalid', done, started]);
       expect(tester.state(indicator), same(initial));
-      expect(find.bySemanticsLabel('正在收集证据…'), findsOneWidget);
+      expect(find.bySemanticsLabel('正在阅读文章…'), findsOneWidget);
       expect(find.bySemanticsLabel('思考中…'), findsNothing);
       await tester.pump(const Duration(milliseconds: 90));
       expectAligned();
@@ -103,7 +103,7 @@ void main() {
       expectAligned();
       expect(tester.state(indicator), same(initial));
       expect(find.text('正在组织回答'), findsOneWidget);
-      expect(find.text('正在收集证据'), findsNothing);
+      expect(find.text('正在阅读文章'), findsNothing);
       await tester.pump(const Duration(seconds: 7));
       expect(find.text('正在组织回答'), findsOneWidget);
       expect(find.text('中'), findsNothing);

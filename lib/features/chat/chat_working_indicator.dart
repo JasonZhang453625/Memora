@@ -74,10 +74,12 @@ class ChatWorkingIndicator extends StatefulWidget {
     super.key,
     required this.strings,
     this.stage = ChatWorkStage.thinking,
+    this.activityLabel,
   });
 
   final LocaleStrings strings;
   final ChatWorkStage stage;
+  final String? activityLabel;
 
   @override
   State<ChatWorkingIndicator> createState() => _ChatWorkingIndicatorState();
@@ -113,12 +115,13 @@ class _ChatWorkingIndicatorState extends State<ChatWorkingIndicator>
     final plain = still || MediaQuery.highContrastOf(context);
     final stage = widget.stage;
     final strings = widget.strings;
+    final activity = widget.activityLabel;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Semantics(
         // Only announce actual tool changes, not decorative verb changes.
         container: true,
-        label: _Moment.at(0, stage).current.label(strings),
+        label: activity ?? _Moment.at(0, stage).current.label(strings),
         liveRegion: true,
         excludeSemantics: true,
         child: RepaintBoundary(
@@ -127,7 +130,7 @@ class _ChatWorkingIndicatorState extends State<ChatWorkingIndicator>
             layoutBuilder: _alignWords,
             // Fill the answer column even before a tool card gives it width.
             child: Row(
-              key: ValueKey(stage),
+              key: ValueKey((stage, activity)),
               children: [
                 CustomPaint(
                   size: const Size.square(26),
@@ -139,8 +142,8 @@ class _ChatWorkingIndicatorState extends State<ChatWorkingIndicator>
                     animation: _motion,
                     builder: (context, _) {
                       final moment = _Moment.at(_motion.value, stage);
-                      final word = moment.current.label(strings);
-                      final next = moment.next.label(strings);
+                      final word = activity ?? moment.current.label(strings);
+                      final next = activity ?? moment.next.label(strings);
                       if (plain) {
                         return Text(
                           moment.mix < 0.5 ? word : next,
