@@ -6,6 +6,66 @@ enum ChatMessageRole { system, user, assistant }
 
 enum ChatMessageStatus { sending, completed, failed, interrupted }
 
+/// Local provenance attached to one assistant attempt. It contains no excerpts.
+class ChatRecall {
+  final String? epoch;
+  final String? questionId;
+  final String? lookupArticleId;
+  final List<String> sources;
+
+  const ChatRecall({
+    this.epoch,
+    this.questionId,
+    this.lookupArticleId,
+    this.sources = const [],
+  });
+
+  /// Later searches can contribute more articles than the initial lookup.
+  /// Keep the content bindings, never the run's temporary article handles.
+  ChatRecall withCitations(Iterable<String> revisions) {
+    if (sources.isEmpty || revisions.isEmpty) return this;
+    return ChatRecall(
+      epoch: epoch,
+      questionId: questionId,
+      lookupArticleId: lookupArticleId,
+      sources: List.unmodifiable({...sources, ...revisions}),
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+    if (epoch != null) 'epoch': epoch,
+    if (questionId != null) 'questionId': questionId,
+    if (lookupArticleId != null) 'lookupArticleId': lookupArticleId,
+    'sources': sources,
+  };
+
+  static ChatRecall? fromStored(dynamic value) {
+    if (value == null) return null;
+    if (value is! Map ||
+        (value['epoch'] != null && value['epoch'] is! String) ||
+        (value['questionId'] != null && value['epoch'] == null) ||
+        (value['questionId'] != null && value['questionId'] is! String) ||
+        (value['lookupArticleId'] != null &&
+            value['lookupArticleId'] is! String) ||
+        value['sources'] is! List ||
+        (value['lookupArticleId'] != null &&
+            (value['sources'] as List).isEmpty) ||
+        (value['sources'] as List).any(
+          (key) => key is! String || key.isEmpty,
+        ) ||
+        (value['epoch'] == null && (value['sources'] as List).isEmpty)) {
+      // Malformed provenance must not turn a private answer into plain history.
+      return const ChatRecall(sources: ['']);
+    }
+    return ChatRecall(
+      epoch: value['epoch'] as String?,
+      questionId: value['questionId'] as String?,
+      lookupArticleId: value['lookupArticleId'] as String?,
+      sources: _stringList(value['sources']),
+    );
+  }
+}
+
 class ChatMessageRecord {
   static const int typeId = 8;
 
@@ -84,6 +144,7 @@ class ChatMessageRecord {
   /// user/assistant pair so later turns can propagate the DLP boundary without
   /// replaying attachment text into ordinary history.
   final bool privateEvidenceUsed;
+  final ChatRecall? recall;
 
   /// Accumulated reasoning text streamed from the Hosted Agent as
   /// `thinking.delta` events. Rendered in a collapsed "thinking" view, not
@@ -136,6 +197,7 @@ class ChatMessageRecord {
     this.attachmentContext,
     this.attachmentContextIncludesImages = false,
     this.privateEvidenceUsed = false,
+    this.recall,
     this.thinking = '',
     this.toolEvents = const [],
   });
@@ -165,6 +227,7 @@ class ChatMessageRecord {
     String? attachmentContext,
     bool? attachmentContextIncludesImages,
     bool? privateEvidenceUsed,
+    ChatRecall? recall,
     String? thinking,
     List<String>? toolEvents,
   }) {
@@ -201,6 +264,7 @@ class ChatMessageRecord {
           attachmentContextIncludesImages ??
           this.attachmentContextIncludesImages,
       privateEvidenceUsed: privateEvidenceUsed ?? this.privateEvidenceUsed,
+      recall: recall ?? this.recall,
       thinking: thinking ?? this.thinking,
       toolEvents: toolEvents ?? this.toolEvents,
     );
@@ -305,13 +369,14 @@ class ChatMessageRecordAdapter extends TypeAdapter<ChatMessageRecord> {
       privateEvidenceUsed: _privateEvidenceFromStoredFields(fields),
       thinking: fields[28] as String? ?? '',
       toolEvents: _stringList(fields[29]),
+      recall: ChatRecall.fromStored(fields[30]),
     );
   }
 
   @override
   void write(BinaryWriter writer, ChatMessageRecord obj) {
     writer
-      ..writeByte(30)
+      ..writeByte(31)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -376,7 +441,9 @@ class ChatMessageRecordAdapter extends TypeAdapter<ChatMessageRecord> {
       ..writeByte(28)
       ..write(obj.thinking)
       ..writeByte(29)
-      ..write(obj.toolEvents);
+      ..write(obj.toolEvents)
+      ..writeByte(30)
+      ..write(obj.recall?.toMap());
   }
 }
 

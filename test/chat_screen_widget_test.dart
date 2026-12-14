@@ -200,6 +200,7 @@ void main() {
               required bool localKnowledge,
               bool noteEditing = false,
               List<String>? enabledSkills,
+              HostedPersonalContext? personalContext,
               required List<AiTextAttachmentInput> attachments,
               required List<AiFileAttachmentInput> files,
               required List<AiImageInput> images,

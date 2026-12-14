@@ -2,7 +2,10 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
+import 'package:memora/data/models/passage.dart';
+import 'package:memora/data/models/source_platform.dart';
 import 'package:memora/data/services/agent_client_tool_store.dart';
+import 'package:memora/data/services/recall_policy.dart';
 
 void main() {
   late Directory directory;
@@ -30,8 +33,16 @@ void main() {
       binding: binding,
       articleId: 'real-article-id',
       title: 'Safe title',
+      revision: 'original',
     );
     expect(created.articleRef, matches(AgentClientToolStore.articleRefPattern));
+    expect(
+      (await store.resolveArticleReference(
+        binding: binding,
+        articleRef: created.articleRef,
+      ))?.revision,
+      'original',
+    );
     expect(
       (await store.resolveArticleReference(
         binding: binding,
@@ -187,25 +198,54 @@ void main() {
   test(
     'citation mapping validates local existence and deleteRun erases data',
     () async {
+      final article = Article(
+        id: 'article-1',
+        source: SourcePlatform.web,
+        title: 'One',
+        summary: 'Evidence',
+        url: 'https://example.org/article',
+      );
       final reference = await store.createArticleReference(
         binding: binding,
         articleId: 'article-1',
         title: 'One',
       );
-      final cited = await store.resolveCitedArticleIds(
+      final cited = await store.resolveCitedArticles(
         binding: binding,
         answer: 'Evidence [1], but not [2].',
         localSources: [(id: '1', articleRef: reference.articleRef)],
-        existingArticleIds: {'article-1'},
+        getArticle: (_) => article,
       );
-      expect(cited, ['article-1']);
+      expect(cited, {'article-1': null});
       expect(
-        await store.resolveCitedArticleIds(
+        await store.resolveCitedArticles(
           binding: binding,
           answer: '[1]',
           localSources: [(id: '1', articleRef: reference.articleRef)],
-          existingArticleIds: const {},
+          getArticle: (_) => null,
         ),
+        isEmpty,
+      );
+
+      final versioned = article.copyWith(id: 'article-2');
+      final recalled = await store.createArticleReference(
+        binding: binding,
+        articleId: versioned.id,
+        title: versioned.title,
+        revision: articleRevision(versioned),
+      );
+      Future<Map<String, String?>> resolve(Article current) =>
+          store.resolveCitedArticles(
+            binding: binding,
+            answer: 'Evidence [1].',
+            localSources: [(id: '1', articleRef: recalled.articleRef)],
+            getArticle: (_) => current,
+          );
+      expect(await resolve(versioned), {
+        versioned.id: articleRevision(versioned),
+      });
+      expect(
+        await resolve(versioned.copyWith(summary: 'Replacement')),
         isEmpty,
       );
 

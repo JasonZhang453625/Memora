@@ -22,6 +22,7 @@ import 'widgets/search_filter_bar.dart';
 import 'widgets/empty_state.dart';
 import 'widgets/home_header.dart';
 import 'widgets/detail_pane.dart';
+import 'widgets/related_memory_banner.dart';
 import '../../shared/widgets/delayed_reveal.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
@@ -258,6 +259,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                       : const SizedBox.shrink(),
                 ),
                 const DelayedReveal(delayMs: 80, child: SearchFilterBar()),
+                const RelatedMemoryBanner(),
                 Expanded(
                   child: isMasterDetail
                       ? Row(

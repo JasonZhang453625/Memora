@@ -24,6 +24,8 @@ class ChatSettingsSheet extends StatefulWidget {
   final String? webSearchUnavailableMessage;
 
   final ValueChanged<bool>? onToggleWebSearch;
+  final bool recallEnabled;
+  final ValueChanged<bool>? onToggleRecall;
 
   const ChatSettingsSheet({
     super.key,
@@ -36,6 +38,8 @@ class ChatSettingsSheet extends StatefulWidget {
     this.webSearchLoading = false,
     this.webSearchUnavailableMessage,
     this.onToggleWebSearch,
+    this.recallEnabled = false,
+    this.onToggleRecall,
   });
 
   @override
@@ -153,6 +157,27 @@ class _ChatSettingsSheetState extends State<ChatSettingsSheet> {
                 onChanged: widget.webSearchAvailable
                     ? widget.onToggleWebSearch
                     : null,
+              ),
+            ],
+            if (widget.onToggleRecall != null) ...[
+              const GlassMenuSeparator(),
+              GlassMenuSwitchItem(
+                key: const ValueKey('chat-settings-recall'),
+                leading: const Icon(Icons.forum_outlined, size: 18),
+                label: s.isChinese ? '跨对话参考' : 'Use past chats',
+                value: widget.recallEnabled,
+                onChanged: widget.onToggleRecall,
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                child: Text(
+                  s.isChinese
+                      ? '仅在「知识库 + 通用」文字问答且关闭联网时，AI 可收到本账号在此设备开启后说过的相关原话。关闭后保留聊天，重新开启时从头开始。'
+                      : 'AI may receive relevant excerpts from new chats on this device and account. Text only, with general knowledge on and web search off. Switching off keeps your chats. Switching back on starts fresh.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
               ),
             ],
           ],

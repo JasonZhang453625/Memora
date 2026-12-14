@@ -1321,6 +1321,18 @@ class _MemoryChatRepository
   }
 
   @override
+  Iterable<ChatMessageRecord> get visibleMessages => _messages.values;
+
+  @override
+  Future<bool> updateRecallAttempt(ChatMessageRecord update) async {
+    if (getMessage(update.id)?.aiRunRequestKey != update.aiRunRequestKey) {
+      return false;
+    }
+    await putMessage(update);
+    return true;
+  }
+
+  @override
   Future<ChatMessageRecord?> markAiRunClientToolsCreateStarted({
     required String messageId,
     required String expectedRequestKey,
@@ -1329,6 +1341,7 @@ class _MemoryChatRepository
     required int protocolVersion,
     required int clientToolsVersion,
     required String knowledgeMode,
+    ChatRecall? recall,
   }) async {
     final current = _messages[messageId];
     if (current == null ||
@@ -1347,6 +1360,7 @@ class _MemoryChatRepository
       aiRunProtocolVersion: protocolVersion,
       aiRunClientToolsVersion: clientToolsVersion,
       aiRunKnowledgeMode: knowledgeMode,
+      recall: recall,
     );
     await putMessage(updated);
     return updated;

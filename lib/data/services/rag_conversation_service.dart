@@ -107,6 +107,7 @@ typedef RagHostedChatRunStream =
       required bool localKnowledge,
       bool noteEditing,
       List<String>? enabledSkills,
+      HostedPersonalContext? personalContext,
       required List<AiTextAttachmentInput> attachments,
       required List<AiFileAttachmentInput> files,
       required List<AiImageInput> images,
@@ -125,7 +126,7 @@ typedef RagTaskQueryRewrite =
     });
 
 typedef RagAgentLocalCitationResolver =
-    Future<List<String>> Function({
+    Future<Map<String, String?>> Function({
       required String runId,
       required String answer,
       required List<HostedAgentLocalSource> sources,
@@ -149,6 +150,7 @@ class RagConversationRequest {
   /// live web search run together and both may contribute evidence.
   final bool webSearch;
   final bool noteEditing;
+  final HostedPersonalContext? personalContext;
   final int contextTokenBudget;
   final int contextWindowTokens;
   final AiThinkingLevel thinkingLevel;
@@ -176,6 +178,7 @@ class RagConversationRequest {
     this.rewriteLanguage = HostedTaskRewriteLanguage.followQuestion,
     this.webSearch = false,
     this.noteEditing = false,
+    this.personalContext,
     this.contextTokenBudget = 2200,
     this.contextWindowTokens = ChatContextWindow.defaultContextWindowTokens,
     this.thinkingLevel = AiThinkingLevel.none,
@@ -197,6 +200,7 @@ class RagConversationResult {
   final String? error;
   final String rewrittenQuery;
   final List<String> citedIds;
+  final List<String> citedRevisions;
   final List<String> weakArticleIds;
   final String method;
   final String logId;
@@ -212,6 +216,7 @@ class RagConversationResult {
     this.error,
     required this.rewrittenQuery,
     this.citedIds = const [],
+    this.citedRevisions = const [],
     this.weakArticleIds = const [],
     required this.method,
     required this.logId,
@@ -819,12 +824,17 @@ class RagConversationService {
       });
       final userMessage = '<user_question>\n$question\n</user_question>';
       final maxTokens = request.detailedAnswer ? 2500 : 1000;
+      // Reserve space for bounded context, its policy and one device receipt.
+      final evidence = request.personalContext?.evidence;
+      final reserve = evidence == null
+          ? 0
+          : 512 + 384 + (evidence['lookup'] == null ? 0 : 1200);
       final history = _contextWindow.selectForPrompt(
         systemPrompt: systemPrompt,
         userMessage: userMessage,
         history: request.history,
         maxOutputTokens: maxTokens,
-        contextWindowTokens: request.contextWindowTokens,
+        contextWindowTokens: request.contextWindowTokens - reserve,
       );
       final response = await _completeWithProgress(
         systemPrompt: systemPrompt,
@@ -842,6 +852,7 @@ class RagConversationService {
         webSearch: request.webSearch,
         localKnowledge: _agentClientToolsEnabled,
         noteEditing: request.noteEditing,
+        personalContext: request.personalContext,
         knowledgeMode: knowledgeMode,
         hostedKnowledgeMode: request.knowledgeOnly
             ? HostedChatKnowledgeMode.only
@@ -885,7 +896,8 @@ class RagConversationService {
         response: response,
         urls: webCandidates,
       );
-      final citedIds = await _localCitations(response);
+      final cited = await _localCitations(response);
+      final citedIds = cited.keys.toList(growable: false);
       final effectiveMethod = citedIds.isNotEmpty && citedWebUrls.isNotEmpty
           ? 'hybrid'
           : citedIds.isNotEmpty
@@ -908,6 +920,7 @@ class RagConversationService {
         answer: response,
         rewrittenQuery: question,
         citedIds: List.unmodifiable(citedIds),
+        citedRevisions: List.unmodifiable(cited.values.whereType<String>()),
         method: effectiveMethod,
         logId: logId,
         webUrls: List.unmodifiable(citedWebUrls),
@@ -930,10 +943,10 @@ class RagConversationService {
     }
   }
 
-  Future<List<String>> _localCitations(String answer) async {
+  Future<Map<String, String?>> _localCitations(String answer) async {
     final runId = _agentRunId?.call();
     final resolve = _resolveAgentLocalCitations;
-    if (runId == null || resolve == null) return const [];
+    if (runId == null || resolve == null) return const {};
     return resolve(
       runId: runId,
       answer: answer,
@@ -1094,7 +1107,7 @@ class RagConversationService {
         urls: agentWebUrls,
       );
       final citedIds = request.noteEditing
-          ? await _localCitations(response)
+          ? (await _localCitations(response)).keys.toList(growable: false)
           : const <String>[];
       await _writeLog(
         logId: logId,
@@ -1145,6 +1158,7 @@ class RagConversationService {
     required bool webSearch,
     required bool localKnowledge,
     bool noteEditing = false,
+    HostedPersonalContext? personalContext,
     String? knowledgeMode,
     required HostedChatKnowledgeMode hostedKnowledgeMode,
     required HostedChatLength hostedLength,
@@ -1180,6 +1194,7 @@ class RagConversationService {
         language: hostedLanguage,
         webSearch: webSearch && (noteEditing || !hasPrivateEvidence),
         noteEditing: noteEditing,
+        personalContext: personalContext,
         localKnowledge: localKnowledge,
         enabledSkills: enabledSkills,
         attachments: textAttachments,

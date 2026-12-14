@@ -23,8 +23,11 @@ import 'package:memora/data/services/auth_service.dart';
 import 'package:memora/data/services/embedding_service.dart';
 import 'package:memora/data/services/hosted_agent_service.dart';
 import 'package:memora/data/services/hosted_ai_capabilities.dart';
+import 'package:memora/data/services/hosted_ai_service.dart';
 import 'package:memora/data/services/index_service.dart';
+import 'package:memora/data/services/rag_conversation_service.dart';
 import 'package:memora/data/services/retrieval_service.dart';
+import 'package:memora/data/services/recall_policy.dart';
 import 'package:memora/shared/providers/ai_providers.dart';
 import 'package:memora/shared/providers/article_providers.dart';
 import 'package:memora/shared/providers/auth_provider.dart';
@@ -33,6 +36,287 @@ import 'package:memora/shared/widgets/agent_client_tool_host.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final signOut in [false, true]) {
+    test(
+      'revalidates the citation across a capabilities refresh (signOut=$signOut)',
+      () async {
+        final logs = await Hive.openBox<Map>(
+          'retrieval_logs',
+          bytes: Uint8List(0),
+        );
+        addTearDown(logs.close);
+        final session = _session();
+        final saved = _article();
+        final store = _MemoryAgentClientToolStore();
+        final reference = await store.createArticleReference(
+          binding: _binding,
+          articleId: saved.id,
+          title: saved.title,
+          revision: articleRevision(saved),
+        );
+        final tools = StateProvider<HostedAgentClientToolsCapabilities?>(
+          (_) => _capabilities,
+        );
+        final account = StateProvider<AuthSession?>((_) => session);
+        final container = ProviderContainer(
+          overrides: [
+            currentSessionProvider.overrideWith((ref) => ref.watch(account)),
+            articleRepositoryProvider.overrideWith((ref) async {
+              await Future<void>.value();
+              if (signOut) ref.read(account.notifier).state = null;
+              return _SavedArticle(saved);
+            }),
+            agentClientToolStoreProvider.overrideWithValue(store),
+            retrievalServiceProvider.overrideWithValue(_FakeRetrievalService()),
+            hostedAgentClientToolsCapabilitiesProvider.overrideWith(
+              (ref) => ref.watch(tools),
+            ),
+            chatAiGatewayProvider.overrideWithValue(
+              HostedAiService(
+                getSession: () => session,
+                refreshSession: () async => null,
+                model: 'test-agent',
+                purpose: HostedAiPurpose.chat,
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        final agent = HostedAgentService(
+          getSession: () => session,
+          refreshSession: () async => null,
+          model: 'test-agent',
+        );
+        final conversation = container.read(ragConversationFactoryProvider)!(
+          agent,
+        );
+        final client = MockClient((request) async {
+          if (request.method == 'POST') {
+            return http.Response('{"id":"run-1"}', 202);
+          }
+          expect(request.url.path, '/ai/runs/run-1/events');
+          container.read(tools.notifier).state = null;
+          expect(
+            container.read(hostedAgentClientToolsCapabilitiesProvider),
+            isNull,
+          );
+          final result = jsonEncode({
+            'type': 'run.result',
+            'answer': 'Evidence [1]',
+            'localSources': [
+              {'id': '1', 'articleRef': reference.articleRef},
+            ],
+            'privateEvidenceUsed': true,
+          });
+          return http.Response('id: 1\ndata: $result\n\n', 200);
+        });
+        final result = await http.runWithClient(
+          () => conversation.askWithProgress(
+            RagConversationRequest(
+              question: 'What did the article say?',
+              articles: [saved],
+              knowledgeOnly: false,
+              detailedAnswer: false,
+              languageHint: '',
+              enabledSkills: const [],
+            ),
+            idempotencyKey: 'answer-with-citation',
+          ),
+          () => client,
+        );
+        expect(agent.lastRunStatus, 'completed');
+        expect(result.error, isNull);
+        expect(result.citedIds, signOut ? isEmpty : [saved.id]);
+        expect(
+          result.citedRevisions,
+          signOut ? isEmpty : [articleRevision(saved)],
+        );
+      },
+    );
+  }
+
+  testWidgets('revoked recall skips retrieval on a new follow-up call', (
+    tester,
+  ) async {
+    await Hive.openBox('recall_preferences', bytes: Uint8List(0));
+    addTearDown(Hive.close);
+    final saved = _article();
+    final retrieval = _FakeRetrievalService();
+    final repository = _HostChatRepository(
+      thread: _thread(),
+      message: _message(status: ChatMessageStatus.sending, runId: 'run-1')
+          .copyWith(
+            aiRunProtocolVersion: 4,
+            recall: ChatRecall(
+              epoch: 'old',
+              lookupArticleId: saved.id,
+              sources: [articleRevision(saved)],
+            ),
+          ),
+    );
+    http.Request? put;
+    final client = MockClient((request) async {
+      if (request.url.path.endsWith('/pending')) {
+        return _pendingResponse(calls: [_call(status: 'pending')]);
+      }
+      if (request.url.path.endsWith('/claim')) {
+        return _claimResponse(token: _claimToken(1), epoch: '1');
+      }
+      if (request.url.path.endsWith('/result')) {
+        put = request;
+        return _acceptedResult();
+      }
+      return http.Response('{}', 500);
+    });
+    await http.runWithClient(() async {
+      await _mountHost(
+        tester,
+        repository: repository,
+        store: _MemoryAgentClientToolStore(),
+        retrieval: retrieval,
+        initialArticles: [saved],
+      );
+      await _pumpUntil(tester, () => put != null);
+      expect(retrieval.calls, 0);
+      expect(jsonDecode(put!.body)['result']['status'], 'empty');
+      await _unmount(tester);
+    }, () => client);
+  });
+
+  for (final state in [
+    'deleted',
+    'revoked',
+    'current',
+    'changed',
+    'search',
+    'read',
+    'read-deleted',
+  ]) {
+    testWidgets('a restored lookup checks the source and consent ($state)', (
+      tester,
+    ) async {
+      if (state == 'revoked') {
+        await Hive.openBox('recall_preferences', bytes: Uint8List(0));
+        addTearDown(Hive.close);
+      }
+      final saved = _article();
+      final revision = articleRevision(saved);
+      final read = state.startsWith('read');
+      final next = state == 'search' || read;
+      final resultArticle = next
+          ? saved.copyWith(id: 'another', title: 'Different article')
+          : saved;
+      final tool = read ? 'read_article' : 'local_search';
+      final repository = _HostChatRepository(
+        thread: _thread(),
+        message: _message(status: ChatMessageStatus.sending, runId: 'run-1')
+            .copyWith(
+              aiRunProtocolVersion: 4,
+              recall: ChatRecall(
+                epoch: state == 'revoked' ? 'old' : null,
+                lookupArticleId: saved.id,
+                sources: [revision],
+              ),
+            ),
+      );
+      final store = _MemoryAgentClientToolStore();
+      final reference = await store.createArticleReference(
+        binding: _binding,
+        articleId: resultArticle.id,
+        revision: articleRevision(resultArticle),
+        title: resultArticle.title,
+      );
+      final intent = await store.beginClaimIntent(
+        binding: _binding,
+        callId: 'call-1',
+        tool: tool,
+        arguments: read
+            ? {'article_ref': reference.articleRef}
+            : {
+                'query': resultArticle.title,
+                if (!next) ...{'published_title': true, 'revision': revision},
+              },
+      );
+      final claimed = await store.recordClaim(
+        receipt: intent,
+        claimToken: _claimToken(1),
+        leaseEpoch: '1',
+      );
+      await store.recordResultReady(
+        receipt: claimed,
+        result: {
+          'schemaVersion': 1,
+          'status': 'ok',
+          'truncated': false,
+          if (read) ...{
+            'article_ref': reference.articleRef,
+            'title': resultArticle.title,
+            'sections': [
+              {'kind': 'overview', 'text': 'Cached evidence.'},
+            ],
+          } else
+            'results': [
+              {
+                'article_ref': reference.articleRef,
+                'title': resultArticle.title,
+                'snippets': [
+                  {'kind': 'overview', 'text': 'Cached evidence.'},
+                ],
+              },
+            ],
+        },
+      );
+      http.Request? put;
+      final client = MockClient((request) async {
+        if (request.url.path.endsWith('/pending')) {
+          return _pendingResponse(calls: const [], status: 'running');
+        }
+        if (request.url.path.endsWith('/result')) {
+          put = request;
+          return _acceptedResult();
+        }
+        return _statusResponse(status: 'claimed', epoch: '1', tool: tool);
+      });
+      await http.runWithClient(() async {
+        await _mountHost(
+          tester,
+          repository: repository,
+          store: store,
+          retrieval: _FakeRetrievalService(),
+          initialArticles:
+              [
+                    if (state != 'deleted') saved,
+                    if (next && state != 'read-deleted')
+                      state == 'search'
+                          ? resultArticle.copyWith(title: 'Updated')
+                          : resultArticle,
+                  ]
+                  .map(
+                    (a) =>
+                        state == 'changed' ? a.copyWith(title: 'Updated') : a,
+                  )
+                  .toList(),
+        );
+        await _pumpUntil(tester, () => put != null);
+        final valid = state == 'current' || state == 'read';
+        expect(
+          put!.headers['idempotency-key'] == claimed.resultReceiptKey,
+          valid,
+        );
+        expect(
+          jsonDecode(put!.body)['result']['status'],
+          valid
+              ? 'ok'
+              : read
+              ? 'not_found'
+              : 'empty',
+        );
+        expect(put!.body.contains('Cached evidence'), valid);
+        await _unmount(tester);
+      }, () => client);
+    });
+  }
 
   testWidgets(
     'a v4 editor call stages only a review and submits no note contents',
@@ -1212,8 +1496,7 @@ Future<_HostHarness> _mountHost(
             initialArticles: initialArticles,
           ),
         ),
-        if (initialCapabilities?.noteEditorAvailable == true)
-          hiveInitProvider.overrideWith((ref) async {}),
+        hiveInitProvider.overrideWith((ref) async {}),
         agentClientToolStoreProvider.overrideWithValue(store),
         retrievalServiceProvider.overrideWithValue(retrieval),
         if (lookup != null)
@@ -1305,6 +1588,7 @@ const _editorCapabilities = HostedAgentClientToolsCapabilities(
 );
 
 const _capabilities = HostedAgentClientToolsCapabilities(
+  personalContextAvailable: true,
   version: 1,
   models: ['mimo-v2.5'],
   tools: {'local_search', 'read_article'},
@@ -1367,12 +1651,16 @@ http.Response _claimResponse({required String token, required String epoch}) {
   );
 }
 
-http.Response _statusResponse({required String status, required String epoch}) {
+http.Response _statusResponse({
+  required String status,
+  required String epoch,
+  String tool = 'local_search',
+}) {
   final now = DateTime.utc(2026, 8, 13);
   return http.Response(
     jsonEncode({
       'callId': 'call-1',
-      'tool': 'local_search',
+      'tool': tool,
       'status': status,
       'leaseEpoch': epoch,
       'leaseExpiresAt': status == 'claimed'
@@ -1474,6 +1762,14 @@ Article _article() => Article(
     conclusion: 'Done.',
   ),
 );
+
+class _SavedArticle extends Fake implements ArticleRepository {
+  _SavedArticle(this.article);
+  final Article article;
+
+  @override
+  Article? getById(String id) => article.id == id ? article : null;
+}
 
 class _TestArticlesNotifier extends ArticlesNotifier {
   _TestArticlesNotifier(super.ref, {required List<Article>? initialArticles}) {
@@ -1619,6 +1915,18 @@ class _HostChatRepository implements ChatRepository, ClientToolChatRepository {
   }
 
   @override
+  Iterable<ChatMessageRecord> get visibleMessages => _messages.values;
+
+  @override
+  Future<bool> updateRecallAttempt(ChatMessageRecord update) async {
+    if (getMessage(update.id)?.aiRunRequestKey != update.aiRunRequestKey) {
+      return false;
+    }
+    await putMessage(update);
+    return true;
+  }
+
+  @override
   Future<ChatMessageRecord?> markAiRunClientToolsCreateStarted({
     required String messageId,
     required String expectedRequestKey,
@@ -1627,6 +1935,7 @@ class _HostChatRepository implements ChatRepository, ClientToolChatRepository {
     required int protocolVersion,
     required int clientToolsVersion,
     required String knowledgeMode,
+    ChatRecall? recall,
   }) async {
     final current = _messages[messageId];
     if (current == null ||
@@ -1953,6 +2262,7 @@ class _MemoryAgentClientToolStore extends AgentClientToolStore {
     required AgentToolRunBinding binding,
     required String articleId,
     required String title,
+    String? revision,
     Duration ttl = AgentClientToolStore.defaultTtl,
   }) async {
     for (final reference in _references.values) {
@@ -1967,6 +2277,7 @@ class _MemoryAgentClientToolStore extends AgentClientToolStore {
       articleRef: 'ar_$suffix',
       articleId: articleId,
       title: title,
+      revision: revision,
       expiresAt: DateTime.utc(2030),
     );
     _references[_referenceKey(binding, reference.articleRef)] = reference;

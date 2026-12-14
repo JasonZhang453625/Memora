@@ -667,6 +667,7 @@ class HostedAgentClientToolsCapabilities {
   final bool noteEditorAvailable;
   final bool noteListingAvailable;
   final bool combinedNoteTools;
+  final bool personalContextAvailable;
   final int maxLocalSearchCalls;
   final int maxReadArticleCalls;
   final int maxResultBytes;
@@ -684,6 +685,7 @@ class HostedAgentClientToolsCapabilities {
     this.noteEditorAvailable = false,
     this.noteListingAvailable = false,
     this.combinedNoteTools = false,
+    this.personalContextAvailable = false,
     required this.maxLocalSearchCalls,
     required this.maxReadArticleCalls,
     required this.maxResultBytes,
@@ -800,6 +802,7 @@ class HostedAgentClientToolsCapabilities {
       return null;
     }
 
+    final context = agentSection['personalContext'];
     return HostedAgentClientToolsCapabilities(
       version: version as int,
       models: List.unmodifiable(models),
@@ -810,6 +813,14 @@ class HostedAgentClientToolsCapabilities {
           agentSection['noteListingVersion'] == 1 &&
           _supportsEditor(agentSection),
       combinedNoteTools: agentSection['combinedNoteTools'] == true,
+      personalContextAvailable:
+          agentSection['protocolVersion'] == 4 &&
+          agentSection['available'] == true &&
+          context is Map &&
+          _hasExactKeys(context, const {'version', 'available'}) &&
+          context['version'] is int &&
+          context['version'] == 1 &&
+          context['available'] == true,
       maxLocalSearchCalls: maxLocalSearchCalls,
       maxReadArticleCalls: maxReadArticleCalls,
       maxResultBytes: maxResultBytes,

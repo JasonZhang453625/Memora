@@ -16,9 +16,13 @@ import '../../data/models/source_platform.dart';
 import '../../data/services/agent_client_tool_store.dart';
 import '../../data/services/chat_attachment_pipeline.dart';
 import '../../data/services/chat_attachment_service.dart';
+import '../../data/services/device_embedding_service.dart';
 import '../../data/services/hosted_agent_service.dart';
 import '../../data/services/hosted_ai_capabilities.dart';
 import '../../data/services/hosted_task_run_service.dart';
+import '../../data/services/personal_context.dart';
+import '../../data/services/recall_policy.dart';
+import '../../data/services/recall_selector.dart';
 import '../../data/services/rag_citation.dart';
 import '../../data/services/rag_conversation_service.dart';
 import '../../data/services/retrieval_service.dart';
@@ -27,6 +31,7 @@ import '../../shared/providers/attachment_providers.dart';
 import '../../shared/providers/auth_provider.dart';
 import '../../shared/providers/locale_provider.dart';
 import '../../shared/providers/passage_providers.dart';
+import '../../shared/providers/recall_preferences_provider.dart';
 import '../../shared/providers/settings_providers.dart';
 import '../../shared/utils/ai_error_messages.dart';
 import '../../shared/utils/locale_strings.dart';
@@ -50,13 +55,21 @@ import '../../data/services/note_editor.dart';
 
 enum _ChatToolAction { image, file, skill }
 
+typedef _PreparedRecall = ({
+  RecallScope? scope,
+  ChatRecall? record,
+  HostedPersonalContext? request,
+});
+
 /// Builds only complete user/assistant history pairs for hosted chat.
 ///
 /// Attachment contents are intentionally excluded. Their private provenance
 /// is represented by a pair-equal flag that becomes sticky after first use.
 List<RagConversationTurn> buildCompletedChatHistory(
-  List<ChatMessageRecord> messages,
-) {
+  List<ChatMessageRecord> messages, {
+  RecallScope? scope,
+  List<String> sources = const [],
+}) {
   final turns = <RagConversationTurn>[];
   ChatMessageRecord? pendingUser;
   var stickyPrivateEvidence = false;
@@ -72,6 +85,26 @@ List<RagConversationTurn> buildCompletedChatHistory(
     }
     final user = pendingUser;
     if (message.role != ChatMessageRole.assistant || user == null) continue;
+    pendingUser = null;
+    final recall = message.recall;
+    if (recall != null &&
+        recall.sources.isNotEmpty &&
+        (message.feedback == -1 ||
+            AgentClientToolStore.citedNumbers(message.content).length !=
+                message.articleIds.length)) {
+      // An unresolved citation may refer to a deleted revision.
+      continue;
+    }
+    // Never launder a past private answer into a less restricted request.
+    // The underlying evidence must be independently selected again.
+    if (user.threadId != message.threadId ||
+        (scope != null && !scope.includes(message)) ||
+        (recall != null &&
+            (scope == null ||
+                !recall.sources.every(sources.contains) ||
+                (recall.questionId != null && recall.questionId != user.id)))) {
+      continue;
+    }
     stickyPrivateEvidence =
         stickyPrivateEvidence ||
         _chatMessageUsedPrivateEvidence(user) ||
@@ -90,9 +123,33 @@ List<RagConversationTurn> buildCompletedChatHistory(
         privateEvidence: stickyPrivateEvidence,
       ),
     );
-    pendingUser = null;
   }
   return List.unmodifiable(turns);
+}
+
+/// A saved answer can outlive the article it cited. Do not send an old
+/// citation to a new revision just because both use the same local ID.
+ChatMessage chatMessageForDisplay(
+  ChatMessageRecord record,
+  Map<String, Article> articles,
+) {
+  final recall = record.recall;
+  if (recall != null &&
+      recall.sources.isNotEmpty &&
+      record.articleIds.isNotEmpty) {
+    final current = record.articleIds
+        .where((id) {
+          final article = articles[id];
+          return article != null &&
+              article.hasPublishedMemory &&
+              recall.sources.contains(articleRevision(article));
+        })
+        .toList(growable: false);
+    if (current.length != record.articleIds.length) {
+      record = record.copyWith(articleIds: current);
+    }
+  }
+  return ChatMessage.fromRecord(record);
 }
 
 bool _chatMessageUsedPrivateEvidence(ChatMessageRecord message) {
@@ -160,6 +217,7 @@ class _AnswerRunControl {
   bool agentRequestStarted = false;
   bool durableRunExpected = false;
   String? editorOwner;
+  String? recallEpoch;
   HostedAgentService? observer;
   bool wantsWeb = false;
   int? blankRevision;
@@ -596,6 +654,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     return false;
   }
 
+  bool _mayResend(Iterable<ChatMessageRecord> records) {
+    final session = ref.read(currentSessionProvider);
+    for (final message in records) {
+      if ((message.aiRunOwnerUserId != null &&
+              message.aiRunOwnerUserId != session?.user.id) ||
+          (message.aiRunOwnerDeviceId != null &&
+              message.aiRunOwnerDeviceId != session?.device.id)) {
+        showAppSnackBar(
+          context,
+          message: ref.read(stringsProvider).isChinese
+              ? '请在原账号和设备上编辑或重试。'
+              : 'Edit or retry on the original account and device.',
+        );
+        return false;
+      }
+    }
+    return true;
+  }
+
   void _startEditingUserMessage(ChatMessageRecord record) {
     if (_loading || _pickingAttachments) return;
     final chatState = ref.read(chatSessionsProvider).valueOrNull;
@@ -737,6 +814,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _cancelEditingUserMessage();
       return;
     }
+    if (!_mayResend(chatState.messages.skipWhile((m) => m.id != editing.id))) {
+      return;
+    }
 
     _dismissInputFocus();
 
@@ -745,6 +825,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final requestKey = const Uuid().v4();
     final runControl = _AnswerRunControl(runId)
       ..threadId = editing.threadId
+      ..recallEpoch = ref.read(recallPreferencesProvider)?.epoch
       ..blankRevision = _blankRevision
       ..wantsWeb = ref.read(chatWebSearchEnabledProvider)
       ..requestKey = requestKey
@@ -817,7 +898,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         }
       }
 
-      final history = _completedHistory(editResult.priorMessages);
       final threadPrivateEvidenceContext = chatThreadHasPrivateEvidence(
         editResult.priorMessages,
       );
@@ -832,14 +912,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         ..messageId = pending.id
         ..requestKey = pending.aiRunRequestKey;
       if (runControl.cancelRequested) {
-        await _finishUnstartedCancellation(runControl);
+        await _finishUnstartedCancellation(runControl, sessions);
         return;
       }
       await _runAnswer(
         pending: pending,
         userMessage: editResult.userMessage,
         previousRunId: _previousRun(editResult.priorMessages),
-        history: history,
+        previousMessages: editResult.priorMessages,
         threadPrivateEvidenceContext: threadPrivateEvidenceContext,
         runControl: runControl,
       );
@@ -873,6 +953,30 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _send([String? overrideQuery]) async {
+    if (overrideQuery == null &&
+        !_loading &&
+        !_pickingAttachments &&
+        requestsRecallReset(_controller.text)) {
+      final s = ref.read(stringsProvider);
+      try {
+        await ref.read(recallPreferencesProvider.notifier).setRecall(false);
+        if (!mounted) return;
+        if (_editingMessage != null) {
+          _cancelEditingUserMessage();
+        } else {
+          _controller.clear();
+        }
+        showAppSnackBar(
+          context,
+          message: s.isChinese
+              ? '本机跨对话参考已关闭，原聊天记录仍保留。'
+              : 'Past chat references are off on this device. Your chats are still saved.',
+        );
+      } catch (_) {
+        if (mounted) showAppSnackBar(context, message: s.saveFailed);
+      }
+      return;
+    }
     if (overrideQuery == null && _editingMessage != null) {
       await _submitEditedMessage();
       return;
@@ -941,7 +1045,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
     final chatState = ref.read(chatSessionsProvider).valueOrNull;
     if (chatState == null) return;
-    final history = _completedHistory(chatState.messages);
     final threadPrivateEvidenceContext = chatThreadHasPrivateEvidence(
       chatState.messages,
     );
@@ -950,6 +1053,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final requestKey = const Uuid().v4();
     final runControl = _AnswerRunControl(runId)
       ..threadId = chatState.activeThreadId
+      ..recallEpoch = ref.read(recallPreferencesProvider)?.epoch
       ..blankRevision = _blankRevision
       ..wantsWeb = ref.read(chatWebSearchEnabledProvider)
       ..requestKey = requestKey
@@ -980,14 +1084,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         ..messageId = pending.id
         ..requestKey = pending.aiRunRequestKey;
       if (runControl.cancelRequested) {
-        await _finishUnstartedCancellation(runControl);
+        await _finishUnstartedCancellation(runControl, sessions);
         return;
       }
       await _runAnswer(
         pending: pending,
         userMessage: persistedUser.message,
         previousRunId: _previousRun(chatState.messages),
-        history: history,
+        previousMessages: chatState.messages,
         threadPrivateEvidenceContext: threadPrivateEvidenceContext,
         runControl: runControl,
       );
@@ -1028,27 +1132,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         record.hasUnresolvedAiRunCreate) {
       return;
     }
-    final recordIndex = chatState.messages.indexOf(record);
-    ChatMessageRecord? sourceUserMessage;
-    for (var index = recordIndex - 1; index >= 0; index--) {
-      final candidate = chatState.messages[index];
-      if (candidate.role == ChatMessageRole.user) {
-        sourceUserMessage = candidate;
-        break;
-      }
-    }
-    if (sourceUserMessage == null) return;
-    final retryHistoryMessages = chatState.messages
-        .where((item) => item.id != record.id)
-        .toList();
-    // The user question immediately before this assistant record is passed
-    // separately as [pending.query], so it must not be duplicated in history.
-    if (retryHistoryMessages.isNotEmpty &&
-        retryHistoryMessages.last.role == ChatMessageRole.user &&
-        retryHistoryMessages.last.content == query) {
-      retryHistoryMessages.removeLast();
-    }
-    final history = _completedHistory(retryHistoryMessages);
+    if (!_mayResend([record])) return;
+    // A retry can target an older answer. Later turns may contain private
+    // evidence and must never become history for the earlier question.
+    final userIndex = chatState.messages.lastIndexWhere(
+      (item) => item.role == ChatMessageRole.user,
+      chatState.messages.indexOf(record) - 1,
+    );
+    if (userIndex < 0) return;
+    final sourceUserMessage = chatState.messages[userIndex];
+    if (sourceUserMessage.content != query) return;
+    final retryHistoryMessages = chatState.messages.sublist(0, userIndex);
+    final history = buildCompletedChatHistory(retryHistoryMessages);
     final threadPrivateEvidenceContext = chatThreadHasPrivateEvidence(
       chatState.messages,
     );
@@ -1065,6 +1160,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final retried = record.retrying(aiRunRequestKey: requestKey);
     final runControl = _AnswerRunControl(runId)
       ..editorOwner = _ownerKey
+      ..recallEpoch = record.recall?.epoch
       ..wantsWeb = ref.read(chatWebSearchEnabledProvider)
       ..threadId = retried.threadId
       ..messageId = retried.id
@@ -1081,14 +1177,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       }
       await ref.read(chatSessionsProvider.notifier).updateMessage(retried);
       if (runControl.cancelRequested) {
-        await _finishUnstartedCancellation(runControl);
+        await _finishUnstartedCancellation(runControl, sessions);
         return;
       }
       await _runAnswer(
         pending: retried,
         userMessage: retrySourceUser,
         previousRunId: _previousRun(retryHistoryMessages),
-        history: history,
+        previousMessages: retryHistoryMessages,
         threadPrivateEvidenceContext: threadPrivateEvidenceContext,
         runControl: runControl,
       );
@@ -1115,12 +1211,114 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     return null;
   }
 
+  Future<_PreparedRecall> _prepareRecall({
+    required ChatMessageRecord pending,
+    required ChatMessageRecord user,
+    required List<ChatMessageRecord> previous,
+    required List<Article> articles,
+    required _AnswerRunControl run,
+    required int mode,
+    required bool supported,
+  }) async {
+    final session = ref.read(currentSessionProvider);
+    if (session == null) return (scope: null, record: null, request: null);
+    RecallScope scopeFor(String? epoch) => RecallScope(
+      userId: session.user.id,
+      deviceId: session.device.id,
+      threadId: pending.threadId,
+      epoch: epoch,
+    );
+    final plain = (scope: scopeFor(null), record: null, request: null);
+    if (!supported ||
+        run.wantsWeb ||
+        run.editorOwner != _ownerKey ||
+        session.device.userId != session.user.id ||
+        session.user.id.trim().isEmpty ||
+        session.device.id.trim().isEmpty ||
+        user.attachments.isNotEmpty ||
+        user.attachmentContext != null ||
+        user.attachmentIdsForCleanup.isNotEmpty) {
+      return plain;
+    }
+    final repository = ref.read(chatRepositoryProvider).valueOrNull;
+    if (repository == null) return plain;
+    final epoch =
+        mode == 1 &&
+            run.recallEpoch == ref.read(recallPreferencesProvider)?.epoch
+        ? run.recallEpoch
+        : null;
+    final question = pending.query ?? '';
+    // A correction about someone else may be worth remembering for a later
+    // turn without introducing any personal evidence into this one.
+    final remember = epoch != null && statementKind(question) != null;
+    final eligible = allowsRecall(question);
+    final scope = scopeFor(eligible ? epoch : null);
+    PersonalContext? selected;
+    if (eligible) {
+      final embedding = ref.read(embeddingServiceProvider);
+      final last = previous.lastOrNull;
+      try {
+        final now = DateTime.now();
+        selected = await selectRecall(
+          question: question,
+          articles: articles,
+          statements: scope.statements(repository, now),
+          previous: last != null && scope.includes(last) ? last : null,
+          embedding: embedding is DeviceEmbeddingService ? embedding : null,
+          index: ref.read(indexServiceProvider),
+          now: now,
+        ).timeout(const Duration(seconds: 3));
+      } catch (_) {
+        // Local recall is optional. Index failure must not block chat.
+      }
+    }
+    final inherited =
+        scope.epoch != null &&
+        previous.any((m) => m.recall?.epoch == epoch && scope.includes(m));
+    if (selected == null && !remember && !inherited) return plain;
+
+    bool isCurrent() =>
+        mounted &&
+        !run.cancelRequested &&
+        _ownerKey == run.editorOwner &&
+        !ref.read(chatWebSearchEnabledProvider) &&
+        ref.read(settingsProvider).valueOrNull?.chatKnowledgeSourceIndex ==
+            mode &&
+        ref
+                .read(hostedAgentClientToolsCapabilitiesProvider)
+                ?.personalContextAvailable ==
+            true &&
+        (epoch == null ||
+            ref.read(recallPreferencesProvider)?.epoch == epoch) &&
+        repository.getMessage(user.id)?.content == question &&
+        repository.getMessage(pending.id)?.aiRunRequestKey ==
+            pending.aiRunRequestKey &&
+        (selected?.isCurrent(
+              scope,
+              repository,
+              ref.read(articlesProvider).asData?.value ?? const [],
+              DateTime.now(),
+            ) ??
+            true);
+    if (!isCurrent()) return plain;
+    return (
+      scope: scope,
+      record: ChatRecall(
+        epoch: epoch,
+        questionId: remember ? user.id : null,
+        lookupArticleId: selected?.articleId,
+        sources: selected?.sources ?? const [],
+      ),
+      request: (evidence: selected?.evidence, isCurrent: isCurrent),
+    );
+  }
+
   /// Runs the RAG pipeline and writes the outcome back onto [pending].
   Future<void> _runAnswer({
     required String? previousRunId,
     required ChatMessageRecord pending,
     required ChatMessageRecord userMessage,
-    required List<RagConversationTurn> history,
+    required List<ChatMessageRecord> previousMessages,
     required bool threadPrivateEvidenceContext,
     required _AnswerRunControl runControl,
   }) async {
@@ -1147,6 +1345,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (ref.read(hostedAiEnabledProvider) &&
         ref.read(hostedAgentServiceProvider) == null) {
       await _refreshHostedCapabilities(forceNetwork: true);
+      if (!mounted || runControl.cancelRequested) {
+        await _finishUnstartedCancellation(runControl, sessions);
+        return;
+      }
     }
     if (ref.read(hostedAiEnabledProvider) &&
         ref.read(hostedAgentServiceProvider) == null) {
@@ -1188,6 +1390,38 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final agentClientTools = usesHostedAgent
         ? ref.read(hostedAgentClientToolsCapabilitiesProvider)
         : null;
+    final wantsWeb = runControl.wantsWeb;
+    final prepared = await _prepareRecall(
+      pending: pending,
+      user: userMessage,
+      previous: previousMessages,
+      articles: completedArticles,
+      run: runControl,
+      mode: activeSettings.chatKnowledgeSourceIndex,
+      supported:
+          agentClientTools?.personalContextAvailable == true &&
+          hostedAgentForCreate?.personalContextAvailable == true,
+    );
+    if (!mounted || runControl.cancelRequested) {
+      await _finishUnstartedCancellation(runControl, sessions);
+      return;
+    }
+    if (runControl.editorOwner != _ownerKey) {
+      await finish(
+        pending.copyWith(
+          content: s.aiAuthError,
+          status: ChatMessageStatus.failed,
+          errorCode: 'hosted_identity_changed',
+        ),
+      );
+      return;
+    }
+    final history = buildCompletedChatHistory(
+      previousMessages,
+      scope: prepared.scope,
+      sources: prepared.record?.sources ?? const [],
+    );
+    final hasContext = prepared.request?.evidence != null;
     // Older servers reject note tools in web or attachment runs.
     final privateContext =
         threadPrivateEvidenceContext ||
@@ -1195,9 +1429,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           currentUser: userMessage,
           history: history,
         );
-    final wantsWeb = runControl.wantsWeb;
     final combined = agentClientTools?.combinedNoteTools == true;
     final noteEditing =
+        !hasContext &&
         agentClientTools?.noteEditorAvailable == true &&
         runControl.editorOwner != null &&
         runControl.editorOwner == _ownerKey &&
@@ -1259,7 +1493,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         }
       } catch (error) {
         if (runControl.cancelRequested) {
-          await _finishUnstartedCancellation(runControl);
+          await _finishUnstartedCancellation(runControl, sessions);
           return;
         }
         await finish(
@@ -1386,7 +1620,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
 
     if (runControl.cancelRequested) {
-      await _finishUnstartedCancellation(runControl);
+      await _finishUnstartedCancellation(runControl, sessions);
       return;
     }
     String? hostedRunOwnerUserId;
@@ -1427,6 +1661,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               protocolVersion: negotiatedProtocolVersion,
               clientToolsVersion: agentClientTools.version,
               knowledgeMode: knowledgeMode,
+              recall: prepared.record,
             )
           : await sessions.markServerRunCreateStarted(
               messageId: pending.id,
@@ -1444,7 +1679,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       activeCreateRequestKey = requestKey;
     }
     if (runControl.cancelRequested) {
-      await _finishUnstartedCancellation(runControl);
+      await _finishUnstartedCancellation(runControl, sessions);
       final createOwner = activeCreateOwnerUserId;
       final createKey = activeCreateRequestKey;
       if (createOwner != null && createKey != null) {
@@ -1475,11 +1710,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           ),
           webSearch: webSearch,
           noteEditing: noteEditing,
+          personalContext: prepared.request,
           attachmentContext: preparedAttachments.textContext,
           textAttachments: preparedAttachments.textInputs,
           imageInputs: preparedAttachments.imageInputs,
           fileInputs: preparedAttachments.fileInputs,
-          privateEvidenceContext: noteEditing || privateContext,
+          privateEvidenceContext: hasContext || noteEditing || privateContext,
         ),
         onDelta: publishDelta,
         onAgentEvent: publishAgentEvent,
@@ -1565,7 +1801,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       await partialPersistChain;
       if (runControl.cancelRequested) {
         if (runControl.serverRunId == null) {
-          await _finishUnstartedCancellation(runControl);
+          await _finishUnstartedCancellation(runControl, sessions);
         }
         return;
       }
@@ -1582,6 +1818,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             activePending.copyWith(
               content: result.answer ?? streamedAnswer.toString(),
               articleIds: result.citedIds,
+              recall: activePending.recall?.withCitations(
+                result.citedRevisions,
+              ),
               webUrls: result.webUrls,
               method: result.method,
               logId: result.logId,
@@ -1635,7 +1874,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       await partialPersistChain;
       if (runControl.cancelRequested) {
         if (runControl.serverRunId == null) {
-          await _finishUnstartedCancellation(runControl);
+          await _finishUnstartedCancellation(runControl, sessions);
         }
         return;
       }
@@ -1853,7 +2092,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         response: answer,
         urls: hostedAgent.lastWebUrls,
       );
-      var citedArticleIds = const <String>[];
+      var citedArticles = const <String, String?>{};
       final session = ref.read(currentSessionProvider);
       if (message.usesDeviceClientTools &&
           session != null &&
@@ -1866,9 +2105,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         final articleRepository = await ref.read(
           articleRepositoryProvider.future,
         );
-        citedArticleIds = await ref
+        citedArticles = await ref
             .read(agentClientToolStoreProvider)
-            .resolveCitedArticleIds(
+            .resolveCitedArticles(
               binding: AgentToolRunBinding(
                 ownerUserId: session.user.id,
                 ownerDeviceId: session.device.id,
@@ -1880,10 +2119,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     (source) => (id: source.id, articleRef: source.articleRef),
                   )
                   .toList(growable: false),
-              existingArticleIds: articleRepository
-                  .getAll()
-                  .map((article) => article.id)
-                  .toSet(),
+              getArticle: articleRepository.getById,
             );
       }
       final privateEvidenceUsed = await _persistCompletedTurnPrivateEvidence(
@@ -1891,9 +2127,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         serverPrivateEvidence: hostedAgent.lastPrivateEvidenceUsed,
       );
       if (!isStillCurrent()) return;
+      final citedArticleIds = citedArticles.keys.toList(growable: false);
       await sessions.updateMessage(
         message.copyWith(
           content: answer,
+          recall: message.recall?.withCitations(
+            citedArticles.values.whereType<String>(),
+          ),
           toolEvents: toolLog.encoded,
           status: ChatMessageStatus.completed,
           articleIds: citedArticleIds,
@@ -1949,10 +2189,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
-  List<RagConversationTurn> _completedHistory(
-    List<ChatMessageRecord> messages,
-  ) => buildCompletedChatHistory(messages);
-
   Future<bool> _persistCompletedTurnPrivateEvidence({
     required ChatMessageRecord assistantMessage,
     ChatMessageRecord? userMessage,
@@ -1974,7 +2210,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           break;
         }
       }
-      sourceUser ??= userMessage;
+      if (sourceUser?.content != userMessage.content) return true;
     }
     if (sourceUser == null && assistantIndex >= 0) {
       for (var index = assistantIndex - 1; index >= 0; index--) {
@@ -2093,10 +2329,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
-  Future<void> _finishUnstartedCancellation(_AnswerRunControl control) async {
+  Future<void> _finishUnstartedCancellation(
+    _AnswerRunControl control,
+    ChatSessionsNotifier sessions,
+  ) async {
     final messageId = control.messageId;
     if (messageId == null) return;
-    final sessions = ref.read(chatSessionsProvider.notifier);
     await sessions.markRunCancellationRequested(
       messageId: messageId,
       expectedRequestKey: control.requestKey,
@@ -2290,11 +2528,32 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             final liveSettings =
                 sheetRef.watch(settingsProvider).valueOrNull ?? settings;
             final hosted = sheetRef.watch(hostedAiEnabledProvider);
+            final recall = sheetRef.watch(recallPreferencesProvider);
+            final supported =
+                sheetRef
+                    .watch(hostedAgentClientToolsCapabilitiesProvider)
+                    ?.personalContextAvailable ==
+                true;
             final isLoading =
                 hosted &&
                 sheetRef.watch(hostedAiCapabilitiesProvider).isLoading;
             return ChatSettingsSheet(
               s: s,
+              recallEnabled: recall?.epoch != null,
+              onToggleRecall:
+                  recall != null && (supported || recall.epoch != null)
+                  ? (enabled) async {
+                      try {
+                        await sheetRef
+                            .read(recallPreferencesProvider.notifier)
+                            .setRecall(enabled);
+                      } catch (_) {
+                        if (context.mounted) {
+                          showAppSnackBar(context, message: s.saveFailed);
+                        }
+                      }
+                    }
+                  : null,
               answerLength: liveSettings.chatAnswerLengthIndex,
               knowledgeSource: liveSettings.chatKnowledgeSourceIndex,
               webSearchEnabled: sheetRef.watch(chatWebSearchEnabledProvider),
@@ -2500,6 +2759,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(recallPreferencesProvider.select((prefs) => prefs?.owner));
     ref.listen<HostedAgentService?>(hostedAgentServiceProvider, (
       previous,
       next,
@@ -2536,11 +2796,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final s = ref.watch(stringsProvider);
     final chatAsync = ref.watch(chatSessionsProvider);
     final chatState = chatAsync.valueOrNull;
-    final messages =
-        chatState?.messages
-            .map(ChatMessage.fromRecord)
-            .toList(growable: false) ??
-        const <ChatMessage>[];
+    final messages = chatState?.messages ?? const <ChatMessageRecord>[];
     final chatUnavailable = chatAsync.hasError || chatAsync.isLoading;
     // Browsing tools and chat history is safe while an answer is in flight:
     // the pending record is persisted by id, so switching views does not
@@ -2659,8 +2915,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                 ),
                                 itemCount: messages.length,
                                 itemBuilder: (context, index) {
-                                  final message = messages[index];
-                                  final record = chatState.messages[index];
+                                  final record = messages[index];
+                                  final message = chatMessageForDisplay(
+                                    record,
+                                    articlesById,
+                                  );
                                   final isUser =
                                       record.role == ChatMessageRole.user;
                                   final bubble = ChatBubble(

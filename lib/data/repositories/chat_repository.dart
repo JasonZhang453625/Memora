@@ -146,6 +146,11 @@ abstract class ChatRepository {
 }
 
 abstract interface class ClientToolChatRepository {
+  Iterable<ChatMessageRecord> get visibleMessages;
+
+  /// Apply stream or recovery updates only to the same live attempt.
+  Future<bool> updateRecallAttempt(ChatMessageRecord update);
+
   Future<ChatMessageRecord?> markAiRunClientToolsCreateStarted({
     required String messageId,
     required String expectedRequestKey,
@@ -154,6 +159,7 @@ abstract interface class ClientToolChatRepository {
     required int protocolVersion,
     required int clientToolsVersion,
     required String knowledgeMode,
+    ChatRecall? recall,
   });
 
   Future<ChatMessageRecord?> attachAiRunClientToolsToPendingMessage({
@@ -198,6 +204,34 @@ class HiveChatRepository implements ChatRepository, ClientToolChatRepository {
   ChatThread? getThread(String id) {
     if (_isThreadTombstoned(id)) return null;
     return _requireThreads().get(id);
+  }
+
+  @override
+  Iterable<ChatMessageRecord> get visibleMessages => _requireMessages().values
+      .where((message) => getThread(message.threadId) != null);
+
+  @override
+  Future<bool> updateRecallAttempt(ChatMessageRecord update) {
+    return _serializeThreadMutation<bool>(() async {
+      final current = getMessage(update.id);
+      if (current == null ||
+          current.status != ChatMessageStatus.sending ||
+          current.errorCode == 'hosted_cancel_requested' ||
+          current.threadId != update.threadId ||
+          current.recall == null ||
+          current.aiRunRequestKey != update.aiRunRequestKey ||
+          current.aiRunId != update.aiRunId ||
+          current.aiRunOwnerDeviceId != update.aiRunOwnerDeviceId ||
+          current.aiRunOwnerUserId != update.aiRunOwnerUserId) {
+        return false;
+      }
+      final original = current.recall!;
+      final recall = update.status == ChatMessageStatus.completed
+          ? original.withCitations(update.recall?.sources ?? const [])
+          : original;
+      await _requireMessages().put(update.id, update.copyWith(recall: recall));
+      return true;
+    });
   }
 
   @override
@@ -328,6 +362,7 @@ class HiveChatRepository implements ChatRepository, ClientToolChatRepository {
     required int protocolVersion,
     required int clientToolsVersion,
     required String knowledgeMode,
+    ChatRecall? recall,
   }) {
     return _serializeThreadMutation<ChatMessageRecord?>(() async {
       final normalizedKey = _normalizeLookupValue(expectedRequestKey);
@@ -377,6 +412,7 @@ class HiveChatRepository implements ChatRepository, ClientToolChatRepository {
         aiRunProtocolVersion: protocolVersion,
         aiRunClientToolsVersion: clientToolsVersion,
         aiRunKnowledgeMode: normalizedMode,
+        recall: recall,
       );
       await messages.put(messageId, updated);
       return updated;

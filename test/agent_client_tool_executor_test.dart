@@ -20,6 +20,7 @@ import 'package:memora/data/services/embedding_service.dart';
 import 'package:memora/data/services/hosted_ai_capabilities.dart';
 import 'package:memora/data/services/index_service.dart';
 import 'package:memora/data/services/note_editor.dart';
+import 'package:memora/data/services/recall_policy.dart';
 import 'package:memora/data/services/retrieval_service.dart';
 import 'package:memora/features/reader/note_body_session.dart';
 
@@ -34,6 +35,7 @@ void main() {
   );
   const capabilities = HostedAgentClientToolsCapabilities(
     noteEditorAvailable: true,
+    personalContextAvailable: true,
     version: 1,
     models: ['mimo-v2.5'],
     tools: {'local_search', 'read_article'},
@@ -106,6 +108,102 @@ void main() {
     await Hive.close();
     await directory.delete(recursive: true);
   });
+
+  test(
+    'follow-up tools on a personal turn stay on published revisions',
+    () async {
+      final editor = await NoteEditor.open(binding);
+      await editor.authorize('thread');
+      final saved = Article(
+        id: 'garden',
+        source: SourcePlatform.web,
+        url: 'https://example.org/soil',
+        title: 'Garden drainage',
+        summary: 'Drainage through sandy soil.',
+        notes: 'Private drainage notes',
+      );
+      Future<Map> run(
+        String tool,
+        Map<String, dynamic> args,
+        List<Article> items,
+      ) => executor.execute(
+        binding: binding,
+        call: call(tool, args),
+        articles: items,
+        capabilities: capabilities,
+        editor: editor,
+        personalContext: true,
+      );
+      final found = await run(
+        'local_search',
+        {'query': 'drainage'},
+        [
+          saved,
+          saved.copyWith(id: 'note', source: SourcePlatform.local),
+          saved.copyWith(id: 'file', localFilePath: 'local.pdf'),
+          saved.copyWith(id: 'sensitive', summary: 'Drainage account password'),
+          saved.copyWith(id: 'removed', summaryFeedback: -1),
+        ],
+      );
+      final row = (found['results'] as List).single;
+      expect(jsonEncode(row), contains('sandy soil'));
+      expect(jsonEncode(row), isNot(contains('Private')));
+      final args = <String, dynamic>{'article_ref': row['article_ref']};
+      expect((await run('read_article', args, [saved]))['status'], 'ok');
+      final replaced = saved.copyWith(summary: 'New material.');
+      expect(
+        (await run('read_article', args, [replaced]))['status'],
+        'not_found',
+      );
+      await expectLater(
+        run('read_note', {...args, 'field': 'text'}, [saved]),
+        throwsFormatException,
+      );
+    },
+  );
+
+  test(
+    'title lookup needs one unchanged published source and ignores notes',
+    () async {
+      final editor = await NoteEditor.open(binding);
+      await editor.authorize('thread');
+      final saved = Article(
+        id: 'article-a',
+        title: 'Rain gardens',
+        url: 'https://example.org/gardens',
+        summary: 'Plant native grasses.',
+        source: SourcePlatform.web,
+        notes: 'private comment',
+      );
+      final arguments = {
+        'query': saved.title,
+        'published_title': true,
+        'revision': articleRevision(saved),
+      };
+      Future<Map> lookup(List<Article> articles) => executor.execute(
+        binding: binding,
+        call: call('local_search', arguments),
+        articles: articles,
+        capabilities: capabilities,
+        editor: editor,
+      );
+      final result = await lookup([saved]);
+      expect(result['status'], 'ok');
+      expect(jsonEncode(result), contains('native grasses'));
+      expect(jsonEncode(result), isNot(contains('private comment')));
+      for (final items in <List<Article>>[
+        [],
+        [saved, saved.copyWith(id: 'article-b')],
+        [saved.copyWith(id: 'replacement')],
+        [saved.copyWith(url: 'https://example.org/another-source')],
+        [saved.copyWith(summary: 'Replacement body')],
+        [saved.copyWith(source: SourcePlatform.local)],
+        [saved.copyWith(summaryFeedback: -1)],
+      ]) {
+        expect((await lookup(items))['status'], 'empty');
+      }
+    },
+  );
 
   test(
     'edited note survives outbox, sync apply, Hive restart and real local_search',

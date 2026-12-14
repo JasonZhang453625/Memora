@@ -28,6 +28,59 @@ void main() {
     },
   );
   test(
+    'verified local lookups and resumed reads finish once without recording the receipt',
+    () {
+      final log = ChatToolLog();
+      const lookup = HostedAgentEvent(
+        type: 'client_tool.completed',
+        data: {
+          'tool': 'local_search',
+          'callId': 'lookup',
+          'query': 'private',
+          'articleRef': 'private',
+          'sourceCount': 3,
+        },
+      );
+      expect(log.record(lookup), isTrue);
+      log.record(
+        const HostedAgentEvent(
+          type: 'tool.call.started',
+          data: {'tool': 'read_article', 'callId': 'read'},
+        ),
+      );
+      final restored = ChatToolLog(log.encoded);
+      expect(restored.record(lookup), isFalse);
+      expect(
+        restored.record(
+          const HostedAgentEvent(
+            type: 'client_tool.completed',
+            data: {'tool': 'read_article', 'callId': 'read'},
+          ),
+        ),
+        isTrue,
+      );
+      expect(restored.calls, hasLength(2));
+      expect(
+        restored.calls.every((c) => c.state == ChatToolState.completed),
+        isTrue,
+      );
+      expect(restored.encoded.join(), isNot(contains('private')));
+      expect(restored.calls.first.sourceCount, isNull);
+      for (final invalid in [
+        {'tool': 'web_search', 'callId': 'other'},
+        {'tool': 'local_search'},
+      ]) {
+        expect(
+          restored.record(
+            HostedAgentEvent(type: 'client_tool.completed', data: invalid),
+          ),
+          isFalse,
+        );
+      }
+    },
+  );
+
+  test(
     'parallel searches survive resume and SSE replay without conflating queries',
     () {
       final live = ChatToolLog();

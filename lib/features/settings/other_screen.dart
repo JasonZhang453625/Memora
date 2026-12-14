@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../config/routes.dart';
 import '../../shared/providers/passage_providers.dart';
 import '../../shared/providers/locale_provider.dart';
+import '../../shared/providers/recall_preferences_provider.dart';
 import '../../shared/providers/settings_providers.dart';
 import '../../shared/providers/pipeline_provider.dart';
 import '../../shared/utils/snackbar_helpers.dart';
@@ -19,6 +20,7 @@ class OtherScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(stringsProvider);
+    final recall = ref.watch(recallPreferencesProvider);
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final cardColor = theme.colorScheme.surface;
@@ -132,6 +134,43 @@ class OtherScreen extends ConsumerWidget {
                   ),
                   const SizedBox(height: 16),
                   SectionLabel(label: s.preferences, theme: theme),
+                  if (recall != null) ...[
+                    const SizedBox(height: 8),
+                    GlassCard(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 8,
+                      ),
+                      showShadow: false,
+                      child: GlassSwitchTile(
+                        key: const ValueKey('related-memory-switch'),
+                        title: Text(
+                          s.isChinese ? '关联收藏提醒' : 'Related saves',
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        subtitle: Text(
+                          s.isChinese
+                              ? '在本机「记忆」页提示与新收藏相关的星标内容，每周最多一次。'
+                              : 'On this device, suggest a related favorite in Memory at most once a week.',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: mutedColor,
+                          ),
+                        ),
+                        value: recall.suggestions,
+                        onChanged: (value) async {
+                          try {
+                            await ref
+                                .read(recallPreferencesProvider.notifier)
+                                .setSuggestions(value);
+                          } catch (_) {
+                            if (context.mounted) {
+                              showAppSnackBar(context, message: s.saveFailed);
+                            }
+                          }
+                        },
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   GlassCard(
                     padding: const EdgeInsets.symmetric(

@@ -38,6 +38,13 @@ const Set<String> hostedAgentImageMimeTypes = {
   'image/webp',
 };
 
+/// Bound to one create attempt. Revalidate before each POST, including after
+/// session refresh. A history-only guard adds nothing to the wire body.
+typedef HostedPersonalContext = ({
+  Map<String, dynamic>? evidence,
+  bool Function() isCurrent,
+});
+
 enum HostedChatKnowledgeMode {
   only('only'),
   hybrid('hybrid');
@@ -724,6 +731,7 @@ class HostedAgentControlService {
 /// the app process dies, the server keeps working and a later call to
 /// [resumeStream] reads the persisted run events/result.
 class HostedAgentService {
+  final bool personalContextAvailable;
   final AuthSession? Function() _getSession;
   final Future<AuthSession?> Function() _refreshSession;
   final String model;
@@ -766,6 +774,7 @@ class HostedAgentService {
   String? _boundOwnerDeviceId;
 
   HostedAgentService({
+    this.personalContextAvailable = false,
     required AuthSession? Function() getSession,
     required Future<AuthSession?> Function() refreshSession,
     required this.model,
@@ -1324,6 +1333,7 @@ class HostedAgentService {
     bool noteEditing = false,
     bool noteListing = false,
     List<String>? enabledSkills,
+    HostedPersonalContext? personalContext,
     List<AiTextAttachmentInput> attachments = const [],
     List<AiFileAttachmentInput> files = const [],
     List<AiImageInput> images = const [],
@@ -1342,6 +1352,7 @@ class HostedAgentService {
       noteEditing: noteEditing,
       noteListing: noteListing,
       enabledSkills: enabledSkills,
+      personalContext: personalContext,
       attachments: attachments,
       files: files,
       images: images,
@@ -1362,6 +1373,7 @@ class HostedAgentService {
     bool noteEditing = false,
     bool noteListing = false,
     required List<String>? enabledSkills,
+    HostedPersonalContext? personalContext,
     required List<AiTextAttachmentInput> attachments,
     required List<AiFileAttachmentInput> files,
     required List<AiImageInput> images,
@@ -1396,6 +1408,24 @@ class HostedAgentService {
         webSearch && (noteEditing || !hasPrivateEvidence);
     var normalizedSkills = _validatedSelectedSkills(enabledSkills);
     final mentionedNames = skillMentionNames(normalizedQuestion);
+    final evidence = personalContext?.evidence;
+    if (evidence != null &&
+        (!personalContextAvailable ||
+            !localKnowledge ||
+            webSearch ||
+            noteEditing ||
+            normalizedAttachments.isNotEmpty ||
+            normalizedFiles.isNotEmpty ||
+            images.isNotEmpty ||
+            mentionedNames.isNotEmpty ||
+            normalizedSkills?.isNotEmpty == true ||
+            (knowledgeMode == HostedChatKnowledgeMode.only &&
+                (evidence['statements'] as List).isNotEmpty))) {
+      throw const HostedAgentInputException(
+        code: 'invalid_personal_context',
+        message: 'Personal context is unavailable for this request.',
+      );
+    }
     if (mentionedNames.isNotEmpty) {
       final catalog = await fetchSkillCatalog();
       final mentions = catalog.skills
@@ -1419,6 +1449,7 @@ class HostedAgentService {
       'language': language.wireName,
       'web_search': effectiveWebSearch,
       'local_knowledge': localKnowledge,
+      'personal_context': ?evidence,
       if (noteEditing) 'note_editing': true,
       if (noteEditing && noteListing)
         'note_listing_offset_minutes': DateTime.now().timeZoneOffset.inMinutes,
@@ -1446,6 +1477,12 @@ class HostedAgentService {
         return;
       }
       try {
+        if (personalContext != null && !personalContext.isCurrent()) {
+          throw const HostedAgentInputException(
+            code: 'context_changed',
+            message: 'The personal context changed. Please retry.',
+          );
+        }
         created = await _createRun(session!, requestBody, normalizedKey);
         break;
       } on HostedAgentInputException {

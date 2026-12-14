@@ -160,6 +160,7 @@ void main() {
                 required bool localKnowledge,
                 bool noteEditing = false,
                 List<String>? enabledSkills,
+                HostedPersonalContext? personalContext,
                 required List<AiTextAttachmentInput> attachments,
                 required List<AiFileAttachmentInput> files,
                 required List<AiImageInput> images,
@@ -179,9 +180,9 @@ void main() {
               },
           agentRunId: () => 'attachment-run',
           resolveAgentLocalCitations:
-              ({required runId, required answer, required sources}) async => [
-                'local-id',
-              ],
+              ({required runId, required answer, required sources}) async => {
+                'local-id': null,
+              },
           agentPrivateEvidenceUsed: () => true,
           saveLog: (_) async {},
           promptService: _AttachmentPromptService(),
@@ -271,6 +272,7 @@ void main() {
               required bool localKnowledge,
               bool noteEditing = false,
               List<String>? enabledSkills,
+              HostedPersonalContext? personalContext,
               required List<AiTextAttachmentInput> attachments,
               required List<AiFileAttachmentInput> files,
               required List<AiImageInput> images,

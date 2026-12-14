@@ -95,6 +95,69 @@ void main() {
   );
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('v4 checks local-only context on every create attempt', () async {
+    final requests = <Map>[];
+    var allowed = true;
+    final client = MockClient.streaming((request, body) async {
+      requests.add(jsonDecode(await body.bytesToString()) as Map);
+      allowed = false;
+      throw http.ClientException('connection lost');
+    });
+    final evidence = {
+      'version': 1,
+      'as_of': '2025-02-07',
+      'statements': [
+        {'at': '2025-01-01', 'kind': 'goal', 'text': 'I am learning Japanese.'},
+      ],
+    };
+    Future<List<String>> send({
+      bool supported = true,
+      bool web = false,
+      bool notes = false,
+      bool only = false,
+      bool historyOnly = false,
+    }) =>
+        HostedAgentService(
+              getSession: () => _session(_jwt('active')),
+              refreshSession: () async => null,
+              model: 'mimo-v2.5',
+              personalContextAvailable: supported,
+            )
+            .chatStreamV4(
+              question: 'What is my goal?',
+              knowledgeMode: only
+                  ? HostedChatKnowledgeMode.only
+                  : HostedChatKnowledgeMode.hybrid,
+              length: HostedChatLength.concise,
+              language: HostedChatLanguage.en,
+              webSearch: web,
+              localKnowledge: true,
+              noteEditing: notes,
+              personalContext: (
+                evidence: historyOnly ? null : evidence,
+                isCurrent: () => allowed,
+              ),
+              idempotencyKey: 'recall-attempt',
+            )
+            .toList();
+    await http.runWithClient(() async {
+      final denied = throwsA(isA<HostedAgentInputException>());
+      await expectLater(send(supported: false), denied);
+      await expectLater(send(web: true), denied);
+      await expectLater(send(notes: true), denied);
+      await expectLater(send(only: true), denied);
+      expect(requests, isEmpty);
+      await expectLater(send(), denied);
+      expect(requests.single['personal_context'], evidence);
+      allowed = true;
+      await expectLater(send(historyOnly: true), denied);
+    }, () => client);
+    expect(requests, hasLength(2));
+    expect(requests.last['history'], isEmpty);
+    expect(requests.last['question'], 'What is my goal?');
+    expect(requests.last.containsKey('personal_context'), isFalse);
+  });
+
   test(
     'v4 note editing combines device tools, attachments and web search',
     () async {
