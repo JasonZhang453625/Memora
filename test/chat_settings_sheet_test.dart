@@ -63,6 +63,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey('chat-settings-sheet')), findsOneWidget);
+      expect(find.byKey(const ValueKey('chat-settings-recall')), findsNothing);
       expect(find.text(s.chatDetailed), findsOneWidget);
 
       await tester.tap(
@@ -114,6 +115,44 @@ void main() {
       );
     },
   );
+
+  testWidgets('past chats are optional and independent from the web switch', (
+    tester,
+  ) async {
+    var enabled = false;
+    final toggle = find.byKey(const ValueKey('chat-settings-recall'));
+    for (final locale in [1, 2]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 260,
+              height: 320,
+              child: StatefulBuilder(
+                builder: (context, setState) => ChatSettingsSheet(
+                  s: LocaleStrings.of(locale),
+                  answerLength: 0,
+                  knowledgeSource: 1,
+                  onChanged: (_, _) async {},
+                  webSearchEnabled: false,
+                  webSearchAvailable: true,
+                  onToggleWebSearch: (_) => fail('Unexpected web change'),
+                  recallEnabled: enabled,
+                  onToggleRecall: (value) => setState(() => enabled = value),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      final before = enabled;
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(tester.widget<GlassMenuSwitchItem>(toggle).value, !before);
+    }
+  });
 
   testWidgets('hosted capability loading never shows the BYOK Tavily hint', (
     tester,

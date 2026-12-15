@@ -252,9 +252,15 @@ final hostedAgentFactoryProvider = Provider<HostedAgentFactory?>((ref) {
     hostedAgentImageInputCapabilitiesProvider,
   );
   final wake = ref.watch(hostedAgentClientToolWakeProvider).emit;
+  // A run can outlive the capabilities snapshot that created its observer.
+  final container = ref.container;
+  final tools = hostedAgentClientToolsForModel(capabilities, model);
   return () => HostedAgentService(
-    getSession: () => ref.read(currentSessionProvider),
-    refreshSession: () => ref.read(authControllerProvider.notifier).refresh(),
+    combinedContextNoteTools: tools?.combinedContextNoteTools == true,
+    personalContextAvailable: tools?.personalContextAvailable == true,
+    getSession: () => container.read(currentSessionProvider),
+    refreshSession: () =>
+        container.read(authControllerProvider.notifier).refresh(),
     model: model,
     maxImages: _lowerLimit(
       chatRuns.maxImages,
@@ -497,6 +503,9 @@ final ragConversationFactoryProvider = Provider<RagConversationFactory?>((ref) {
   final clientToolsCapabilities = ref.watch(
     hostedAgentClientToolsCapabilitiesProvider,
   );
+  // The factory may be invalidated during generation. Resolve references
+  // against live device state, never the stale factory ref or a saved login.
+  final container = ref.container;
 
   return (hostedAgent) => RagConversationService(
     retrieve: retrieval.retrieve,
@@ -624,6 +633,7 @@ final ragConversationFactoryProvider = Provider<RagConversationFactory?>((ref) {
             required bool localKnowledge,
             bool noteEditing = false,
             List<String>? enabledSkills,
+            HostedPersonalContext? personalContext,
             required List<AiTextAttachmentInput> attachments,
             required List<AiFileAttachmentInput> files,
             required List<AiImageInput> images,
@@ -643,6 +653,7 @@ final ragConversationFactoryProvider = Provider<RagConversationFactory?>((ref) {
               noteListing:
                   clientToolsCapabilities?.noteListingAvailable == true,
               enabledSkills: enabledSkills,
+              personalContext: personalContext,
               attachments: attachments,
               files: files,
               images: images,
@@ -684,16 +695,27 @@ final ragConversationFactoryProvider = Provider<RagConversationFactory?>((ref) {
             required String answer,
             required List<HostedAgentLocalSource> sources,
           }) async {
-            final session = ref.read(currentSessionProvider);
-            if (session == null ||
-                session.user.id != hostedAgent.currentUserId ||
-                session.device.id != hostedAgent.currentDeviceId) {
-              return const <String>[];
+            if (sources.isEmpty) return const <String, String?>{};
+            final session = container.read(currentSessionProvider);
+            if (session == null) return const <String, String?>{};
+            bool ownsRun() {
+              final current = container.read(currentSessionProvider);
+              return current != null &&
+                  current.user.id == session.user.id &&
+                  current.device.id == session.device.id &&
+                  current.device.userId == current.user.id &&
+                  current.user.id == hostedAgent.currentUserId &&
+                  current.device.id == hostedAgent.currentDeviceId;
             }
-            final repository = await ref.read(articleRepositoryProvider.future);
-            return ref
+
+            if (!ownsRun()) return const <String, String?>{};
+            final repository = await container.read(
+              articleRepositoryProvider.future,
+            );
+            if (!ownsRun()) return const <String, String?>{};
+            final citations = await container
                 .read(agentClientToolStoreProvider)
-                .resolveCitedArticleIds(
+                .resolveCitedArticles(
                   binding: AgentToolRunBinding(
                     ownerUserId: session.user.id,
                     ownerDeviceId: session.device.id,
@@ -706,11 +728,9 @@ final ragConversationFactoryProvider = Provider<RagConversationFactory?>((ref) {
                             (id: source.id, articleRef: source.articleRef),
                       )
                       .toList(growable: false),
-                  existingArticleIds: repository
-                      .getAll()
-                      .map((article) => article.id)
-                      .toSet(),
+                  getArticle: repository.getById,
                 );
+            return ownsRun() ? citations : const <String, String?>{};
           },
     saveLog: logService.save,
     promptService: PromptService(),

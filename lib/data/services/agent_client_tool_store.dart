@@ -3,6 +3,9 @@ import 'dart:math';
 
 import 'package:hive/hive.dart';
 
+import '../models/passage.dart';
+import 'recall_policy.dart';
+
 class AgentToolRunBinding {
   final String ownerUserId;
   final String ownerDeviceId;
@@ -22,6 +25,7 @@ class AgentArticleReference {
   final String articleRef;
   final String articleId;
   final String title;
+  final String? revision;
   final DateTime expiresAt;
   final bool revoked;
 
@@ -30,6 +34,7 @@ class AgentArticleReference {
     required this.articleRef,
     required this.articleId,
     required this.title,
+    this.revision,
     required this.expiresAt,
     this.revoked = false,
   });
@@ -135,6 +140,7 @@ class AgentClientToolStore {
     required AgentToolRunBinding binding,
     required String articleId,
     required String title,
+    String? revision,
     Duration ttl = defaultTtl,
   }) async {
     await init();
@@ -162,6 +168,7 @@ class AgentClientToolStore {
       articleRef: articleRef,
       articleId: articleId,
       title: title,
+      revision: revision,
       expiresAt: now.add(ttl),
     );
     await _articleRefs!.put(_articleKey(binding, articleRef), {
@@ -172,6 +179,7 @@ class AgentClientToolStore {
       'articleRef': articleRef,
       'articleId': articleId,
       'title': title,
+      'revision': ?revision,
       'expiresAt': record.expiresAt.toIso8601String(),
       'revoked': false,
     });
@@ -298,6 +306,34 @@ class AgentClientToolStore {
     return updated;
   }
 
+  /// Never reuse a PUT key for a different payload after a source disappears.
+  Future<AgentClientToolReceipt> withdrawEvidence(
+    AgentClientToolReceipt receipt,
+  ) {
+    final read = receipt.tool == 'read_article';
+    final search = receipt.tool == 'local_search';
+    final args = jsonDecode(receipt.argumentsJson) as Map;
+    return recordResultReady(
+      receipt: receipt.copyWith(resultReceiptKey: _randomRequestKey('result')),
+      result: {
+        'schemaVersion': 1,
+        'status': read
+            ? 'not_found'
+            : search
+            ? 'empty'
+            : 'denied',
+        if (read) ...{
+          'article_ref': args['article_ref'],
+          'title': '',
+          'sections': [],
+        } else if (search)
+          'results': [],
+        if (receipt.tool == 'read_note') 'article_ref': args['article_ref'],
+        'truncated': false,
+      },
+    );
+  }
+
   Future<void> _putReceipt(AgentClientToolReceipt receipt) async {
     await init();
     final key = _receiptKey(receipt.binding, receipt.callId);
@@ -395,35 +431,41 @@ class AgentClientToolStore {
     return ids;
   }
 
-  Future<List<String>> resolveCitedArticleIds({
+  static Set<String> citedNumbers(String answer) => RegExp(
+    r'(?<![A-Za-z0-9_])\[([1-9]\d*)\]',
+  ).allMatches(answer).map((match) => match.group(1)!).toSet();
+
+  /// In citation order. Ordinary tools use an unversioned (null) reference.
+  Future<Map<String, String?>> resolveCitedArticles({
     required AgentToolRunBinding binding,
     required String answer,
     required List<({String id, String articleRef})> localSources,
-    required Set<String> existingArticleIds,
+    required Article? Function(String id) getArticle,
   }) async {
     await init();
-    final sourceById = <String, String>{};
-    for (final source in localSources) {
-      if (sourceById.containsKey(source.id)) return const [];
-      sourceById[source.id] = source.articleRef;
-    }
-    final citedNumbers = RegExp(
-      r'(?<![A-Za-z0-9_])\[([1-9]\d*)\]',
-    ).allMatches(answer).map((match) => match.group(1)!).toSet();
-    final articleIds = <String>[];
-    for (final source in localSources) {
-      if (!citedNumbers.contains(source.id)) continue;
+    final byId = {for (final source in localSources) source.id: source};
+    if (byId.length != localSources.length) return const {};
+    final articles = <String, String?>{};
+    for (final id in citedNumbers(answer)) {
+      final source = byId[id];
+      if (source == null) continue;
       final reference = await resolveArticleReference(
         binding: binding,
         articleRef: source.articleRef,
       );
-      if (reference != null &&
-          existingArticleIds.contains(reference.articleId) &&
-          !articleIds.contains(reference.articleId)) {
-        articleIds.add(reference.articleId);
+      if (reference == null || articles.containsKey(reference.articleId)) {
+        continue;
       }
+      final article = getArticle(reference.articleId);
+      if (article == null || article.id != reference.articleId) continue;
+      if (reference.revision != null &&
+          (!article.hasPublishedMemory ||
+              reference.revision != articleRevision(article))) {
+        continue;
+      }
+      articles[reference.articleId] = reference.revision;
     }
-    return List.unmodifiable(articleIds);
+    return Map.unmodifiable(articles);
   }
 
   Future<void> revokeRun(AgentToolRunBinding binding) async {
@@ -550,6 +592,7 @@ class AgentClientToolStore {
       articleRef: articleRef,
       articleId: articleId,
       title: title,
+      revision: raw['revision'] is String ? raw['revision'] as String : null,
       expiresAt: expiresAt.toUtc(),
       revoked: raw['revoked'] == true,
     );

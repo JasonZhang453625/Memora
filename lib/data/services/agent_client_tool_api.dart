@@ -97,6 +97,19 @@ class AgentClientToolCall {
     }
     if (tool == 'local_search') {
       final query = arguments['query'];
+      final revision = arguments['revision'];
+      if (arguments.length == 3 &&
+          arguments['published_title'] == true &&
+          revision is String &&
+          RegExp(
+            r'^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+          ).hasMatch(revision) &&
+          query is String &&
+          query.trim() == query &&
+          query.length >= 2 &&
+          query.length <= 60) {
+        return;
+      }
       if (arguments.length != 1 ||
           query is! String ||
           query.trim().isEmpty ||

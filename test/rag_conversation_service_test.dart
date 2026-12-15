@@ -845,9 +845,9 @@ void main() {
         ],
         agentClientToolsEnabled: true,
         resolveAgentLocalCitations:
-            ({required runId, required answer, required sources}) async => [
-              'agent-sdk',
-            ],
+            ({required runId, required answer, required sources}) async => {
+              'agent-sdk': 'published-revision',
+            },
         saveLog: (_) async {},
         promptService: promptService,
       );
@@ -864,6 +864,7 @@ void main() {
 
       expect(result.outcome, RagConversationOutcome.answer);
       expect(result.citedIds, ['agent-sdk']);
+      expect(result.citedRevisions, ['published-revision']);
       expect(retrievalCalls, 0);
       expect(directCompletionCalls, 0);
       expect(capturedLocalKnowledge, isTrue);

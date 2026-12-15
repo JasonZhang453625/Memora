@@ -78,6 +78,28 @@ void main() {
     },
   );
 
+  test('personal context needs its own v4 capability', () {
+    final agent = Map<String, dynamic>.from(payload()['agent'] as Map);
+    bool enabled() => HostedAgentClientToolsCapabilities.fromAgentSection(
+      agent,
+    )!.personalContextAvailable;
+    final capability = <String, dynamic>{'version': 1, 'available': true};
+    agent['personalContext'] = capability;
+    expect(enabled(), isFalse);
+    agent['protocolVersion'] = 4;
+    expect(enabled(), isTrue);
+    for (final value in [
+      null,
+      true,
+      {...capability, 'version': 2},
+      {...capability, 'available': false},
+      {...capability, 'extra': true},
+    ]) {
+      agent['personalContext'] = value;
+      expect(enabled(), isFalse);
+    }
+  });
+
   test('accepts the exact protocol-v3 client-tools contract', () {
     final parsed = HostedAiCapabilities.fromJson(payload());
     final tools = hostedAgentClientToolsForModel(parsed, 'mimo-v2.5');

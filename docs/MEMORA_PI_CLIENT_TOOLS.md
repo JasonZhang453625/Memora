@@ -19,6 +19,26 @@ server capabilities or authenticated acceptance.
 
 See [current implementation](CURRENT_STATUS.md) and [documentation index](README.md).
 
+## Optional personal context v1
+
+A v4 model must advertise `agent.personalContext` version 1. If it offers
+editing, `agent.combinedContextNoteTools` must also be true. Otherwise the
+client keeps ordinary tools and omits personal context. Web, attachment
+and explicit Skill turns skip automatic context without removing tools.
+
+The cross-chat switch covers past user statements only. A local text turn
+can independently suggest a saved web article. The initial request contains
+its title, date and revision. Only a verified device result supplies excerpts.
+Automatic selection and reminders require a matching library owner. An
+unbound library cannot be claimed implicitly by chat. History-only source
+bindings stay on the device. On follow-up, revalidate all dependencies
+before replaying a previous answer and fetch at most one primary suggestion.
+Other sources can be retrieved through explicit device searches.
+
+A suggestion can be declined without a citation. Explicit retrieval retains
+citation checks. Knowledge-only chat requires evidence. Suggestions never
+authorize writes. The editor still needs a run grant and a reviewed proposal.
+
 ## Optional note editor v1
 
 The v4 client checks the model's existing device-tool capability and the separate

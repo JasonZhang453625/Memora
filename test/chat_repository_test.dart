@@ -7,6 +7,7 @@ import 'package:memora/data/models/chat_message_record.dart';
 import 'package:memora/data/models/chat_attachment.dart';
 import 'package:memora/data/models/chat_thread.dart';
 import 'package:memora/data/repositories/chat_repository.dart';
+import 'package:memora/data/services/personal_context.dart';
 
 void main() {
   late Directory tempDir;
@@ -31,6 +32,139 @@ void main() {
     await Hive.close();
     await tempDir.delete(recursive: true);
   });
+
+  test(
+    'recall follows the original user and completed device attempt across restart',
+    () async {
+      final now = DateTime.utc(2025, 3, 5);
+      const scope = RecallScope(
+        userId: 'user',
+        deviceId: 'device',
+        threadId: 'other',
+        epoch: 'epoch',
+      );
+      const text = '我自己准备参加秋季摄影展。';
+      final user = ChatMessageRecord(
+        id: 'u',
+        threadId: 'chat',
+        role: ChatMessageRole.user,
+        content: text,
+        createdAt: now.subtract(const Duration(days: 5)),
+      );
+      final pending = ChatMessageRecord(
+        id: 'a',
+        threadId: 'chat',
+        role: ChatMessageRole.assistant,
+        content: '',
+        query: text,
+        createdAt: now,
+        aiRunRequestKey: 'attempt',
+        status: ChatMessageStatus.sending,
+      );
+      await repository.putThread(
+        ChatThread(id: 'chat', title: '', createdAt: now, updatedAt: now),
+      );
+      await repository.putMessage(user);
+      await repository.putMessage(pending);
+      final marked = (await repository.markAiRunClientToolsCreateStarted(
+        messageId: pending.id,
+        expectedRequestKey: 'attempt',
+        ownerUserId: 'user',
+        ownerDeviceId: 'device',
+        protocolVersion: 4,
+        clientToolsVersion: 1,
+        knowledgeMode: 'hybrid',
+        recall: const ChatRecall(epoch: 'epoch', questionId: 'u'),
+      ))!;
+      final answer = marked.copyWith(
+        content: 'An assistant suggestion.',
+        status: ChatMessageStatus.completed,
+        aiRunId: 'run',
+      );
+      final attached = marked.copyWith(aiRunId: 'run');
+      await repository.putMessage(attached);
+      expect(await repository.updateRecallAttempt(answer), isTrue);
+      expect(await repository.updateRecallAttempt(attached), isFalse);
+      expect(await repository.updateRecallAttempt(answer), isFalse);
+      await repository.putMessage(answer.retrying(aiRunRequestKey: 'new'));
+      expect(await repository.updateRecallAttempt(answer), isFalse);
+      final withLookup = attached.copyWith(
+        recall: const ChatRecall(
+          epoch: 'epoch',
+          questionId: 'u',
+          lookupArticleId: 'a',
+          sources: ['first'],
+        ),
+      );
+      await repository.putMessage(withLookup);
+      expect(
+        await repository.updateRecallAttempt(
+          answer.copyWith(
+            recall: withLookup.recall!.withCitations(['first', 'next']),
+          ),
+        ),
+        isTrue,
+      );
+      expect(repository.getMessage(answer.id)!.recall!.sources, [
+        'first',
+        'next',
+      ]);
+      await repository.putMessage(attached);
+      await repository.requestAiRunCancellation(
+        messageId: attached.id,
+        expectedRequestKey: 'attempt',
+      );
+      expect(await repository.updateRecallAttempt(answer), isFalse);
+      await repository.deleteMessage(attached.id);
+      expect(await repository.updateRecallAttempt(answer), isFalse);
+      expect(repository.getMessage(attached.id), isNull);
+      for (final ineligible in [
+        marked,
+        answer.copyWith(aiRunOwnerDeviceId: 'other'),
+        answer.copyWith(aiRunOwnerUserId: 'other'),
+        answer.copyWith(aiRunKnowledgeMode: 'only'),
+        answer.copyWith(status: ChatMessageStatus.failed),
+        answer.copyWith(status: ChatMessageStatus.interrupted),
+        answer.copyWith(query: 'unrelated'),
+        answer.copyWith(
+          recall: const ChatRecall(epoch: 'old', questionId: 'u'),
+        ),
+        answer.copyWith(webUrls: ['https://example.org']),
+        answer
+            .retrying(aiRunRequestKey: 'retry')
+            .copyWith(
+              content: 'Late answer.',
+              status: ChatMessageStatus.completed,
+              aiRunId: 'run',
+            ),
+      ]) {
+        await repository.putMessage(ineligible);
+        expect(scope.statements(repository, now), isEmpty);
+      }
+      await repository.putMessage(answer);
+      await Hive.close();
+      repository = HiveChatRepository();
+      await repository.init();
+      expect(
+        scope.statements(repository, now.subtract(const Duration(seconds: 1))),
+        isEmpty,
+      );
+      final statement = scope.statements(repository, now).single;
+      const recalled = ChatRecall(epoch: 'epoch', sources: ['run']);
+      expect(scope.restore(recalled, repository, const [], now)?.statements, [
+        statement,
+      ]);
+      expect(statement.text, text);
+      expect(statement.at, now);
+      await repository.putMessage(user.edited(content: '我改了计划。'));
+      expect(scope.stillValid(repository, statement, now), isFalse);
+      await repository.putMessage(user);
+      await repository.deleteThread(user.threadId);
+      expect(scope.statements(repository, now), isEmpty);
+      expect(scope.stillValid(repository, statement, now), isFalse);
+      expect(scope.restore(recalled, repository, const [], now), isNull);
+    },
+  );
 
   test('persists threads and returns messages in stable time order', () async {
     final createdAt = DateTime.utc(2026, 7, 30, 10);

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:developer' as developer;
 
 import 'package:flutter/widgets.dart';
@@ -11,11 +12,15 @@ import '../../data/services/agent_client_tool_store.dart';
 import '../../data/services/auth_service.dart';
 import '../../data/services/hosted_ai_capabilities.dart';
 import '../../data/services/hosted_agent_service.dart';
+import '../../data/services/personal_context.dart';
+import '../../data/services/recall_policy.dart';
 import '../providers/ai_providers.dart';
 import '../providers/article_providers.dart';
 import '../providers/auth_provider.dart';
 import '../providers/chat_providers.dart';
 import '../providers/folder_providers.dart';
+import '../providers/recall_preferences_provider.dart';
+import '../providers/sync_providers.dart';
 import '../../data/services/note_editor.dart';
 
 class AgentClientToolLifecycleCoordinator {
@@ -202,6 +207,8 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
 
     try {
       guard();
+      await ref.read(syncStateProvider).loadVaultAccess();
+      guard();
       final sessions = ref.read(chatSessionsProvider.notifier);
       // ChatScreen may be inside the foreground create window. Serializing
       // reconciliation per host avoids overlapping delayed GET backoffs; the
@@ -297,6 +304,7 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
             // that were not part of the first batch forever.
             try {
               await _reconcileMissingReceipt(
+                message: message,
                 hostBinding: binding,
                 runBinding: runBinding,
                 receipt: receipt,
@@ -310,6 +318,7 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
           } else {
             unawaited(
               _reconcileMissingReceipt(
+                    message: message,
                     hostBinding: binding,
                     runBinding: runBinding,
                     receipt: receipt,
@@ -350,6 +359,7 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
           if (!_inFlight.add(callKey)) continue;
           unawaited(
             _processCall(
+                  message: message,
                   hostBinding: binding,
                   runBinding: runBinding,
                   call: call,
@@ -394,7 +404,140 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
     }
   }
 
+  bool _permitted(AgentToolRunBinding binding, bool automatic) => ref
+      .read(syncStateProvider)
+      .permitsVaultAccess(binding.ownerUserId, automatic: automatic);
+
+  bool _canUseEvidence(ChatRecall? recall) =>
+      recall != null &&
+      recall.sources.isNotEmpty &&
+      _capabilities?.personalContextAvailable == true &&
+      (recall.epoch == null ||
+          recall.epoch == ref.read(recallPreferencesProvider)?.epoch);
+
+  Future<void> _submitReceipt(
+    ChatMessageRecord message,
+    AgentClientToolApi api,
+    AgentClientToolReceipt receipt,
+    AgentToolGenerationGuard guard,
+  ) async {
+    guard();
+    final store = ref.read(agentClientToolStoreProvider);
+    final args = receipt.tool == 'local_search'
+        ? jsonDecode(receipt.argumentsJson) as Map
+        : const {};
+    final lookup = args['published_title'] == true;
+    final recall = message.recall;
+    final protected = lookup || recall?.sources.isNotEmpty == true;
+    bool Function()? current;
+    final hasContent =
+        receipt.result?['status'] == 'ok' ||
+        receipt.result?['status'] == 'pending_review';
+    if (hasContent && !_permitted(receipt.binding, protected)) {
+      receipt = await store.withdrawEvidence(receipt);
+      guard();
+    } else if (protected && hasContent) {
+      if (recall?.epoch != null) {
+        await ref.read(recallPreferencesProvider.notifier).ready;
+        guard();
+      }
+      if (_canUseEvidence(recall) && ref.read(articlesProvider).isLoading) {
+        // A cold start is not a deletion. Let the next poll try again.
+        throw const _AgentToolGenerationChanged();
+      }
+      final binding = receipt.binding;
+      final scope = RecallScope(
+        userId: binding.ownerUserId,
+        deviceId: binding.ownerDeviceId,
+        threadId: message.threadId,
+        epoch: recall?.epoch,
+      );
+      final repo = ref.read(chatRepositoryProvider).valueOrNull;
+      final context = recall == null || repo == null || !_canUseEvidence(recall)
+          ? null
+          : scope.restore(
+              recall,
+              repo,
+              ref.read(articlesProvider).asData?.value ?? const [],
+              DateTime.now(),
+            );
+
+      // This covers later local_search/read_article receipts too. Replaying
+      // an old lease must never restore a changed or deleted article.
+      final references = <AgentArticleReference?>[];
+      final result = receipt.result!;
+      // Only published article receipts carry versioned article handles.
+      // Note receipts have their own schemas and can contain no handle at all.
+      final published =
+          receipt.tool == 'local_search' || receipt.tool == 'read_article';
+      if (context != null && published) {
+        for (final row in result['results'] ?? [result]) {
+          references.add(
+            await store.resolveArticleReference(
+              binding: binding,
+              articleRef: row['article_ref'],
+            ),
+          );
+          guard();
+        }
+      }
+      current = () {
+        final articles = ref.read(articlesProvider).asData?.value;
+        final attempt = repo?.getMessage(message.id);
+        if (!_permitted(binding, true) ||
+            context == null ||
+            repo == null ||
+            articles == null ||
+            !_canUseEvidence(recall) ||
+            attempt == null ||
+            !scope.owns(attempt) ||
+            attempt.aiRunId != binding.runId ||
+            attempt.status != ChatMessageStatus.sending ||
+            attempt.errorCode == 'hosted_cancel_requested' ||
+            !context.isCurrent(scope, repo, articles, DateTime.now())) {
+          return false;
+        }
+        if (lookup &&
+            (context.lookup?['revision'] != args['revision'] ||
+                context.lookup?['title'] != args['query'])) {
+          return false;
+        }
+        return references.every((reference) {
+          if (reference == null || reference.revision == null) return false;
+          final article = articles
+              .where((a) => a.id == reference.articleId)
+              .singleOrNull;
+          return article != null &&
+              allowsRecallEvidence(article, DateTime.now()) &&
+              reference.revision == articleRevision(article);
+        });
+      };
+      if (!current()) {
+        receipt = await store.withdrawEvidence(receipt);
+        guard();
+        current = null;
+      }
+    }
+    if (receipt.state != 'submitting') {
+      receipt = await store.markSubmitting(receipt);
+      guard();
+    }
+    await api.submitResult(
+      binding: receipt.binding,
+      receipt: receipt,
+      guard: () {
+        guard();
+        if (current?.call() == false ||
+            (receipt.result?['status'] == 'ok' &&
+                !_permitted(receipt.binding, protected))) {
+          throw const _AgentToolGenerationChanged();
+        }
+      },
+    );
+  }
+
   Future<void> _reconcileMissingReceipt({
+    required ChatMessageRecord message,
     required _HostBinding hostBinding,
     required AgentToolRunBinding runBinding,
     required AgentClientToolReceipt receipt,
@@ -443,15 +586,7 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
               (receipt.state != 'ready' && receipt.state != 'submitting')) {
             return;
           }
-          final submitting = receipt.state == 'submitting'
-              ? receipt
-              : await store.markSubmitting(receipt);
-          guard();
-          await api.submitResult(
-            binding: runBinding,
-            receipt: submitting,
-            guard: guard,
-          );
+          await _submitReceipt(message, api, receipt, guard);
           guard();
           await store.acknowledgeReceipt(
             binding: runBinding,
@@ -494,6 +629,7 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
   }
 
   Future<void> _processCall({
+    required ChatMessageRecord message,
     required _HostBinding hostBinding,
     required AgentToolRunBinding runBinding,
     required AgentClientToolCall call,
@@ -581,6 +717,22 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
       }
 
       if (receipt.result == null) {
+        final recall = message.recall;
+        final personalContext =
+            recall?.sources.isNotEmpty == true ||
+            activeCall.arguments['published_title'] == true;
+        if (personalContext && recall?.epoch != null) {
+          await ref.read(recallPreferencesProvider.notifier).ready;
+          guard();
+        }
+        // A pending call can outlive consent. Complete the lease with an
+        // empty result without passing the vault to retrieval in that case.
+        final permitted =
+            _permitted(runBinding, personalContext) &&
+            (!personalContext || _canUseEvidence(recall));
+        final noteTool =
+            activeCall.tool != 'local_search' &&
+            activeCall.tool != 'read_article';
         final retrieval = ref.read(retrievalServiceProvider);
         if (retrieval == null) return;
         final articlesState = ref.read(articlesProvider);
@@ -589,9 +741,12 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
           retrieval: retrieval,
           store: store,
         );
-        final articles = articlesState.requireValue;
         guard();
-        final editor = capabilities.noteEditorAvailable
+        final editor =
+            permitted &&
+                capabilities.noteEditorAvailable &&
+                (!personalContext ||
+                    (noteTool && capabilities.combinedContextNoteTools))
             ? await NoteEditor.open(runBinding)
             : null;
         guard();
@@ -599,30 +754,35 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
             ? ref.read(foldersProvider)
             : null;
         if (folders != null && folders.isLoading) return;
-        final result = await executor.execute(
-          editor: editor,
-          folders: folders?.valueOrNull ?? const [],
-          binding: runBinding,
-          call: activeCall,
-          articles: articles,
-          capabilities: capabilities,
-          guard: guard,
-        );
-        guard();
-        receipt = await store.recordResultReady(
-          receipt: receipt,
-          result: result,
-        );
+        if (!permitted) {
+          receipt = await store.withdrawEvidence(receipt);
+        } else {
+          final result = await executor.execute(
+            personalContext: personalContext,
+            editor: editor,
+            folders: folders?.valueOrNull ?? const [],
+            binding: runBinding,
+            call: activeCall,
+            articles: articlesState.requireValue,
+            capabilities: capabilities,
+            guard: () {
+              guard();
+              if (!_permitted(runBinding, personalContext) ||
+                  (personalContext && !_canUseEvidence(recall))) {
+                throw const _AgentToolGenerationChanged();
+              }
+            },
+          );
+          guard();
+          receipt = await store.recordResultReady(
+            receipt: receipt,
+            result: result,
+          );
+        }
         guard();
       }
 
-      receipt = await store.markSubmitting(receipt);
-      guard();
-      await api.submitResult(
-        binding: runBinding,
-        receipt: receipt,
-        guard: guard,
-      );
+      await _submitReceipt(message, api, receipt, guard);
       guard();
       await store.acknowledgeReceipt(binding: runBinding, callId: call.callId);
       _awaitingPendingReclaim.remove(callKey);
@@ -680,9 +840,9 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
   }
 
   void _guard(int generation, _HostBinding expected) {
+    if (!mounted) throw const _AgentToolGenerationChanged();
     final current = ref.read(currentSessionProvider);
-    if (!mounted ||
-        generation != _generation ||
+    if (generation != _generation ||
         _binding?.generationKey != expected.generationKey ||
         current == null ||
         current.user.id != expected.userId ||

@@ -59,6 +59,16 @@ class ChatToolLog {
       _encoded ??= List.unmodifiable(_calls.map((call) => call.encode()));
 
   bool record(HostedAgentEvent event) {
+    // The device receipt finishes a search even if it found nothing. An
+    // automatic preflight has no model-issued tool.call.started event.
+    if (event.type == 'client_tool.completed') {
+      final tool = event.data['tool'];
+      final id = _text(event.data['callId']);
+      if (id == null || (tool != 'local_search' && tool != 'read_article')) {
+        return false;
+      }
+      return _put({'tool': tool, 'callId': id}, ChatToolState.completed);
+    }
     final state = switch (event.type) {
       'tool.call.started' => ChatToolState.started,
       'tool.call.completed' => ChatToolState.completed,

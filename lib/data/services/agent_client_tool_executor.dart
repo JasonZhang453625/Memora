@@ -9,6 +9,7 @@ import 'agent_client_tool_api.dart';
 import 'agent_client_tool_store.dart';
 import 'hosted_ai_capabilities.dart';
 import 'rag_context_builder.dart';
+import 'recall_policy.dart';
 import 'retrieval_service.dart';
 
 class AgentClientToolBudgetExhausted implements Exception {
@@ -45,9 +46,18 @@ class AgentClientToolExecutor {
     required List<Article> articles,
     required HostedAgentClientToolsCapabilities capabilities,
     AgentToolGenerationGuard? guard,
+    bool personalContext = false,
     NoteEditor? editor,
     List<Folder> folders = const [],
   }) async {
+    // A suggestion cannot grant editor access. Even with a run-bound grant,
+    // search stays published-only; note tools use their own authorization.
+    if (personalContext &&
+        (!capabilities.combinedContextNoteTools ||
+            call.tool == 'local_search' ||
+            call.tool == 'read_article')) {
+      editor = null;
+    }
     if (call.tool == 'list_notes' && !capabilities.noteListingAvailable) {
       throw const FormatException('Note listing unavailable.');
     }
@@ -79,6 +89,31 @@ class AgentClientToolExecutor {
           capabilities.readArticle.maxResultTokens,
           localMaxReadResultTokens,
         ),
+      );
+    }
+    // A preselected title is never a note search, even if the editor is open.
+    if (call.tool == 'local_search' &&
+        call.arguments['published_title'] == true) {
+      if (!capabilities.personalContextAvailable) {
+        throw const FormatException('Personal context unavailable.');
+      }
+      final title = call.arguments['query'] as String;
+      final article = resolveRecallArticle(
+        articles,
+        title,
+        call.arguments['revision'] as String,
+        DateTime.now(),
+      );
+      return _localSearch(
+        binding: binding,
+        query: title,
+        articles: article == null || _safeTitle(article) != title
+            ? []
+            : [article],
+        bindRevision: true,
+        limits: capabilities.localSearch,
+        remainingResultBytes: call.remainingResultBytes,
+        guard: guard,
       );
     }
     if (call.tool == 'local_search' &&
@@ -151,14 +186,22 @@ class AgentClientToolExecutor {
         return response;
       }
     }
+    // The model may issue further searches from a private user statement.
+    // Keep those requests within the same scope as the initial lookup.
+    final now = DateTime.now();
     final eligible = articles
-        .where((article) => article.hasPublishedMemory)
+        .where(
+          (article) => personalContext
+              ? allowsArticle(article, now)
+              : article.hasPublishedMemory,
+        )
         .toList(growable: false);
     return switch (call.tool) {
       'local_search' => _localSearch(
         binding: binding,
         query: call.arguments['query'] as String,
         articles: eligible,
+        bindRevision: personalContext,
         limits: capabilities.localSearch,
         remainingResultBytes: call.remainingResultBytes,
         guard: guard,
@@ -167,6 +210,7 @@ class AgentClientToolExecutor {
         binding: binding,
         articleRef: call.arguments['article_ref'] as String,
         articles: eligible,
+        requireRevision: personalContext,
         limits: capabilities.readArticle,
         remainingResultBytes: call.remainingResultBytes,
         guard: guard,
@@ -179,6 +223,7 @@ class AgentClientToolExecutor {
     required AgentToolRunBinding binding,
     required String query,
     required List<Article> articles,
+    required bool bindRevision,
     required HostedAgentLocalSearchLimits limits,
     required int remainingResultBytes,
     required AgentToolGenerationGuard? guard,
@@ -210,12 +255,16 @@ class AgentClientToolExecutor {
     var truncated = ranked.length > maxResults;
     for (final rankedArticle in ranked.take(maxResults)) {
       final article = rankedArticle.article;
+      if (bindRevision && !allowsRecallEvidence(article, DateTime.now())) {
+        continue;
+      }
       final title = _safeTitle(article);
       guard?.call();
       final reference = await _store.createArticleReference(
         binding: binding,
         articleId: article.id,
         title: title,
+        revision: bindRevision ? articleRevision(article) : null,
       );
       guard?.call();
       final snippets = <Map<String, dynamic>>[];
@@ -272,6 +321,7 @@ class AgentClientToolExecutor {
     required AgentToolRunBinding binding,
     required String articleRef,
     required List<Article> articles,
+    required bool requireRevision,
     required HostedAgentClientToolResultLimits limits,
     required int remainingResultBytes,
     required AgentToolGenerationGuard? guard,
@@ -301,7 +351,11 @@ class AgentClientToolExecutor {
     final article = reference == null
         ? null
         : articles.where((item) => item.id == reference.articleId).firstOrNull;
-    if (article == null) {
+    if (article == null ||
+        (requireRevision && reference?.revision == null) ||
+        (reference?.revision != null &&
+            (!allowsRecallEvidence(article, DateTime.now()) ||
+                reference!.revision != articleRevision(article)))) {
       return notFound();
     }
 

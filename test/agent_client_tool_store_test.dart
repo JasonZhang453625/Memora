@@ -2,7 +2,11 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
+import 'package:memora/data/models/passage.dart';
+import 'package:memora/data/models/source_platform.dart';
 import 'package:memora/data/services/agent_client_tool_store.dart';
+import 'package:memora/data/services/agent_client_tool_api.dart';
+import 'package:memora/data/services/recall_policy.dart';
 
 void main() {
   late Directory directory;
@@ -30,8 +34,16 @@ void main() {
       binding: binding,
       articleId: 'real-article-id',
       title: 'Safe title',
+      revision: 'original',
     );
     expect(created.articleRef, matches(AgentClientToolStore.articleRefPattern));
+    expect(
+      (await store.resolveArticleReference(
+        binding: binding,
+        articleRef: created.articleRef,
+      ))?.revision,
+      'original',
+    );
     expect(
       (await store.resolveArticleReference(
         binding: binding,
@@ -51,6 +63,39 @@ void main() {
       isNull,
     );
   });
+
+  test(
+    'revoking a cached note receipt submits a valid denial with a new key',
+    () async {
+      final claim = await store.beginClaimIntent(
+        binding: binding,
+        callId: 'read',
+        tool: 'read_note',
+        arguments: {
+          'article_ref': 'ar_abcdefghijklmnopqrstuvwxyz123456',
+          'field': 'text',
+        },
+      );
+      final claimed = await store.recordClaim(
+        receipt: claim,
+        claimToken: '11111111-1111-4111-8111-111111111111',
+        leaseEpoch: '1',
+      );
+      final ready = await store.recordResultReady(
+        receipt: claimed,
+        result: {'status': 'ok', 'text': 'old content'},
+      );
+      final safe = await store.withdrawEvidence(ready);
+      expect(safe.resultReceiptKey, isNot(ready.resultReceiptKey));
+      expect(safe.result!['status'], 'denied');
+      expect(safe.result!.containsKey('text'), isFalse);
+      validateAgentClientToolResult(
+        tool: safe.tool,
+        argumentsJson: safe.argumentsJson,
+        result: safe.result!,
+      );
+    },
+  );
 
   test('claim intent is durable and canonical across response loss', () async {
     final first = await store.beginClaimIntent(
@@ -187,25 +232,54 @@ void main() {
   test(
     'citation mapping validates local existence and deleteRun erases data',
     () async {
+      final article = Article(
+        id: 'article-1',
+        source: SourcePlatform.web,
+        title: 'One',
+        summary: 'Evidence',
+        url: 'https://example.org/article',
+      );
       final reference = await store.createArticleReference(
         binding: binding,
         articleId: 'article-1',
         title: 'One',
       );
-      final cited = await store.resolveCitedArticleIds(
+      final cited = await store.resolveCitedArticles(
         binding: binding,
         answer: 'Evidence [1], but not [2].',
         localSources: [(id: '1', articleRef: reference.articleRef)],
-        existingArticleIds: {'article-1'},
+        getArticle: (_) => article,
       );
-      expect(cited, ['article-1']);
+      expect(cited, {'article-1': null});
       expect(
-        await store.resolveCitedArticleIds(
+        await store.resolveCitedArticles(
           binding: binding,
           answer: '[1]',
           localSources: [(id: '1', articleRef: reference.articleRef)],
-          existingArticleIds: const {},
+          getArticle: (_) => null,
         ),
+        isEmpty,
+      );
+
+      final versioned = article.copyWith(id: 'article-2');
+      final recalled = await store.createArticleReference(
+        binding: binding,
+        articleId: versioned.id,
+        title: versioned.title,
+        revision: articleRevision(versioned),
+      );
+      Future<Map<String, String?>> resolve(Article current) =>
+          store.resolveCitedArticles(
+            binding: binding,
+            answer: 'Evidence [1].',
+            localSources: [(id: '1', articleRef: recalled.articleRef)],
+            getArticle: (_) => current,
+          );
+      expect(await resolve(versioned), {
+        versioned.id: articleRevision(versioned),
+      });
+      expect(
+        await resolve(versioned.copyWith(summary: 'Replacement')),
         isEmpty,
       );
 

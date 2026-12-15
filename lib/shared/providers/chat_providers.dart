@@ -339,6 +339,11 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
     return recovered;
   }
 
+  Iterable<ChatMessageRecord> get _visibleMessages =>
+      _repo is ClientToolChatRepository
+      ? (_repo as ClientToolChatRepository).visibleMessages
+      : _repo.getThreads().expand((thread) => _repo.getMessages(thread.id));
+
   /// Returns hosted generations that can be resumed after a process restart.
   ///
   /// A local BYOK request has no server task to reconnect to, so only records
@@ -348,20 +353,15 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
     String? ownerDeviceId,
   }) async {
     await _ensureLoaded();
-    final pending = <ChatMessageRecord>[];
-    for (final thread in _repo.getThreads()) {
-      pending.addAll(
-        _repo
-            .getMessages(thread.id)
-            .where(
-              (message) =>
-                  message.role == ChatMessageRole.assistant &&
-                  message.status == ChatMessageStatus.sending &&
-                  message.aiRunId != null &&
-                  message.errorCode != 'hosted_cancel_requested',
-            ),
-      );
-    }
+    final pending = _visibleMessages
+        .where(
+          (message) =>
+              message.role == ChatMessageRole.assistant &&
+              message.status == ChatMessageStatus.sending &&
+              message.aiRunId != null &&
+              message.errorCode != 'hosted_cancel_requested',
+        )
+        .toList();
     if (!pending.any((message) => message.aiRunOwnerUserId != null)) {
       return List.unmodifiable(pending);
     }
@@ -392,20 +392,14 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
   /// deleted/stopped runs can be revoked after a process restart.
   Future<List<ChatMessageRecord>> clientToolAttempts() async {
     await _ensureLoaded();
-    final attempts = <ChatMessageRecord>[];
-    for (final thread in _repo.getThreads()) {
-      attempts.addAll(
-        _repo
-            .getMessages(thread.id)
-            .where(
-              (message) =>
-                  message.role == ChatMessageRole.assistant &&
-                  message.aiRunId?.trim().isNotEmpty == true &&
-                  message.usesDeviceClientTools,
-            ),
-      );
-    }
-    return List.unmodifiable(attempts);
+    return List.unmodifiable(
+      _visibleMessages.where(
+        (message) =>
+            message.role == ChatMessageRole.assistant &&
+            message.aiRunId?.trim().isNotEmpty == true &&
+            message.usesDeviceClientTools,
+      ),
+    );
   }
 
   /// Resolves creates whose server response may have been lost after the
@@ -416,12 +410,7 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
     String? ownerDeviceId,
   }) async {
     await _ensureLoaded();
-    final ambiguous = <ChatMessageRecord>[];
-    for (final thread in _repo.getThreads()) {
-      ambiguous.addAll(
-        _repo.getMessages(thread.id).where(_isAmbiguousHostedCreate),
-      );
-    }
+    final ambiguous = _visibleMessages.where(_isAmbiguousHostedCreate).toList();
     if (ambiguous.isEmpty) return false;
     if (ownerUserId == null || ownerUserId.trim().isEmpty) return false;
     final expectedOwnerUserId = ownerUserId.trim();
@@ -644,6 +633,7 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
     required int protocolVersion,
     required int clientToolsVersion,
     required String knowledgeMode,
+    ChatRecall? recall,
   }) async {
     await _ensureLoaded();
     if (_repo is! ClientToolChatRepository) return null;
@@ -659,6 +649,7 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
             protocolVersion: protocolVersion,
             clientToolsVersion: clientToolsVersion,
             knowledgeMode: knowledgeMode,
+            recall: recall,
           );
       if (updated == null) {
         _activeServerRunCreates.remove(identity);
@@ -1201,7 +1192,13 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
     await _ensureLoaded();
     if (_repo.getThread(updated.threadId) == null) return;
     try {
-      await _repo.putMessage(updated);
+      if (updated.recall != null && _repo is ClientToolChatRepository) {
+        final saved = await (_repo as ClientToolChatRepository)
+            .updateRecallAttempt(updated);
+        if (!saved) return;
+      } else {
+        await _repo.putMessage(updated);
+      }
     } on StateError {
       if (_repo.getThread(updated.threadId) == null) return;
       rethrow;
