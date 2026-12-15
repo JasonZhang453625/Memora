@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:memora/data/models/memory_document.dart';
 import 'package:memora/data/models/passage.dart';
 import 'package:memora/data/models/source_platform.dart';
+import 'package:memora/data/services/attachment_store.dart';
 import 'package:memora/shared/providers/settings_providers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -23,18 +24,33 @@ void main() {
         (call) async => root!.path,
       );
       final file = File('${root!.path}/article.md');
-      await tester.runAsync(() => file.writeAsString('# 本地原件'));
       addTearDown(() async {
-        await file.delete();
-        await root.delete();
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          channel,
+          null,
+        );
+        await root.delete(recursive: true);
+      });
+      final storedPath = await tester.runAsync(() async {
+        await file.writeAsString('# 本地原件');
+        final store = AttachmentStore();
+        // Existing files outside the vault's attachments are not readable.
+        expect(await store.resolve('article.md'), isNull);
+        expect(await store.resolve(file.path), isNull);
+        final path = await store.saveForArticle(
+          articleId: 'local-text',
+          sourcePath: file.path,
+        );
+        await file.rename('${root.path}/expired.md');
+        return path;
       });
       final article = Article(
         id: 'local-text',
-        url: 'file:///expired.md',
+        url: file.uri.toString(),
         title: '文件',
         source: SourcePlatform.local,
         localMimeType: 'text/markdown',
-        localFilePath: 'article.md',
+        localFilePath: storedPath!,
         memory: MemoryDocument.fullText(body: '存档正文'),
         isFullText: true,
       );
