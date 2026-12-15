@@ -1,4 +1,5 @@
 import 'account_vault.dart';
+import 'dart:math' as math;
 import 'package:hive_flutter/hive_flutter.dart';
 
 import '../models/filter_group.dart';
@@ -144,6 +145,9 @@ class SyncApplyService {
         collection: collection,
         itemId: itemId,
       );
+      final conflictRecords = localRecords
+          .where((record) => record.status == SyncOutboxStatus.conflict)
+          .toList(growable: false);
       final uploadableRecords = localRecords
           .where((record) => record.status != SyncOutboxStatus.conflict)
           .toList(growable: false);
@@ -194,6 +198,52 @@ class SyncApplyService {
           deleted: op == SyncOperation.delete.name,
           deviceId: deviceId,
         );
+        continue;
+      }
+
+      if (conflictRecords.isNotEmpty) {
+        // Keep the user's local conflicted state intact while updating the
+        // conflict record and shadow to the latest remote revision.
+        final existingConflict = conflictRecords.last;
+        await _storeShadowIfNewer(
+          accountId: accountId,
+          collection: collection,
+          itemId: itemId,
+          entityRevision: entityRevision,
+          serverSeq: _intValue(event['serverSeq']),
+          payload: payload,
+          deleted: op == SyncOperation.delete.name,
+          deviceId: deviceId,
+        );
+        if (accountId != null && hasExplicitEntityRevision) {
+          final merged =
+              op != SyncOperation.delete.name &&
+                  existingConflict.operation != SyncOperation.delete &&
+                  existingConflict.payload != null &&
+                  payload != null
+              ? mergeSyncPayloads(
+                  collection: collection,
+                  base: existingConflict.basePayload ?? const <String, dynamic>{},
+                  local: existingConflict.payload!,
+                  remote: payload,
+                )
+              : null;
+          await _recordConflict(
+            accountId: accountId,
+            collection: collection,
+            itemId: itemId,
+            entityRevision: entityRevision,
+            serverSeq: _intValue(event['serverSeq']),
+            deviceId: deviceId,
+            remotePayload: payload,
+            remoteDeleted: op == SyncOperation.delete.name,
+            localMutation: existingConflict,
+            conflictPaths: merged != null && merged.hasConflicts
+                ? merged.conflictPaths
+                : const [r'$'],
+          );
+        }
+        skippedConflicts++;
         continue;
       }
 
@@ -256,7 +306,8 @@ class SyncApplyService {
         localMutation.payload != null &&
         payload != null;
     if (canMerge) {
-      final merge = threeWayMerge(
+      final merge = mergeSyncPayloads(
+        collection: collection,
         base: localMutation.basePayload ?? const <String, dynamic>{},
         local: localMutation.payload!,
         remote: payload,
@@ -394,6 +445,12 @@ class SyncApplyService {
     return int.tryParse(value?.toString() ?? '') ?? 0;
   }
 
+  int? _minNonNull(int? a, int? b) {
+    if (a == null) return b;
+    if (b == null) return a;
+    return math.min(a, b);
+  }
+
   Future<void> applyResolvedPayload({
     required String collection,
     required String itemId,
@@ -525,8 +582,20 @@ class SyncApplyService {
         return;
       case SyncCollections.appSettings:
         final box = await _vault.openBox<AppSettings>(_settingsBoxName);
-        final incoming = AppSettings.fromJson(payload).copyWith(
-          cloudSyncEnabled: box.get(_settingsKey)?.cloudSyncEnabled ?? false,
+        final current = box.get(_settingsKey);
+        final parsed = AppSettings.fromJson(payload);
+        final mergedFirstLaunch = _minNonNull(
+          current?.firstLaunchMs,
+          parsed.firstLaunchMs,
+        );
+        final incoming = parsed.copyWith(
+          cloudSyncEnabled: current?.cloudSyncEnabled ?? false,
+          localDisplayName: current?.localDisplayName ?? '',
+          firstLaunchMs: mergedFirstLaunch,
+          totalTokensUsed: math.max(
+            current?.totalTokensUsed ?? 0,
+            parsed.totalTokensUsed,
+          ),
         );
         await box.put(_settingsKey, incoming);
         return;

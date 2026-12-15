@@ -65,4 +65,28 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byType(AccountAvatar), findsNWidgets(kAvatarPresets.length));
   });
+
+  testWidgets('default and unknown avatar ids render Memora logo', (
+    tester,
+  ) async {
+    expect(File('assets/branding/memora_logo.png').existsSync(), isTrue);
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: Row(
+              children: [
+                AccountAvatar(size: 64, previewId: kDefaultAvatarId),
+                AccountAvatar(size: 48, previewId: 'unknown-preset'),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(MemoraDefaultAvatar), findsNWidgets(2));
+    expect(find.byType(AvatarPresetImage), findsNothing);
+  });
 }

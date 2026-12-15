@@ -192,6 +192,52 @@ void main() {
     expect(result.skippedConflicts, 1);
     expect(articleBox.get('article-2')?.title, 'Local title');
   });
+
+  test(
+    'app_settings sync applies avatarId and preferences while keeping device-local fields and monotonic stats',
+    () async {
+      final box = await Hive.openBox<AppSettings>('app_settings');
+      await box.put(
+        'settings',
+        AppSettings(
+          cloudSyncEnabled: true,
+          localDisplayName: 'Local Guest',
+          firstLaunchMs: 1000,
+          totalTokensUsed: 500,
+          avatarId: '',
+        ),
+      );
+
+      final remote = AppSettings(
+        cloudSyncEnabled: false,
+        localDisplayName: 'Remote Guest',
+        firstLaunchMs: 2000,
+        totalTokensUsed: 300,
+        avatarId: 'fox',
+        themeModeIndex: 2,
+        fontSize: 16,
+      );
+
+      final result = await applier.applyEvents([
+        _plainEvent(
+          collection: SyncCollections.appSettings,
+          itemId: 'settings',
+          payload: remote.toJson(),
+          accountId: 'user-1',
+        ),
+      ], accountId: 'user-1');
+      expect(result.applied, 1);
+
+      final saved = box.get('settings')!;
+      expect(saved.avatarId, 'fox');
+      expect(saved.themeModeIndex, 2);
+      expect(saved.fontSize, 16);
+      expect(saved.cloudSyncEnabled, isTrue);
+      expect(saved.localDisplayName, 'Local Guest');
+      expect(saved.firstLaunchMs, 1000);
+      expect(saved.totalTokensUsed, 500);
+    },
+  );
 }
 
 Map<String, dynamic> _plainEvent({

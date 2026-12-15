@@ -3,7 +3,10 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../../config/backend_config.dart';
+import '../repositories/chat_repository.dart';
+import 'account_vault.dart';
 import 'auth_service.dart';
+import 'long_term_memory.dart';
 import 'sync_apply_service.dart';
 import 'sync_conflict_service.dart';
 import 'sync_outbox_service.dart';
@@ -54,6 +57,9 @@ class SyncService {
   final SyncShadowService shadow;
   final SyncConflictService conflicts;
   final http.Client _client;
+  final _vault = AccountVault.current;
+  bool _memorySupported = false;
+  (String, String)? _activeOwner;
 
   Future<SyncResult>? _activeSync;
   bool get chatSupported => _chatSupported;
@@ -72,8 +78,18 @@ class SyncService {
 
   /// Runs one serialized sync job and drains every currently pending page.
   Future<SyncResult> sync(AuthSession session) async {
+    final owner = (session.user.id, session.device.id);
+    if (session.device.userId != owner.$1 ||
+        !_vault.permits(owner.$1) ||
+        !identical(_vault, AccountVault.current)) {
+      throw const SyncAccountMismatchException();
+    }
     final active = _activeSync;
-    if (active != null) return active;
+    if (active != null) {
+      if (_activeOwner != owner) throw const SyncAccountMismatchException();
+      return active;
+    }
+    _activeOwner = owner;
 
     final operation = _syncAll(session);
     _activeSync = operation;
@@ -87,7 +103,74 @@ class SyncService {
   Future<SyncResult> _syncAll(AuthSession session) async {
     final pushed = await pushAllPending(session);
     final pulled = await pullAll(session);
-    return pushed.combine(pulled);
+    final ordinary = pushed.combine(pulled);
+    if (!_memorySupported) return ordinary;
+    final exchanged = await _exchangeMemory(session, ordinary.cursor);
+    await state.markCompleted(session.user.id);
+    return ordinary.combine(exchanged);
+  }
+
+  Future<SyncResult> _exchangeMemory(AuthSession session, int cursor) async {
+    final account = session.user.id;
+    void check() {
+      if (!identical(_vault, AccountVault.current) ||
+          session.device.userId != account ||
+          !state.permitsVaultAccess(account, automatic: true)) {
+        throw const SyncAccountMismatchException();
+      }
+    }
+
+    await state.ensureVaultOwner(account);
+    check();
+    final memory = await LongTermMemory.open(account);
+    check();
+    HiveChatRepository? chats;
+    if (_vault.isBoxOpen(HiveChatRepository.messagesBoxName) ||
+        await _vault.boxExists(HiveChatRepository.messagesBoxName)) {
+      chats = HiveChatRepository(vault: _vault);
+      await chats.init();
+    }
+    check();
+    var pushed = 0, applied = 0, pendingConflicts = 0;
+    while (true) {
+      final batch = await memory.prepareMemorySync();
+      check();
+      final response = await _client
+          .post(
+            BackendConfig.uri('/sync/memory'),
+            headers: _headers(session, json: true),
+            body: jsonEncode({
+              'protocolVersion': SyncProtocol.protocolVersion,
+              'personalMemoryVersion': 1,
+              'deviceId': session.device.id,
+              'accountId': account,
+              'cursor': batch.cursor.toString(),
+              'events': batch.events,
+            }),
+          )
+          .timeout(const Duration(seconds: 30));
+      check();
+      _throwIfFailed(response);
+      final result = await memory.acceptMemorySync(
+        batch,
+        _decodeObject(response),
+        device: session.device.id,
+        repository: chats,
+      );
+      check();
+      pushed += result.pushed;
+      applied += result.applied;
+      pendingConflicts = result.conflicts;
+      if (!result.more) break;
+    }
+    return SyncResult(
+      pushed: pushed,
+      pulled: applied,
+      applied: applied,
+      appliedCollections: {if (applied > 0) SyncCollections.personalMemories},
+      conflicts: pendingConflicts,
+      cursor: cursor,
+    );
   }
 
   Future<SyncResult> pushAllPending(
@@ -321,7 +404,8 @@ class SyncService {
         !remoteDeleted &&
         record.payload != null &&
         remotePayload != null) {
-      final merged = threeWayMerge(
+      final merged = mergeSyncPayloads(
+        collection: record.collection,
         base: record.basePayload ?? const <String, dynamic>{},
         local: record.payload!,
         remote: remotePayload,
@@ -353,7 +437,8 @@ class SyncService {
     }
 
     final merge = record.payload != null && remotePayload != null
-        ? threeWayMerge(
+        ? mergeSyncPayloads(
+            collection: record.collection,
             base: record.basePayload ?? const <String, dynamic>{},
             local: record.payload!,
             remote: remotePayload,
@@ -413,6 +498,8 @@ class SyncService {
     _throwIfFailed(response);
 
     final decoded = _decodeObject(response);
+    _memorySupported = decoded['personalMemoryVersion'] == 1;
+    outbox.setMemorySupported(_memorySupported);
     final nextCursor = _extractCursor(decoded) ?? cursor;
     final events = _extractEvents(decoded);
     if (nextCursor < cursor || (events.isNotEmpty && nextCursor == cursor)) {
@@ -425,7 +512,7 @@ class SyncService {
       localDeviceId: session.device.id,
       accountId: accountId,
     );
-    await state.setCursor(accountId, nextCursor);
+    await state.setCursor(accountId, nextCursor, completed: !_memorySupported);
 
     return SyncResult(
       pushed: 0,
@@ -476,7 +563,9 @@ class SyncService {
         cursor: cursor,
         chatOnly: chatOnly,
       );
+      _memorySupported = decoded['personalMemoryVersion'] == 1;
       _chatSupported = decoded['chatHistoryVersion'] == 1;
+      outbox.setMemorySupported(_memorySupported);
       outbox.setChatSupported(_chatSupported);
       if (chatOnly && !_chatSupported) break;
       final events = _extractEvents(decoded)
@@ -514,7 +603,13 @@ class SyncService {
     }
 
     // An upgrade scan must not skip unrelated incremental changes.
-    if (!chatOnly) await state.setCursor(accountId, snapshotCursor);
+    if (!chatOnly) {
+      await state.setCursor(
+        accountId,
+        snapshotCursor,
+        completed: !_memorySupported,
+      );
+    }
     return result;
   }
 

@@ -1,11 +1,21 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:memora/data/models/settings.dart';
 
 void main() {
-  test('auto sync is a local choice for each account and device', () {
-    final settings = AppSettings(cloudSyncEnabled: true);
-    expect(settings.toSyncJson().containsKey('cloudSyncEnabled'), isFalse);
+  test('auto sync and localDisplayName stay per-device while avatarId syncs', () {
+    final settings = AppSettings(
+      cloudSyncEnabled: true,
+      localDisplayName: '访客昵称',
+      avatarId: 'cat',
+    );
+    final syncJson = settings.toSyncJson();
+    expect(syncJson.containsKey('cloudSyncEnabled'), isFalse);
+    expect(syncJson.containsKey('localDisplayName'), isFalse);
+    expect(syncJson['avatarId'], 'cat');
     expect(settings.toJson()['cloudSyncEnabled'], isTrue);
+    expect(settings.toJson()['localDisplayName'], '访客昵称');
+    expect(settings.toBackupJson()['localDisplayName'], '访客昵称');
     expect(AppSettings().cloudSyncEnabled, isFalse);
   });
 
@@ -66,8 +76,16 @@ void main() {
     expect(settings.hostedVisionModel, AppSettings.defaultHostedVisionModel);
   });
 
-  test('default fontSize is 12.0 for new and missing settings', () {
-    expect(AppSettings().fontSize, 12.0);
-    expect(AppSettings.fromJson(const {}).fontSize, 12.0);
+  test('default fontSize is 12.0 and theme/language follow system', () {
+    final fresh = AppSettings();
+    final emptyJson = AppSettings.fromJson(const {});
+    expect(fresh.fontSize, 12.0);
+    expect(fresh.themeModeIndex, 0);
+    expect(fresh.themeMode, ThemeMode.system);
+    expect(fresh.languageIndex, 0);
+    expect(emptyJson.fontSize, 12.0);
+    expect(emptyJson.themeModeIndex, 0);
+    expect(emptyJson.themeMode, ThemeMode.system);
+    expect(emptyJson.languageIndex, 0);
   });
 }

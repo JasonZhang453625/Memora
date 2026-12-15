@@ -1625,7 +1625,7 @@ void main() {
     );
   });
 
-  testWidgets('chat history list stays clipped at its top boundary', (
+  testWidgets('chat history bounces back at both edges under a fixed header', (
     tester,
   ) async {
     final now = DateTime.utc(2026, 8, 9);
@@ -1644,13 +1644,43 @@ void main() {
 
     final list = find.byKey(const ValueKey('chat-thread-list'));
     final first = find.byKey(const ValueKey('chat-thread-overflow-0'));
-    await tester.drag(list, const Offset(0, 220));
-    await tester.pumpAndSettle();
-
-    expect(
-      tester.getTopLeft(first).dy,
-      greaterThanOrEqualTo(tester.getTopLeft(list).dy),
+    final header = find.byKey(const ValueKey('chat-new-thread-button'));
+    final headerTop = tester.getTopLeft(header).dy;
+    final scrollable = find.descendant(
+      of: list,
+      matching: find.byType(Scrollable),
     );
+    final position = tester.state<ScrollableState>(scrollable).position;
+    expect(position.maxScrollExtent, greaterThan(0));
+    final title = find.descendant(of: first, matching: find.text('Chat 0'));
+    expect(tester.widget<Text>(title).style?.fontSize, 16);
+
+    for (final atTop in [true, false]) {
+      if (!atTop) {
+        position.jumpTo(position.maxScrollExtent);
+        await tester.pumpAndSettle();
+      }
+      final gesture = await tester.startGesture(tester.getCenter(list));
+      final step = Offset(0, atTop ? 60 : -60);
+      await gesture.moveBy(step);
+      await tester.pump();
+      await gesture.moveBy(step);
+      await tester.pump();
+      expect(position.outOfRange, isTrue);
+      expect(tester.getTopLeft(header).dy, closeTo(headerTop, 0.01));
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(
+        position.pixels,
+        atTop ? position.minScrollExtent : position.maxScrollExtent,
+      );
+      if (atTop) {
+        expect(
+          tester.getTopLeft(first).dy,
+          greaterThanOrEqualTo(tester.getTopLeft(list).dy),
+        );
+      }
+    }
   });
 
   testWidgets('assistant answer shows a save button and saving adds a memory', (

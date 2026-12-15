@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/services/sync_conflict_service.dart';
+import '../../data/services/sync_outbox_service.dart';
 import '../../shared/providers/article_providers.dart';
 import '../../shared/providers/chat_providers.dart';
 import '../../shared/providers/filter_providers.dart';
@@ -59,7 +60,11 @@ class SyncConflictsScreen extends ConsumerWidget {
         ref.invalidate(filterGroupsProvider);
         return;
       case 'app_settings':
-        ref.invalidate(settingsProvider);
+        if (ref.exists(settingsProvider)) {
+          ref.read(settingsProvider.notifier).refresh();
+        } else {
+          ref.invalidate(settingsProvider);
+        }
         return;
     }
   }
@@ -96,10 +101,16 @@ class _ConflictCardState extends ConsumerState<_ConflictCard> {
         children: [
           Text(title, style: theme.textTheme.titleMedium),
           const SizedBox(height: 6),
-          Text(
-            '${conflict.collection} · ${conflict.itemId}',
-            style: theme.textTheme.bodySmall,
-          ),
+          if (conflict.collection == SyncCollections.personalMemories) ...[
+            Text('本机  ${conflict.localPayload?['text']}'),
+            Text(
+              '云端  ${conflict.remotePayload?['text'] ?? '尚未保存，使用云端将放弃本机内容'}',
+            ),
+          ] else
+            Text(
+              '${conflict.collection} · ${conflict.itemId}',
+              style: theme.textTheme.bodySmall,
+            ),
           const SizedBox(height: 4),
           Text('冲突字段：$paths', style: theme.textTheme.bodySmall),
           Text(
@@ -113,9 +124,7 @@ class _ConflictCardState extends ConsumerState<_ConflictCard> {
                 child: GlassButton(
                   material: GlassMaterial.clear,
                   pull: false,
-                  onPressed: _working
-                      ? null
-                      : () => _resolve(keepLocal: true),
+                  onPressed: _working ? null : () => _resolve(keepLocal: true),
                   child: const Text('保留本地'),
                 ),
               ),
@@ -126,9 +135,7 @@ class _ConflictCardState extends ConsumerState<_ConflictCard> {
                   tintColor: theme.colorScheme.primary,
                   foregroundColor: Colors.white,
                   pull: false,
-                  onPressed: _working
-                      ? null
-                      : () => _resolve(keepLocal: false),
+                  onPressed: _working ? null : () => _resolve(keepLocal: false),
                   child: const Text('使用云端'),
                 ),
               ),
@@ -150,10 +157,7 @@ class _ConflictCardState extends ConsumerState<_ConflictCard> {
       }
       widget.onResolved();
       if (mounted) {
-        showAppSnackBar(
-          context,
-          message: keepLocal ? '已保留本地版本' : '已使用云端版本',
-        );
+        showAppSnackBar(context, message: keepLocal ? '已保留本地版本' : '已使用云端版本');
       }
     } catch (error) {
       if (mounted) {
@@ -165,6 +169,12 @@ class _ConflictCardState extends ConsumerState<_ConflictCard> {
   }
 
   String _displayName(SyncConflictRecord conflict) {
+    if (conflict.collection == SyncCollections.personalMemories) {
+      return '长期记忆 · ${conflict.localPayload?['key']}';
+    }
+    if (conflict.collection == SyncCollections.appSettings) {
+      return '应用设置';
+    }
     for (final payload in [conflict.localPayload, conflict.remotePayload]) {
       final value = payload?['title'] ?? payload?['name'];
       if (value is String && value.trim().isNotEmpty) return value.trim();

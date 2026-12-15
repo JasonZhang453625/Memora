@@ -23,6 +23,7 @@ import 'package:memora/data/services/sync_outbox_service.dart';
 import 'package:memora/data/services/sync_protocol.dart';
 import 'package:memora/data/services/sync_service.dart';
 import 'package:memora/data/services/sync_state_service.dart';
+import 'package:memora/shared/providers/settings_providers.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -757,6 +758,116 @@ void main() {
       );
     },
   );
+
+  test(
+    'syncNow refreshes settings without loading flicker and refreshes user displayName',
+    () async {
+      await state.setInitialized('user-1', true, protocolVersion: 3);
+      await state.markChatInitialized('user-1');
+      final settingsBox = await Hive.openBox<AppSettings>('app_settings');
+      await settingsBox.put(
+        'settings',
+        AppSettings(cloudSyncEnabled: true, avatarId: ''),
+      );
+
+      final remoteSettings = AppSettings(
+        avatarId: 'whale',
+        themeModeIndex: 2,
+      ).toSyncJson();
+      final service = SyncService(
+        outbox: outbox,
+        state: state,
+        applier: applier,
+        client: MockClient((request) async {
+          if (request.url.path == '/sync/pull') {
+            return http.Response(
+              jsonEncode({
+                'events': [
+                  {
+                    'serverSeq': 1,
+                    'entityRevision': 1,
+                    'deviceId': 'device-2',
+                    'collection': SyncCollections.appSettings,
+                    'itemId': 'settings',
+                    'op': SyncOperation.upsert.name,
+                    'payload': SyncProtocol.wrapPayload(
+                      accountId: 'user-1',
+                      collection: SyncCollections.appSettings,
+                      itemId: 'settings',
+                      data: remoteSettings,
+                    ),
+                  },
+                ],
+                'nextCursor': 1,
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          return http.Response('not found', 404);
+        }),
+      );
+      final auth = _ProfileAuthService(
+        _session(),
+        refreshed: _session().copyWith(
+          user: _session().user.copyWith(displayName: '云端新昵称'),
+        ),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          authServiceProvider.overrideWithValue(auth),
+          authControllerProvider.overrideWith(
+            (ref) => AuthController(auth, initialSession: _session()),
+          ),
+          hiveInitProvider.overrideWith((ref) async {}),
+          syncServiceProvider.overrideWithValue(service),
+          syncStateProvider.overrideWithValue(state),
+          syncOutboxProvider.overrideWithValue(outbox),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await container.read(authControllerProvider.notifier).initialLoad;
+      await container.read(settingsProvider.notifier).ready;
+      final cloudSyncStates = <bool>[];
+      final sub = container.listen<bool>(
+        cloudSyncEnabledProvider,
+        (_, next) => cloudSyncStates.add(next),
+        fireImmediately: true,
+      );
+      addTearDown(sub.close);
+
+      await container.read(syncNowProvider.future);
+
+      expect(container.read(avatarIdProvider), 'whale');
+      expect(container.read(settingsProvider).requireValue.themeModeIndex, 2);
+      expect(container.read(cloudSyncEnabledProvider), isTrue);
+      // Must never flicker to false through AsyncValue.loading during sync refresh.
+      expect(cloudSyncStates, everyElement(isTrue));
+      expect(container.read(currentDisplayNameProvider), '云端新昵称');
+      sub.close();
+      container.dispose();
+    },
+  );
+}
+
+class _ProfileAuthService extends AuthService {
+  final AuthSession _initial;
+  final AuthSession _refreshed;
+  int _calls = 0;
+
+  _ProfileAuthService(this._initial, {required AuthSession refreshed})
+    : _refreshed = refreshed,
+      super(httpClient: MockClient((_) async => http.Response('{}', 404)));
+
+  @override
+  Future<AuthSession?> loadSession() async => _initial;
+
+  @override
+  Future<AuthSession?> getMe(AuthSession session) async {
+    _calls++;
+    return _calls == 1 ? _initial : _refreshed;
+  }
 }
 
 AuthSession _session() {

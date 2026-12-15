@@ -339,8 +339,10 @@ class AppSettings {
 
   /// Serializes cross-device configuration for account sync.
   Map<String, dynamic> toSyncJson() {
-    // Automatic uploads require a separate choice on each device.
-    return {'schemaVersion': 2, ...toJson()}..remove('cloudSyncEnabled');
+    // Automatic uploads and signed-out guest names stay per-device.
+    return {'schemaVersion': 2, ...toJson()}
+      ..remove('cloudSyncEnabled')
+      ..remove('localDisplayName');
   }
 
   /// Parses settings JSON while safely ignoring legacy BYOK fields from older

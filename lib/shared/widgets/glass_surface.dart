@@ -250,6 +250,7 @@ class GlassOptics {
   /// Frosted field glass (`OPTICS` in `glass-input.tsx` and `glass-search.tsx`).
   factory GlassOptics.input({
     required bool dark,
+    double bottomGaussianSigma = 0.0,
     double? shadowOpacity,
     double? shadowSoftness,
     double? shadowOffset,
@@ -257,8 +258,9 @@ class GlassOptics {
     return GlassOptics(
       bevel: 50.4,
       refract: 36.0,
-      dispersion: 0.08,
-      frostBlur: 3.5,
+      dispersion: bottomGaussianSigma > 0 ? 0.0 : 0.08,
+      frostBlur: bottomGaussianSigma > 0 ? 0.0 : 3.5,
+      bottomGaussianSigma: bottomGaussianSigma,
       tintCover: dark ? 0.68 : 0.74,
       saturation: 1.6,
       rim: dark ? 0.44 : 0.42,
@@ -330,28 +332,28 @@ class GlassOptics {
     );
   }
 
-  /// Frosted notification toast (`OPTICS` in `glass-toast.tsx`).
+  /// High-blur Liquid Glass notification toast (`GlassOptics.toast`).
   factory GlassOptics.toast({required bool dark, Color? outlineColor}) {
     return GlassOptics(
-      bevel: 42.0,
-      refract: 28.0,
+      bevel: 48.0,
+      refract: 34.0,
       dispersion: 0.0,
-      bendCurve: 2.8,
-      bendDepth: 0.7,
-      frostBlur: 3.4,
-      tintCover: 1.0,
-      saturation: 1.5,
-      rim: dark ? 0.28 : 0.22,
-      topRefl: 0.0,
-      inner: 0.0,
-      caustic: 0.0,
-      shadowOpacity: dark ? 0.24 : 0.10,
-      shadowSoftness: 30.0,
-      shadowOffset: 10.0,
+      bendCurve: 2.4,
+      bendDepth: 1.05,
+      frostBlur: 4.8,
+      tintCover: dark ? 0.50 : 0.56,
+      saturation: 1.55,
+      rim: dark ? 0.54 : 0.58,
+      topRefl: dark ? 0.14 : 0.04,
+      inner: dark ? 0.05 : 0.015,
+      caustic: 0.06,
+      shadowOpacity: dark ? 0.28 : 0.12,
+      shadowSoftness: 38.0,
+      shadowOffset: 12.0,
       shadowFlush: true,
       outlineColor: outlineColor ?? const Color(0xFF00AEEF),
-      outlineAlpha: dark ? 0.78 : 0.72,
-      outlineWidth: 1.4,
+      outlineAlpha: dark ? 0.72 : 0.68,
+      outlineWidth: 1.25,
     );
   }
 

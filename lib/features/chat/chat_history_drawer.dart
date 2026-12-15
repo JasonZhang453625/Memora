@@ -139,7 +139,9 @@ class ChatHistoryDrawer extends StatelessWidget {
                         child: ListView.builder(
                           key: const ValueKey('chat-thread-list'),
                           clipBehavior: Clip.hardEdge,
-                          physics: const ClampingScrollPhysics(),
+                          physics: const BouncingScrollPhysics(
+                            parent: AlwaysScrollableScrollPhysics(),
+                          ),
                           padding: const EdgeInsets.symmetric(vertical: 4),
                           itemCount: threads.length,
                           itemBuilder: (context, index) {
@@ -171,6 +173,7 @@ class ChatHistoryDrawer extends StatelessWidget {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
+                                    fontSize: 16,
                                     fontWeight: isActive
                                         ? FontWeight.w700
                                         : FontWeight.w500,

@@ -14,6 +14,10 @@ import 'memory_patterns.dart';
 import 'memory_retriever.dart';
 import 'personal_context.dart';
 import 'recall_policy.dart';
+import 'memory_sync_state.dart';
+import 'sync_conflict_service.dart';
+
+part 'personal_memory_sync.dart';
 
 /// Only the chosen tool and a revision go over the wire at run creation.
 /// A device lease never grants the model control over a value or target.
@@ -54,6 +58,7 @@ class MemoryPlan {
   bool get observeStatement => automatic && optional && tool == 'remember';
   bool get tryChatHistory =>
       tool == 'recall' &&
+      target == null &&
       !settings &&
       page == null &&
       introduction == null &&
@@ -71,7 +76,7 @@ class MemoryPlan {
 
 class LongTermMemory {
   static const tools = {'remember', 'recall', 'update_memory', 'forget_memory'};
-  static const boxName = 'long_term_memory_v1';
+  static const boxName = MemorySyncState.boxName;
   static const _limit = 100;
   static const _pageSize = 10;
   static const _all = '*';
@@ -138,7 +143,7 @@ class LongTermMemory {
     }
     final local = LongTermMemory._(
       box,
-      const Uuid().v5(Namespace.url.value, 'memory:$userId'),
+      MemorySyncState.owner(userId),
       userId,
       vault,
       clock ?? DateTime.now,
@@ -377,12 +382,16 @@ class LongTermMemory {
 
   Future<void> _commit(
     Map<String, dynamic> state,
-    Map<String, MemoryFact> entries,
-  ) {
+    Map<String, MemoryFact> entries, {
+    String? forget,
+    String? reset,
+    bool fromSync = false,
+  }) {
+    if (!active) throw StateError('Memory owner changed.');
+    if (!fromSync) _stageChanges(state, entries, forget: forget, reset: reset);
     state['revision'] = const Uuid().v4();
     state['facts'] = {for (final f in entries.values) f.key: f.toMap()};
-    if (!active) throw StateError('Memory owner changed.');
-    return _box.put(_owner, state);
+    return _saveSyncState(state);
   }
 
   static bool _validChat(
@@ -734,7 +743,8 @@ class LongTermMemory {
     guard();
     final state = _state;
     final noteSince = state['noteSince'] as int?;
-    if (paused || (noteSince == null && state['chatSince'] == null)) return;
+    if (paused) return;
+    final remote = Set<String>.from(state['syncRemote'] as List? ?? const []);
     final notes = noteSince == null || articles == null
         ? null
         : {
@@ -746,8 +756,24 @@ class LongTermMemory {
     final data = facts;
     final before = {...data};
     data.removeWhere((_, f) {
-      if (f.explicit || f.source == 'pattern') return false;
+      if (f.explicit) return false;
       if (f.expired(_now)) return true;
+      // A peer has portable messages, not the originating device lease.
+      // Server-side source checks cover deletes, edits and negative feedback.
+      if (remote.contains(f.key)) {
+        if (f.source == 'chat') {
+          final question = repository?.getMessage(f.questionId!);
+          final answer = repository?.getMessage(f.origin!);
+          return answer?.feedback == -1 ||
+              (question != null && _digest(question.content) != f.digest);
+        }
+        if (f.source == 'note') {
+          final note = articles?.where((a) => a.id == f.origin).firstOrNull;
+          return note != null && _digest(note.notes) != f.digest;
+        }
+        return false;
+      }
+      if (f.source == 'pattern') return false;
       if (f.source == 'note') {
         if (notes == null) return false;
         final a = notes[f.origin];
@@ -774,8 +800,16 @@ class LongTermMemory {
           _digest(m.query ?? '') == f.digest) {
         return false;
       }
+      // Recorded facts with an acknowledged remote version survive a
+      // rotated device ID. Unverified local attempts stay device-bound.
+      final synced =
+          (state['syncVersions'] as Map?)?.containsKey(_id(f.key)) == true;
       return m == null ||
-          !_validChat(m, _userId, device) ||
+          !_validChat(
+            m,
+            _userId,
+            synced ? (m.aiRunOwnerDeviceId ?? device) : device,
+          ) ||
           _digest(m.query!) != f.digest;
     });
     var changed = before.length != data.length;
@@ -800,6 +834,17 @@ class LongTermMemory {
         final at = a.updatedAt.millisecondsSinceEpoch;
         if (at <= cursor || at > _now) continue;
         next = at > next ? at : next;
+        // A synchronized note is not a second independent disclosure.
+        if (remote.isNotEmpty &&
+            data.values.any(
+              (fact) =>
+                  remote.contains(fact.key) &&
+                  fact.source == 'note' &&
+                  fact.origin == a.id &&
+                  fact.digest == _digest(a.notes),
+            )) {
+          continue;
+        }
         if (_merge(
           data,
           state,
@@ -914,6 +959,7 @@ class LongTermMemory {
         if (data.containsKey(key) ||
             (_state['patterns'] as Map?)?.containsKey(key) == true ||
             key == MemoryEvaluator.name ||
+            key == '城市' ||
             key == MemoryEvaluator.alias) {
           return MemoryPlan(
             'forget_memory',
@@ -1078,6 +1124,35 @@ class LongTermMemory {
     if (task != null) {
       q = task.replaceFirst(RegExp(r'[？?]+$'), '').trim();
       if (q.isEmpty) return consider;
+    }
+    // A city of study, hometown or destination is not the user's residence.
+    // After withdrawal don't fall back to a similar field or old chat.
+    if (MemoryRetriever.residenceQuestion.hasMatch(q)) {
+      return MemoryPlan(
+        'recall',
+        v,
+        direct: !attachments,
+        target: '城市',
+        evidence: data['城市']?.evidence,
+      );
+    }
+    // Ask about an exact user-defined field without guessing from a
+    // related topic or treating a verified personal fact as general knowledge.
+    final field = RegExp(
+      r'^(?:请问|你还记得|告诉我)?我的([^，。！？,!?]{1,22}?)(?:是什么|叫啥|叫什么|是啥|在哪(?:里|儿)?|是哪(?:个|座)?城市)(?:吗|呀|啊|呢)?$',
+    ).firstMatch(q);
+    if (field != null && !_task.hasMatch(q)) {
+      final key = MemoryEvaluator.canonical(field[1]!);
+      final exact = data[key];
+      if (exact != null && !exact.identity) {
+        return MemoryPlan(
+          'recall',
+          v,
+          direct: !attachments,
+          target: key,
+          evidence: exact.evidence,
+        );
+      }
     }
     final aboutName = MemoryRetriever.identity.hasMatch(q);
     final bare = _bareRecall.hasMatch(q);
@@ -1250,10 +1325,10 @@ class LongTermMemory {
         }
         return result(
           'settings',
-          '可以。我能在这台设备的当前账号里跨对话记住信息。你可以说“记住我最喜欢的颜色是蓝色”“查看长期记忆”“忘记我的颜色偏好”。\n\n'
+          '可以。我能在当前账号里跨对话记住信息。两台设备都完成云同步后，就能共用长期记忆。你可以说“记住我最喜欢的颜色是蓝色”“查看长期记忆”“忘记我的颜色偏好”。\n\n'
               '聊天自动记忆目前${chatLearning ? "已开启" : "已关闭"}，笔记自动记忆${noteLearning ? "已开启" : "已关闭"}。'
               '说“这次不要记”可跳过本次学习。“暂停长期记忆”会保留既有条目并停止使用，之后可说“恢复长期记忆”。'
-              '说“关闭自动记忆”会移除聊天里自动学到的内容。说“开启自动记忆”或“开启笔记自动记忆”可以分别开启。',
+              '说“关闭自动记忆”会停止本机聊天学习，移除的自动记忆会随账号同步。说“开启自动记忆”或“开启笔记自动记忆”可以分别开启。',
         );
       }
       if (p.page != null) {
@@ -1274,6 +1349,7 @@ class LongTermMemory {
       var evidence = p.evidence ?? '';
       if (evidence.isEmpty &&
           !p.direct &&
+          p.target == null &&
           embedding != null &&
           !MemoryRetriever.identity.hasMatch(question) &&
           !MemoryEvaluator.isUnsafe(question)) {
@@ -1344,6 +1420,7 @@ class LongTermMemory {
         state.remove('hidden');
       } else if (data.remove(p.target) == null &&
           (state['patterns'] as Map?)?.containsKey(p.target) != true) {
+        if (p.target == '城市') return result('empty');
         final failure = _withdrawStatement(
           state,
           p.target!,
@@ -1416,7 +1493,12 @@ class LongTermMemory {
       'digest': fingerprint,
     });
     guard();
-    await _commit(state, data);
+    await _commit(
+      state,
+      data,
+      forget: tool == 'forget_memory' && p.control == null ? p.target : null,
+      reset: tool == 'forget_memory' ? p.control : null,
+    );
     return receipt;
   }
 }

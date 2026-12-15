@@ -10,9 +10,9 @@ import 'package:memora/shared/providers/pipeline_provider.dart';
 import 'package:memora/shared/widgets/processing_queue_host.dart';
 
 void main() {
-  Article pendingArticle() => Article(
-    id: 'pending',
-    url: 'https://example.com/pending',
+  Article pendingArticle({String id = 'pending'}) => Article(
+    id: id,
+    url: 'https://example.com/$id',
     title: 'Pending',
     source: SourcePlatform.web,
     processingStatus: ProcessingStatus.pending,
@@ -125,4 +125,70 @@ void main() {
     await queue.whenIdle;
     expect(runs, 1);
   });
+
+  testWidgets(
+    'retries a background-failed summary automatically when returning to foreground',
+    (tester) async {
+      final records = <String, Article>{'bg': pendingArticle(id: 'bg')};
+      var ready = false;
+      var allowNetwork = false;
+      var runs = 0;
+      final queue = ProcessingQueue(
+        getArticles: () => records.values.toList(),
+        save: (article) async => records[article.id] = article,
+        prepareRetry: (article) async =>
+            article.copyWith(retryCount: article.retryCount + 1),
+        canProcess: (_) => ready,
+        maxAutoRetries: ProcessingQueue.defaultMaxAutoRetries,
+        autoRetryDelay: (_) => Duration.zero,
+        process: (article) async {
+          runs++;
+          final next = allowNetwork
+              ? article.copyWith(processingStatus: ProcessingStatus.completed)
+              : article.copyWith(
+                  processingStatus: ProcessingStatus.failed,
+                  processingError: 'summary: task_observation_timeout',
+                );
+          records[article.id] = next;
+          return next;
+        },
+      );
+      addTearDown(queue.dispose);
+      final container = ProviderContainer(
+        overrides: [
+          processingQueueProvider.overrideWithValue(queue),
+          summaryAiGatewayProvider.overrideWithValue(null),
+          imageUnderstandingServiceProvider.overrideWithValue(null),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const ProcessingQueueHost(child: SizedBox()),
+        ),
+      );
+      await tester.pump();
+      await queue.whenIdle;
+      expect(runs, 0);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      ready = true;
+      queue.resume();
+      await tester.pump();
+      await queue.whenIdle;
+
+      expect(runs, 2);
+      expect(records['bg']!.processingStatus, ProcessingStatus.pending);
+
+      allowNetwork = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      await queue.whenIdle;
+
+      expect(runs, 3);
+      expect(records['bg']!.processingStatus, ProcessingStatus.completed);
+    },
+  );
 }

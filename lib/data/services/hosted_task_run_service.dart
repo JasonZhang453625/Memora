@@ -280,7 +280,7 @@ class HostedTaskRunService
       final boundRunId = binding.runId?.trim();
       if (boundRunId != null && boundRunId.isNotEmpty) {
         try {
-          final fetched = await _fetchWithAuth(
+          final fetched = await _fetchBoundWithRetry(
             boundRunId,
             session,
             expectedOwnerUserId: ownerUserId,
@@ -433,7 +433,7 @@ class HostedTaskRunService
     final ownerUserId = session.user.id;
     final scopeHash = await _scopeHash(session);
     try {
-      final fetched = await _fetchWithAuth(
+      final fetched = await _fetchBoundWithRetry(
         runId,
         session,
         expectedOwnerUserId: ownerUserId,
@@ -885,6 +885,33 @@ class HostedTaskRunService
         session: refreshed,
       );
     }
+  }
+
+  Future<({_TaskSnapshot snapshot, AuthSession session})> _fetchBoundWithRetry(
+    String runId,
+    AuthSession initialSession, {
+    required String expectedOwnerUserId,
+  }) async {
+    var session = initialSession;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await _fetchWithAuth(
+          runId,
+          session,
+          expectedOwnerUserId: expectedOwnerUserId,
+        );
+      } on TimeoutException {
+        if (attempt >= 2) rethrow;
+      } on http.ClientException {
+        if (attempt >= 2) rethrow;
+      } on _TaskHttpException catch (error) {
+        final failure = _fromHttp(error, runId: runId);
+        if (!failure.retryable || attempt >= 2) rethrow;
+      }
+      await _delay(_reconciliationDelay(attempt));
+      session = await _freshSession();
+    }
+    throw StateError('Unreachable bound run fetch retry');
   }
 
   Future<({_TaskSnapshot snapshot, AuthSession session})> _fetchWithAuth(

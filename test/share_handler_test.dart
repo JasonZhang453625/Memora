@@ -11,6 +11,7 @@ import 'package:memora/features/shell/share_handler.dart';
 import 'package:memora/features/shell/share_save_sheet.dart';
 import 'package:memora/shared/providers/article_providers.dart';
 import 'package:memora/shared/providers/settings_providers.dart';
+import 'package:memora/shared/widgets/glass_surface.dart';
 
 void main() {
   testWidgets('initial and warm links are reset and presented in order', (
@@ -135,6 +136,55 @@ void main() {
       tester.widget<ShareSaveSheet>(find.byType(ShareSaveSheet)).url,
       'https://example.com/resumed',
     );
+  });
+
+  testWidgets('ShareSaveSheet shows note copy and Liquid Glass action buttons', (
+    tester,
+  ) async {
+    ShareSaveResult? result;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [languageIndexProvider.overrideWithValue(1)],
+        child: MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Center(
+                child: ElevatedButton(
+                  onPressed: () async {
+                    result = await ShareSaveSheet.show(
+                      context,
+                      'https://x.com/example/status/1',
+                    );
+                  },
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('笔记'), findsOneWidget);
+    expect(find.text('此时的想法'), findsNothing);
+    expect(find.text('写下你的笔记（可选）…'), findsOneWidget);
+    expect(find.byType(GlassButton), findsNWidgets(2));
+
+    await tester.enterText(find.byType(TextField), '重要观点');
+    await tester.tap(find.byKey(const ValueKey('share-save-confirm-button')));
+    await tester.pumpAndSettle();
+
+    expect(result?.notes, '重要观点');
+
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('share-save-cancel-button')));
+    await tester.pumpAndSettle();
+
+    expect(result, isNull);
   });
 }
 

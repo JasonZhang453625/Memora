@@ -129,22 +129,29 @@ void main() {
     expect(find.byType(GlassToastCard), findsNothing);
   });
 
-  testWidgets('toast renders opaque at bottom and dismisses on downward swipe', (
+  testWidgets('toast renders high-blur Liquid Glass at top and dismisses on upward swipe', (
     tester,
   ) async {
     await tester.pumpWidget(
       MaterialApp(
-        home: GlassToasterOverlay(
-          child: Scaffold(
-            body: Builder(
-              builder: (context) => Center(
-                child: ElevatedButton(
-                  onPressed: () => showAppSnackBar(
-                    context,
-                    message: 'Bottom opaque toast',
-                    duration: Duration.zero,
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(390, 844),
+            padding: EdgeInsets.only(top: 44),
+            viewPadding: EdgeInsets.only(top: 44),
+          ),
+          child: GlassToasterOverlay(
+            child: Scaffold(
+              body: Builder(
+                builder: (context) => Center(
+                  child: ElevatedButton(
+                    onPressed: () => showAppSnackBar(
+                      context,
+                      message: 'Top high-blur toast',
+                      duration: Duration.zero,
+                    ),
+                    child: const Text('Show'),
                   ),
-                  child: const Text('Show'),
                 ),
               ),
             ),
@@ -159,18 +166,25 @@ void main() {
     final cardFinder = find.byType(GlassToastCard);
     expect(cardFinder, findsOneWidget);
     final rect = tester.getRect(cardFinder);
-    expect(rect.bottom, closeTo(442, 2));
+    expect(rect.top, closeTo(52, 2));
+    expect(rect.height, greaterThanOrEqualTo(68));
+    expect(rect.width, closeTo(366, 2));
+
+    final blur = tester.widget<BackdropFilter>(
+      find.descendant(of: cardFinder, matching: find.byType(BackdropFilter)),
+    );
+    expect(blur.filter.toString(), contains('36.0'));
 
     final surface = tester.widget<GlassSurface>(
       find.descendant(of: cardFinder, matching: find.byType(GlassSurface)),
     );
-    expect(surface.material, GlassMaterial.tinted);
-    expect(surface.optics?.tintCover, 1.0);
+    expect(surface.material, GlassMaterial.clear);
+    expect(surface.optics?.tintCover, lessThan(0.7));
+    expect(surface.optics?.frostBlur, greaterThanOrEqualTo(4.0));
     expect(surface.optics?.outlineColor, isNotNull);
-    expect(surface.optics?.outlineAlpha, greaterThanOrEqualTo(0.7));
     expect(surface.optics?.outlineWidth, greaterThanOrEqualTo(1.2));
 
-    await tester.drag(cardFinder, const Offset(0, 80));
+    await tester.drag(cardFinder, const Offset(0, -80));
     await tester.pumpAndSettle();
 
     expect(cardFinder, findsNothing);

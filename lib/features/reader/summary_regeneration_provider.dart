@@ -132,6 +132,7 @@ class SummaryRegenerationController extends StateNotifier<Set<String>> {
           processingStatus: ProcessingStatus.pending,
           processingStage: Article.clearValue,
           processingError: Article.clearValue,
+          retryCount: 0,
           hostedTaskGeneration: Article.clearValue,
           suggestedFolderId: Article.clearValue,
         ),

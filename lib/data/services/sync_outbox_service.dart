@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:uuid/uuid.dart';
 
+import 'memory_sync_state.dart';
 import 'sync_payload_policy.dart';
 import 'sync_conflict_service.dart';
 
@@ -20,6 +21,7 @@ class SyncCollections {
   static const String appSettings = 'app_settings';
   static const String chatThreads = 'chat_threads';
   static const String chatMessages = 'chat_messages';
+  static const String personalMemories = MemorySyncState.collection;
   static const String vectorIndex = 'vector_index';
 }
 
@@ -274,6 +276,13 @@ class SyncOutboxService {
   bool _useMemoryFallback = false;
   Future<void> _mutationTail = Future<void>.value();
   bool _chatSupported = true;
+  bool _memorySupported = true;
+
+  void setMemorySupported(bool supported) {
+    if (_memorySupported == supported) return;
+    _memorySupported = supported;
+    _notify();
+  }
 
   void setChatSupported(bool supported) {
     if (_chatSupported == supported) return;
@@ -684,13 +693,17 @@ class SyncOutboxService {
   Future<int> count({String? accountId, bool readyOnly = false}) {
     return _serialize<int>(() async {
       final records = await _normalizedRecordsUnlocked();
-      return records
-          .where(
-            (record) =>
-                (accountId == null || _belongsTo(record, accountId)) &&
-                (!readyOnly || _ready(record)),
-          )
-          .length;
+      final memoryCount = !readyOnly || _memorySupported
+          ? await MemorySyncState.count(_vault, accountId)
+          : 0;
+      return memoryCount +
+          records
+              .where(
+                (record) =>
+                    (accountId == null || _belongsTo(record, accountId)) &&
+                    (!readyOnly || _ready(record)),
+              )
+              .length;
     });
   }
 
@@ -706,7 +719,13 @@ class SyncOutboxService {
       }
 
       final subscription = _changes.stream.listen((_) => refresh());
-      controller.onCancel = subscription.cancel;
+      final memory = MemorySyncState.changes
+          .where((id) => id == accountId)
+          .listen((_) => refresh());
+      controller.onCancel = () async {
+        await subscription.cancel();
+        await memory.cancel();
+      };
       refresh();
     });
   }

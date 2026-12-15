@@ -29,9 +29,18 @@ class SyncStateService {
         .toInt();
   }
 
-  Future<void> setCursor(String accountId, int cursor) async {
+  Future<void> setCursor(
+    String accountId,
+    int cursor, {
+    bool completed = true,
+  }) async {
     final box = await _openBox();
     await box.put(_scoped(_cursorKey, accountId), cursor);
+    if (completed) await markCompleted(accountId);
+  }
+
+  Future<void> markCompleted(String accountId) async {
+    final box = await _openBox();
     await box.put(
       _scoped(_lastSyncAtKey, accountId),
       DateTime.now().toUtc().toIso8601String(),

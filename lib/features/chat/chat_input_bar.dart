@@ -122,7 +122,10 @@ class ChatInputBar extends StatelessWidget {
                   Expanded(
                     child: GlassSurface(
                       material: GlassMaterial.clear,
-                      optics: GlassOptics.input(dark: dark),
+                      optics: GlassOptics.input(
+                        dark: dark,
+                        bottomGaussianSigma: 4.0,
+                      ),
                       tintColor: dark ? const Color(0xFF1E2630) : Colors.white,
                       borderRadius: 24,
                       restHeight: 48,

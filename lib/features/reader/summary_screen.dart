@@ -548,7 +548,7 @@ class SummaryContent extends ConsumerWidget {
                     child: TextButton.icon(
                       onPressed: () => edit(a),
                       icon: const Icon(Icons.edit_note_rounded),
-                      label: Text(zh ? '添加我的笔记' : 'Add my note'),
+                      label: Text(zh ? '添加笔记' : 'Add note'),
                     ),
                   ),
                 if ((hasNotes || editor != null) && showAi)
@@ -776,7 +776,7 @@ class _BodyField extends ConsumerWidget {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    zh ? '我的笔记' : 'My note',
+                    zh ? '笔记' : 'Note',
                     style: theme.textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.bold,
                     ),
@@ -861,7 +861,7 @@ class _NoteText extends ConsumerWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  zh ? '我的笔记' : 'My note',
+                  zh ? '笔记' : 'Note',
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.bold,
                   ),

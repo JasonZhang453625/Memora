@@ -6,13 +6,16 @@ import 'package:memora/config/routes.dart';
 import 'package:memora/data/models/app_update_manifest.dart';
 import 'package:memora/data/services/app_update_platform.dart';
 import 'package:memora/data/services/app_update_service.dart';
+import 'package:memora/data/models/avatar_presets.dart';
 import 'package:memora/shared/providers/app_update_provider.dart';
 import 'package:memora/shared/providers/auth_provider.dart';
 import 'package:memora/shared/providers/settings_providers.dart';
+import 'package:memora/shared/widgets/account_avatar.dart';
 import 'package:memora/shared/widgets/account_update_button.dart';
 
 final _loggedIn = StateProvider<bool>((ref) => false);
 final _email = StateProvider<String?>((ref) => null);
+final _avatarId = StateProvider<String>((ref) => kDefaultAvatarId);
 
 void main() {
   testWidgets(
@@ -24,6 +27,7 @@ void main() {
           appUpdateControllerProvider.overrideWith((ref) => controller),
           isLoggedInProvider.overrideWith((ref) => ref.watch(_loggedIn)),
           currentEmailProvider.overrideWith((ref) => ref.watch(_email)),
+          avatarIdProvider.overrideWith((ref) => ref.watch(_avatarId)),
           languageIndexProvider.overrideWithValue(1),
         ],
       );
@@ -48,7 +52,7 @@ void main() {
         ),
       );
 
-      expect(find.byIcon(Icons.person_rounded), findsOneWidget);
+      expect(find.byType(MemoraDefaultAvatar), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('account-button')));
       await tester.pumpAndSettle();
       expect(find.text('account destination'), findsOneWidget);
@@ -58,7 +62,14 @@ void main() {
       container.read(_loggedIn.notifier).state = true;
       container.read(_email.notifier).state = 'alice@example.com';
       await tester.pump();
-      expect(find.text('A'), findsOneWidget);
+      expect(find.byType(MemoraDefaultAvatar), findsOneWidget);
+      expect(find.text('A'), findsNothing);
+
+      container.read(_avatarId.notifier).state = 'cat';
+      await tester.pump();
+      expect(find.byType(AvatarPresetImage), findsOneWidget);
+      container.read(_avatarId.notifier).state = kDefaultAvatarId;
+      await tester.pump();
 
       for (final phase in [
         AppUpdatePhase.checking,
@@ -137,7 +148,7 @@ void main() {
       container.read(_loggedIn.notifier).state = false;
       container.read(_email.notifier).state = '';
       await tester.pump();
-      expect(find.byIcon(Icons.person_rounded), findsOneWidget);
+      expect(find.byType(MemoraDefaultAvatar), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

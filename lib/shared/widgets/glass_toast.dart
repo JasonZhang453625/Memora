@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
+import 'glass_backdrop.dart';
 import 'glass_physics.dart';
 import 'glass_surface.dart';
 
@@ -381,7 +383,7 @@ class _GlassToasterOverlayState extends State<GlassToasterOverlay> {
   }
 }
 
-/// Positioned bottom-center Liquid Glass toast stack.
+/// Positioned top-center iOS-style Liquid Glass toast notification stack.
 class GlassToasterViewport extends StatefulWidget {
   final GlassToasterController controller;
   final bool ownsController;
@@ -438,12 +440,12 @@ class _GlassToasterViewportState extends State<GlassToasterViewport> {
     final entries = widget.controller._entries;
     if (entries.isEmpty) return const SizedBox.shrink();
 
-    final bottomInset = math.max(
-      MediaQuery.paddingOf(context).bottom,
-      MediaQuery.viewPaddingOf(context).bottom,
+    final topInset = math.max(
+      MediaQuery.paddingOf(context).top,
+      MediaQuery.viewPaddingOf(context).top,
     );
     final screenWidth = MediaQuery.sizeOf(context).width;
-    final toastWidth = math.min(360.0, math.max(200.0, screenWidth - 32.0));
+    final toastWidth = math.min(400.0, math.max(220.0, screenWidth - 24.0));
     final expanded = widget.controller.expanded;
     final visibleCount = expanded
         ? entries.length
@@ -451,12 +453,12 @@ class _GlassToasterViewportState extends State<GlassToasterViewport> {
     final visible = entries.take(visibleCount).toList(growable: false);
     final zh = Localizations.maybeLocaleOf(context)?.languageCode == 'zh';
 
-    final bottomOffset = bottomInset + 158.0;
+    final topOffset = topInset + 8.0;
 
     return Positioned(
-      bottom: bottomOffset,
-      left: 16.0,
-      right: 16.0,
+      top: topOffset,
+      left: 12.0,
+      right: 12.0,
       child: Center(
         child: SizedBox(
           width: toastWidth,
@@ -497,7 +499,7 @@ class _GlassToasterViewportState extends State<GlassToasterViewport> {
               else
                 Stack(
                   clipBehavior: Clip.none,
-                  alignment: Alignment.bottomCenter,
+                  alignment: Alignment.topCenter,
                   children: [
                     // Render back-to-front so index 0 (newest) paints on top.
                     for (var i = visible.length - 1; i >= 0; i--)
@@ -518,7 +520,7 @@ class _GlassToasterViewportState extends State<GlassToasterViewport> {
                         )
                       else
                         Positioned(
-                          bottom: i * _pilePeek,
+                          top: i * _pilePeek,
                           left: 0,
                           right: 0,
                           child: _AnimatedGlassToastSlot(
@@ -627,9 +629,9 @@ class _AnimatedGlassToastSlotState extends State<_AnimatedGlassToastSlot>
     with SingleTickerProviderStateMixin {
   late final Ticker _ticker;
   Duration? _lastTick;
-  final GlassSpring _arriveScale = GlassSpring(0.8);
+  final GlassSpring _arriveScale = GlassSpring(0.9);
   final GlassSpring _swipeX = GlassSpring(0.0);
-  final GlassSpring _swipeY = GlassSpring(0.0);
+  final GlassSpring _swipeY = GlassSpring(-16.0);
   bool _dragging = false;
   double _opacity = 0.0;
   bool _started = false;
@@ -681,6 +683,7 @@ class _AnimatedGlassToastSlotState extends State<_AnimatedGlassToastSlot>
 
     if (MediaQuery.disableAnimationsOf(context)) {
       _arriveScale.snap(widget.entry.leaving ? 1.03 : 1.0);
+      _swipeY.snap(0.0);
       _opacity = widget.entry.leaving ? 0.0 : 1.0;
       _ticker.stop();
       setState(() {});
@@ -720,7 +723,7 @@ class _AnimatedGlassToastSlotState extends State<_AnimatedGlassToastSlot>
     setState(() {
       _swipeX.snap(_swipeX.x + details.delta.dx);
       final nextY = _swipeY.x + details.delta.dy;
-      _swipeY.snap(nextY > 0 ? nextY : -glassRubberBand(-nextY, 24));
+      _swipeY.snap(nextY < 0 ? nextY : glassRubberBand(nextY, 24));
     });
   }
 
@@ -730,12 +733,12 @@ class _AnimatedGlassToastSlotState extends State<_AnimatedGlassToastSlot>
     final vx = details.velocity.pixelsPerSecond.dx;
     final vy = details.velocity.pixelsPerSecond.dy;
     final dismissHorizontal = _swipeX.x.abs() > 56 || vx.abs() > 420;
-    final dismissDown = _swipeY.x > 36 || vy > 420;
+    final dismissUp = _swipeY.x < -36 || vy < -420;
     if (dismissHorizontal) {
       final dir = _swipeX.x != 0 ? _swipeX.x.sign : vx.sign;
       widget.onDismiss(Offset(dir * 260, _swipeY.x));
-    } else if (dismissDown) {
-      widget.onDismiss(Offset(_swipeX.x, 120));
+    } else if (dismissUp) {
+      widget.onDismiss(Offset(_swipeX.x, -120));
     } else {
       _wake();
     }
@@ -770,7 +773,7 @@ class _AnimatedGlassToastSlotState extends State<_AnimatedGlassToastSlot>
             offset: Offset(_swipeX.x, _swipeY.x),
             child: Transform.scale(
               scale: _arriveScale.x * stackScale,
-              alignment: Alignment.bottomCenter,
+              alignment: Alignment.topCenter,
               child: GlassToastCard(
                 item: widget.entry.item,
                 showContent: isFront,
@@ -788,6 +791,10 @@ class _AnimatedGlassToastSlotState extends State<_AnimatedGlassToastSlot>
 /// A single Liquid Glass toast card matching `GlassToast` in
 /// `liquidglass.onemorethink.dev/docs/toast`.
 class GlassToastCard extends StatelessWidget {
+  static const double cardBorderRadius = 24.0;
+  static const double minBannerHeight = 68.0;
+  static const double backdropBlurSigma = 36.0;
+
   final GlassToastItem item;
   final bool showContent;
   final bool showCornerClose;
@@ -815,69 +822,89 @@ class GlassToastCard extends StatelessWidget {
       child: Stack(
         clipBehavior: Clip.none,
         children: [
-          GlassSurface(
-            material: GlassMaterial.tinted,
-            optics: GlassOptics.toast(dark: dark, outlineColor: primary),
-            tintColor: dark ? Colors.black : Colors.white,
-            borderRadius: 22.0,
-            restHeight: 48.0,
-            child: AnimatedOpacity(
-              opacity: showContent ? 1.0 : 0.0,
-              duration: const Duration(milliseconds: 180),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
-                child: Row(
-                  mainAxisSize: MainAxisSize.max,
-                  children: [
-                    if (item.icon != null) ...[
-                      item.icon!,
-                      const SizedBox(width: 12),
-                    ] else if (item.type != GlassToastType.plain) ...[
-                      _ToastTypeIcon(type: item.type, color: fg),
-                      const SizedBox(width: 12),
-                    ],
-                    Expanded(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            item.title,
-                            style: TextStyle(
-                              color: fg,
-                              fontSize: 14,
-                              height: 1.35,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          if (item.description != null &&
-                              item.description!.isNotEmpty) ...[
-                            const SizedBox(height: 2),
-                            Text(
-                              item.description!,
-                              style: TextStyle(
-                                color: fg.withValues(alpha: 0.70),
-                                fontSize: 13,
-                                height: 1.35,
-                              ),
-                            ),
-                          ],
+          Positioned.fill(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(cardBorderRadius),
+              child: BackdropFilter(
+                filter: ui.ImageFilter.blur(
+                  sigmaX: backdropBlurSigma,
+                  sigmaY: backdropBlurSigma,
+                  tileMode: ui.TileMode.clamp,
+                ),
+                child: const SizedBox.expand(),
+              ),
+            ),
+          ),
+          GlassBackdropScope(
+            controller: null,
+            child: GlassSurface(
+              material: GlassMaterial.clear,
+              optics: GlassOptics.toast(dark: dark, outlineColor: primary),
+              tintColor: dark ? const Color(0xFF10161E) : Colors.white,
+              borderRadius: cardBorderRadius,
+              restHeight: minBannerHeight,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: minBannerHeight),
+                child: AnimatedOpacity(
+                  opacity: showContent ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 180),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 14, 14),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.max,
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        if (item.icon != null) ...[
+                          item.icon!,
+                          const SizedBox(width: 12),
+                        ] else if (item.type != GlassToastType.plain) ...[
+                          _ToastTypeIcon(type: item.type, color: fg),
+                          const SizedBox(width: 12),
                         ],
-                      ),
+                        Expanded(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                item.title,
+                                style: TextStyle(
+                                  color: fg,
+                                  fontSize: 14.5,
+                                  height: 1.35,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              if (item.description != null &&
+                                  item.description!.isNotEmpty) ...[
+                                const SizedBox(height: 3),
+                                Text(
+                                  item.description!,
+                                  style: TextStyle(
+                                    color: fg.withValues(alpha: 0.72),
+                                    fontSize: 13,
+                                    height: 1.35,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        if (item.actionLabel != null &&
+                            item.onAction != null) ...[
+                          const SizedBox(width: 10),
+                          _ToastActionPill(
+                            label: item.actionLabel!,
+                            foreground: fg,
+                            onPressed: () {
+                              item.onAction?.call();
+                              onDismiss();
+                            },
+                          ),
+                        ],
+                      ],
                     ),
-                    if (item.actionLabel != null &&
-                        item.onAction != null) ...[
-                      const SizedBox(width: 10),
-                      _ToastActionPill(
-                        label: item.actionLabel!,
-                        foreground: fg,
-                        onPressed: () {
-                          item.onAction?.call();
-                          onDismiss();
-                        },
-                      ),
-                    ],
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -983,6 +1010,6 @@ class _ToastTypeIcon extends StatelessWidget {
       GlassToastType.error => Icons.error_outline_rounded,
       _ => Icons.info_outline_rounded,
     };
-    return Icon(iconData, size: 20, color: color.withValues(alpha: 0.85));
+    return Icon(iconData, size: 22, color: color.withValues(alpha: 0.85));
   }
 }

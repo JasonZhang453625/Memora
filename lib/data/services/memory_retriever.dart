@@ -51,7 +51,10 @@ class MemoryFact {
       key == MemoryEvaluator.name || key == MemoryEvaluator.alias;
   bool expired(int now) =>
       !explicit &&
-      now - at > Duration(days: kind == 'goal' ? 30 : 180).inMilliseconds;
+      now - at >
+          Duration(
+            days: kind == 'goal' || source == 'pattern' ? 30 : 180,
+          ).inMilliseconds;
   String get line {
     if (text.toLowerCase() == key ||
         text.toLowerCase().contains(key) ||
@@ -74,6 +77,10 @@ class MemoryFact {
 class MemoryRetriever {
   static final identity = RegExp(
     r'我叫(?:什么|啥)|我的?(?:姓名|名字|称呼|昵称)|怎么称呼我|你叫我什么|我是谁|你(?:还)?记得我吗|my name|who am i|what .*call me',
+    caseSensitive: false,
+  );
+  static final residenceQuestion = RegExp(
+    r'^(?:(?:你还记得|你知道|请问|告诉我|你记得)[，, ]*)?我(?:现在|目前|平时)?(?:住在?(?:哪(?:里|儿|个城市|座城市)?|什么地方|什么城市)|的?(?:居住地|常住城市|居住城市|常住地|城市)(?:是什么|在哪|是哪(?:里|儿|个城市|座城市)?)?|居住在哪(?:里|儿|个城市)?)(?:吗|呀|啊|呢)?$|^where do i (?:currently )?live$',
     caseSensitive: false,
   );
   static final profileQuestion = RegExp(

@@ -71,7 +71,7 @@ void main() {
         isNull,
       );
     }
-    await tester.tap(find.text(text.isEmpty ? '添加我的笔记' : text));
+    await tester.tap(find.text(text.isEmpty ? '添加笔记' : text));
     await tester.pumpAndSettle();
     expect(find.byType(TextField), findsOneWidget);
     return articles;
@@ -261,7 +261,7 @@ void main() {
         greaterThan(tester.getBottomLeft(summaryCard).dy),
       );
       expect(
-        tester.getTopLeft(find.text('我的笔记')).dy,
+        tester.getTopLeft(find.text('笔记')).dy,
         lessThan(tester.getTopLeft(find.text('链接内容总结')).dy),
       );
       expect(find.text('原始文字'), findsNothing);

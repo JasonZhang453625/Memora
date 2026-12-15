@@ -1,10 +1,13 @@
 import 'account_vault.dart';
 import 'dart:async';
+import 'dart:math' as math;
 import '../../shared/utils/app_log.dart';
 
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:uuid/uuid.dart';
 
+import '../models/settings.dart';
+import 'memory_sync_state.dart';
 import 'sync_payload_policy.dart';
 
 enum SyncConflictStatus { pending, resolved }
@@ -214,10 +217,14 @@ class SyncConflictService {
     );
     final value = existing.isEmpty
         ? conflict
-        : conflict.copyWith(
-            // Preserve the stable conflict id when a newer remote version is
-            // observed before the user resolves the conflict.
+        : SyncConflictRecord.fromJson(
+            Map<String, dynamic>.from(existing),
+          ).copyWith(
             remoteEntityRevision: conflict.remoteEntityRevision,
+            remoteServerSeq: conflict.remoteServerSeq,
+            remotePayload: conflict.remotePayload,
+            remoteDeleted: conflict.remoteDeleted,
+            conflictPaths: conflict.conflictPaths,
           );
     final key = existing.isEmpty ? conflict.id : existing['id'];
     await box.put(key, value.toJson());
@@ -256,6 +263,16 @@ class SyncConflictService {
         // Ignore malformed historical entries; they must not block sync.
       }
     }
+    final memory = await MemorySyncState.read(_vault, accountId);
+    for (final entry in MemorySyncState.map(memory['syncConflicts']).values) {
+      final conflict = SyncConflictRecord.fromJson(
+        Map<String, dynamic>.from(entry as Map),
+      );
+      if (conflict.accountId == accountId &&
+          conflict.collection == MemorySyncState.collection) {
+        records.add(conflict);
+      }
+    }
     records.sort((a, b) => b.createdAt.compareTo(a.createdAt));
     return records;
   }
@@ -264,12 +281,21 @@ class SyncConflictService {
     return (await pending(accountId: accountId)).length;
   }
 
-  Stream<int> watchCount({required String accountId}) async* {
-    yield await count(accountId: accountId);
-    await for (final _ in _changes.stream) {
-      yield await count(accountId: accountId);
-    }
-  }
+  Stream<int> watchCount({required String accountId}) =>
+      Stream<int>.multi((controller) {
+        void refresh() => count(
+          accountId: accountId,
+        ).then(controller.add, onError: controller.addError);
+        final local = _changes.stream.listen((_) => refresh());
+        final memory = MemorySyncState.changes
+            .where((id) => id == accountId)
+            .listen((_) => refresh());
+        controller.onCancel = () async {
+          await local.cancel();
+          await memory.cancel();
+        };
+        refresh();
+      });
 
   Future<void> markResolved(String id) async {
     final box = await _openBox();
@@ -295,6 +321,141 @@ class JsonMergeResult {
   const JsonMergeResult({required this.merged, required this.conflictPaths});
 
   bool get hasConflicts => conflictPaths.isNotEmpty;
+}
+
+/// Collection-aware three-way merge that avoids false conflicts on
+/// monotonic counters, timestamps, or untouched default settings on first sync.
+JsonMergeResult mergeSyncPayloads({
+  required String collection,
+  required Map<String, dynamic> base,
+  required Map<String, dynamic> local,
+  required Map<String, dynamic> remote,
+}) {
+  if (collection == SyncPayloadPolicy.appSettingsCollection) {
+    return _mergeAppSettings(base: base, local: local, remote: remote);
+  }
+  if (collection == 'articles' || collection == 'chat_threads') {
+    return _mergeWithLaterUpdatedAt(base: base, local: local, remote: remote);
+  }
+  return threeWayMerge(base: base, local: local, remote: remote);
+}
+
+JsonMergeResult _mergeAppSettings({
+  required Map<String, dynamic> base,
+  required Map<String, dynamic> local,
+  required Map<String, dynamic> remote,
+}) {
+  final baseCopy = Map<String, dynamic>.from(base);
+  final localCopy = Map<String, dynamic>.from(local);
+  final remoteCopy = Map<String, dynamic>.from(remote);
+
+  final baseTokens = _optionalInt(baseCopy.remove('totalTokensUsed'));
+  final localTokens = _optionalInt(localCopy.remove('totalTokensUsed'));
+  final remoteTokens = _optionalInt(remoteCopy.remove('totalTokensUsed'));
+
+  baseCopy.remove('firstLaunchMs');
+  final localFirstLaunch = _optionalInt(localCopy.remove('firstLaunchMs'));
+  final remoteFirstLaunch = _optionalInt(remoteCopy.remove('firstLaunchMs'));
+
+  for (final deviceOnlyKey in const ['cloudSyncEnabled', 'localDisplayName']) {
+    baseCopy.remove(deviceOnlyKey);
+    localCopy.remove(deviceOnlyKey);
+    remoteCopy.remove(deviceOnlyKey);
+  }
+
+  final localSchema = _optionalInt(localCopy.remove('schemaVersion'));
+  final remoteSchema = _optionalInt(remoteCopy.remove('schemaVersion'));
+  baseCopy.remove('schemaVersion');
+
+  if (baseCopy.isEmpty) {
+    final defaults = AppSettings().toSyncJson()
+      ..remove('firstLaunchMs')
+      ..remove('totalTokensUsed')
+      ..remove('schemaVersion');
+    for (final entry in defaults.entries) {
+      if (localCopy.containsKey(entry.key) &&
+          remoteCopy.containsKey(entry.key)) {
+        baseCopy[entry.key] = entry.value;
+      }
+    }
+  }
+
+  final result = threeWayMerge(
+    base: baseCopy,
+    local: localCopy,
+    remote: remoteCopy,
+  );
+  final merged = Map<String, dynamic>.from(result.merged);
+  if (localSchema != null || remoteSchema != null) {
+    merged['schemaVersion'] = math.max(localSchema ?? 1, remoteSchema ?? 1);
+  }
+  final mergedFirstLaunch = _minNonNullInt(localFirstLaunch, remoteFirstLaunch);
+  if (mergedFirstLaunch != null) {
+    merged['firstLaunchMs'] = mergedFirstLaunch;
+  }
+  if (localTokens != null || remoteTokens != null) {
+    final l = localTokens ?? 0;
+    final r = remoteTokens ?? 0;
+    final b = baseTokens ?? 0;
+    merged['totalTokensUsed'] = baseTokens != null
+        ? math.max(math.max(l, r), l + r - b)
+        : math.max(l, r);
+  }
+  return JsonMergeResult(
+    merged: merged,
+    conflictPaths: result.conflictPaths,
+  );
+}
+
+JsonMergeResult _mergeWithLaterUpdatedAt({
+  required Map<String, dynamic> base,
+  required Map<String, dynamic> local,
+  required Map<String, dynamic> remote,
+}) {
+  final baseCopy = Map<String, dynamic>.from(base);
+  final localCopy = Map<String, dynamic>.from(local);
+  final remoteCopy = Map<String, dynamic>.from(remote);
+
+  baseCopy.remove('updatedAt');
+  final localUpdatedAt = localCopy.remove('updatedAt');
+  final remoteUpdatedAt = remoteCopy.remove('updatedAt');
+
+  final result = threeWayMerge(
+    base: baseCopy,
+    local: localCopy,
+    remote: remoteCopy,
+  );
+  final merged = Map<String, dynamic>.from(result.merged);
+  final later = _laterTimestamp(localUpdatedAt, remoteUpdatedAt);
+  if (later != null) {
+    merged['updatedAt'] = later;
+  }
+  return JsonMergeResult(
+    merged: merged,
+    conflictPaths: result.conflictPaths,
+  );
+}
+
+int? _optionalInt(dynamic value) {
+  if (value is num) return value.toInt();
+  return null;
+}
+
+int? _minNonNullInt(int? a, int? b) {
+  if (a == null) return b;
+  if (b == null) return a;
+  return math.min(a, b);
+}
+
+dynamic _laterTimestamp(dynamic a, dynamic b) {
+  if (a == null) return b;
+  if (b == null) return a;
+  final dtA = a is String ? DateTime.tryParse(a) : null;
+  final dtB = b is String ? DateTime.tryParse(b) : null;
+  if (dtA != null && dtB != null) {
+    return dtA.isAfter(dtB) ? a : b;
+  }
+  return a;
 }
 
 /// Performs a conservative JSON three-way merge. Maps are merged recursively;

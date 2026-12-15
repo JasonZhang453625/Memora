@@ -115,4 +115,19 @@ void main() {
     final gradient = (ink.decoration as BoxDecoration).gradient as LinearGradient;
     expect(gradient.colors, contains(const Color(0xFFD97706)));
   });
+
+  testWidgets('default empty avatarId renders Memora logo avatar', (
+    tester,
+  ) async {
+    await pumpSettings(
+      tester,
+      avatarId: '',
+      isLoggedIn: true,
+      email: 'noah@example.com',
+      remoteDisplayName: 'Noah',
+    );
+
+    expect(find.byType(MemoraDefaultAvatar), findsOneWidget);
+    expect(find.byType(AvatarPresetImage), findsNothing);
+  });
 }

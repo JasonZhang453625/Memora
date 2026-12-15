@@ -83,8 +83,12 @@ final missingSourceFilesProvider = StateProvider<Set<String>>(
 /// resume automatically after an app restart.
 final processingQueueProvider = Provider<ProcessingQueue>((ref) {
   var disposed = false;
-  ref.onDispose(() => disposed = true);
-  final queue = ProcessingQueue(
+  late final ProcessingQueue queue;
+  ref.onDispose(() {
+    disposed = true;
+    queue.dispose();
+  });
+  queue = ProcessingQueue(
     getArticles: () => disposed
         ? const []
         : ref.read(articlesProvider).valueOrNull ?? const [],
@@ -119,6 +123,8 @@ final processingQueueProvider = Provider<ProcessingQueue>((ref) {
     },
     prepareRetry: (article) =>
         ref.read(processingPipelineProvider).prepareRetry(article),
+    maxAutoRetries: ProcessingQueue.defaultMaxAutoRetries,
+    canAutoRetry: isRetryableProcessingFailure,
     canProcess: (article) {
       if (article.isLocalImage) {
         if (ref.read(imageUnderstandingServiceProvider) == null &&

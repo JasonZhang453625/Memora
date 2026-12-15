@@ -23,7 +23,11 @@ class _ProcessingQueueHostState extends ConsumerState<ProcessingQueueHost>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) ref.read(processingQueueProvider).resume();
+      if (!mounted) return;
+      final state = WidgetsBinding.instance.lifecycleState;
+      ref
+          .read(processingQueueProvider)
+          .setForeground(state == null || state == AppLifecycleState.resumed);
     });
   }
 
@@ -35,8 +39,12 @@ class _ProcessingQueueHostState extends ConsumerState<ProcessingQueueHost>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final queue = ref.read(processingQueueProvider);
     if (state == AppLifecycleState.resumed) {
-      ref.read(processingQueueProvider).resume();
+      queue.setForeground(true);
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      queue.setForeground(false);
     }
   }
 

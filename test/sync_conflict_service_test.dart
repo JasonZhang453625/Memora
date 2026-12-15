@@ -189,4 +189,165 @@ void main() {
       expect(pending.single.baseEntityRevision, 2);
     },
   );
+
+  test(
+    'mergeSyncPayloads merges app_settings monotonically and handles first-sync defaults',
+    () {
+      final base = AppSettings(
+        firstLaunchMs: 1000,
+        totalTokensUsed: 100,
+        avatarId: '',
+        fontSize: 12,
+      ).toSyncJson();
+      final local = AppSettings(
+        firstLaunchMs: 1000,
+        totalTokensUsed: 150,
+        avatarId: 'fox',
+        fontSize: 12,
+      ).toSyncJson();
+      final remote = AppSettings(
+        firstLaunchMs: 2000,
+        totalTokensUsed: 180,
+        avatarId: '',
+        fontSize: 18,
+      ).toSyncJson();
+
+      final merged = mergeSyncPayloads(
+        collection: SyncCollections.appSettings,
+        base: base,
+        local: local,
+        remote: remote,
+      );
+      expect(merged.hasConflicts, isFalse);
+      expect(merged.merged['avatarId'], 'fox');
+      expect(merged.merged['fontSize'], 18.0);
+      expect(merged.merged['firstLaunchMs'], 1000);
+      expect(merged.merged['totalTokensUsed'], 230);
+
+      // First-sync conflict with empty base: untouched defaults must not conflict.
+      final firstSyncMerge = mergeSyncPayloads(
+        collection: SyncCollections.appSettings,
+        base: const {},
+        local: AppSettings(
+          firstLaunchMs: 3000,
+          totalTokensUsed: 10,
+          avatarId: 'panda',
+        ).toSyncJson(),
+        remote: AppSettings(
+          firstLaunchMs: 1000,
+          totalTokensUsed: 90,
+          themeModeIndex: 2,
+          fontSize: 16,
+        ).toSyncJson(),
+      );
+      expect(firstSyncMerge.hasConflicts, isFalse);
+      expect(firstSyncMerge.merged['avatarId'], 'panda');
+      expect(firstSyncMerge.merged['themeModeIndex'], 2);
+      expect(firstSyncMerge.merged['fontSize'], 16.0);
+      expect(firstSyncMerge.merged['firstLaunchMs'], 1000);
+      expect(firstSyncMerge.merged['totalTokensUsed'], 90);
+    },
+  );
+
+  test(
+    'mergeSyncPayloads merges non-overlapping article edits without updatedAt conflict',
+    () {
+      final merged = mergeSyncPayloads(
+        collection: SyncCollections.articles,
+        base: {
+          'id': 'a1',
+          'title': 'Article',
+          'userState': {'favorite': false, 'folderId': null},
+          'updatedAt': '2026-01-01T00:00:00.000Z',
+        },
+        local: {
+          'id': 'a1',
+          'title': 'Article',
+          'userState': {'favorite': true, 'folderId': null},
+          'updatedAt': '2026-01-02T00:00:00.000Z',
+        },
+        remote: {
+          'id': 'a1',
+          'title': 'Article',
+          'userState': {'favorite': false, 'folderId': 'f1'},
+          'updatedAt': '2026-01-03T00:00:00.000Z',
+        },
+      );
+      expect(merged.hasConflicts, isFalse);
+      expect((merged.merged['userState'] as Map)['favorite'], isTrue);
+      expect((merged.merged['userState'] as Map)['folderId'], 'f1');
+      expect(merged.merged['updatedAt'], '2026-01-03T00:00:00.000Z');
+    },
+  );
+
+  test(
+    'subsequent remote event does not overwrite unresolved local conflict',
+    () async {
+      final outbox = SyncOutboxService();
+      final shadow = SyncShadowService();
+      final conflicts = SyncConflictService();
+      final applier = SyncApplyService(
+        outbox: outbox,
+        shadow: shadow,
+        conflicts: conflicts,
+      );
+      await applier.applyEvents(const []);
+      const accountId = 'user-1';
+      final settings = await Hive.openBox<AppSettings>('app_settings');
+      await settings.put('settings', AppSettings(avatarId: 'fox'));
+      await outbox.enqueue(
+        SyncOutboxRecord.create(
+          accountId: accountId,
+          collection: SyncCollections.appSettings,
+          itemId: 'settings',
+          operation: SyncOperation.upsert,
+          payload: AppSettings(avatarId: 'fox').toSyncJson(),
+          baseEntityRevision: 1,
+          basePayload: AppSettings(avatarId: '').toSyncJson(),
+        ),
+      );
+
+      // Revision 2 conflicts on avatarId -> stored as pending conflict.
+      await applier.applyEvents([
+        {
+          'serverSeq': 2,
+          'entityRevision': 2,
+          'deviceId': 'remote-device',
+          'collection': SyncCollections.appSettings,
+          'itemId': 'settings',
+          'op': SyncOperation.upsert.name,
+          'payload': SyncProtocol.wrapPayload(
+            accountId: accountId,
+            collection: SyncCollections.appSettings,
+            itemId: 'settings',
+            data: AppSettings(avatarId: 'cat').toSyncJson(),
+          ),
+        },
+      ], accountId: accountId);
+
+      // Revision 3 arrives before user resolves conflict -> local 'fox' must stay intact.
+      await applier.applyEvents([
+        {
+          'serverSeq': 3,
+          'entityRevision': 3,
+          'deviceId': 'remote-device',
+          'collection': SyncCollections.appSettings,
+          'itemId': 'settings',
+          'op': SyncOperation.upsert.name,
+          'payload': SyncProtocol.wrapPayload(
+            accountId: accountId,
+            collection: SyncCollections.appSettings,
+            itemId: 'settings',
+            data: AppSettings(avatarId: 'owl').toSyncJson(),
+          ),
+        },
+      ], accountId: accountId);
+
+      expect(settings.get('settings')?.avatarId, 'fox');
+      final pending = await conflicts.pending(accountId: accountId);
+      expect(pending, hasLength(1));
+      expect(pending.single.remoteEntityRevision, 3);
+      expect(pending.single.remotePayload?['avatarId'], 'owl');
+    },
+  );
 }

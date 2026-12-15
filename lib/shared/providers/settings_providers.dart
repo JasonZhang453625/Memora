@@ -47,8 +47,11 @@ class SettingsNotifier extends StateNotifier<AsyncValue<AppSettings>> {
       // Hive appends updates. Remove obsolete frames without syncing a local migration.
       if (migrateProviders) await _box!.compact();
     }
-    state = AsyncValue.data(settings);
+    if (mounted) state = AsyncValue.data(settings);
   }
+
+  /// Reloads settings from Hive after sync without emitting a loading state.
+  Future<void> refresh() => _load();
 
   Future<void> _save(AppSettings settings) async {
     _box ??= await _vault.openBox<AppSettings>(_boxName);
@@ -61,7 +64,7 @@ class SettingsNotifier extends StateNotifier<AsyncValue<AppSettings>> {
           itemId: _key,
           payload: settings.toSyncJson(),
         );
-    state = AsyncValue.data(settings);
+    if (mounted) state = AsyncValue.data(settings);
   }
 
   Future<void> setFontSize(double size) async {
@@ -203,8 +206,12 @@ class SettingsNotifier extends StateNotifier<AsyncValue<AppSettings>> {
   }
 
   Future<void> setLocalDisplayName(String name) async {
+    await ready;
     final current = state.valueOrNull ?? AppSettings();
-    await _save(current.copyWith(localDisplayName: name.trim()));
+    final next = current.copyWith(localDisplayName: name.trim());
+    _box ??= await _vault.openBox<AppSettings>(_boxName);
+    await _box!.put(_key, next);
+    if (mounted) state = AsyncValue.data(next);
   }
 
   Future<void> updateSourcePlatformOrder(List<String> order) async {

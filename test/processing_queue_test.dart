@@ -254,4 +254,234 @@ void main() {
     );
     expect(records['failed']!.hostedTaskGeneration, 'fresh-generation');
   });
+
+  group('Automatic retry', () {
+    test(
+      'auto-retries retryable failures up to maxAutoRetries and recovers',
+      () async {
+        final records = <String, Article>{
+          'doc': article('doc', status: ProcessingStatus.pending),
+        };
+        var attempts = 0;
+        final queue = ProcessingQueue(
+          getArticles: () => records.values.toList(),
+          save: (value) async => records[value.id] = value,
+          prepareRetry: (value) async =>
+              value.copyWith(retryCount: value.retryCount + 1),
+          canProcess: (_) => true,
+          maxAutoRetries: ProcessingQueue.defaultMaxAutoRetries,
+          autoRetryDelay: (_) => Duration.zero,
+          process: (value) async {
+            attempts++;
+            final updated = attempts < 3
+                ? value.copyWith(
+                    processingStatus: ProcessingStatus.failed,
+                    processingError: 'summary: task_observation_timeout',
+                  )
+                : value.copyWith(
+                    processingStatus: ProcessingStatus.completed,
+                    processingError: Article.clearValue,
+                  );
+            records[value.id] = updated;
+            return updated;
+          },
+        );
+        addTearDown(queue.dispose);
+
+        queue.resume();
+        await queue.whenIdle;
+
+        expect(attempts, 3);
+        expect(records['doc']!.processingStatus, ProcessingStatus.completed);
+        expect(records['doc']!.retryCount, 2);
+      },
+    );
+
+    test(
+      'stops after maxAutoRetries failures and leaves item failed for manual retry',
+      () async {
+        final records = <String, Article>{
+          'doc': article('doc', status: ProcessingStatus.pending),
+        };
+        var attempts = 0;
+        final queue = ProcessingQueue(
+          getArticles: () => records.values.toList(),
+          save: (value) async => records[value.id] = value,
+          prepareRetry: (value) async =>
+              value.copyWith(retryCount: value.retryCount + 1),
+          canProcess: (_) => true,
+          maxAutoRetries: ProcessingQueue.defaultMaxAutoRetries,
+          autoRetryDelay: (_) => Duration.zero,
+          process: (value) async {
+            attempts++;
+            final failed = value.copyWith(
+              processingStatus: ProcessingStatus.failed,
+              processingError: 'summary: task_observation_failed',
+            );
+            records[value.id] = failed;
+            return failed;
+          },
+        );
+        addTearDown(queue.dispose);
+
+        queue.resume();
+        await queue.whenIdle;
+
+        expect(attempts, 4);
+        expect(records['doc']!.processingStatus, ProcessingStatus.failed);
+        expect(records['doc']!.retryCount, 3);
+
+        // Manual retry starts a fresh auto-retry budget too.
+        await queue.retry(records['doc']!);
+        await queue.whenIdle;
+        expect(attempts, 8);
+        expect(records['doc']!.retryCount, 7);
+      },
+    );
+
+    test('does not auto-retry deterministic non-retryable failures', () async {
+      final records = <String, Article>{
+        'too-large': article('too-large', status: ProcessingStatus.pending),
+        'cancelled': article('cancelled', status: ProcessingStatus.pending),
+      };
+      var attempts = 0;
+      final queue = ProcessingQueue(
+        getArticles: () => records.values.toList(),
+        save: (value) async => records[value.id] = value,
+        prepareRetry: (value) async =>
+            value.copyWith(retryCount: value.retryCount + 1),
+        canProcess: (_) => true,
+        maxAutoRetries: ProcessingQueue.defaultMaxAutoRetries,
+        autoRetryDelay: (_) => Duration.zero,
+        process: (value) async {
+          attempts++;
+          final failed = value.copyWith(
+            processingStatus: ProcessingStatus.failed,
+            processingError: value.id == 'too-large'
+                ? 'summary: hosted_task_request_too_large: too big'
+                : 'summary: task_cancelled',
+          );
+          records[value.id] = failed;
+          return failed;
+        },
+      );
+      addTearDown(queue.dispose);
+
+      queue.resume();
+      await queue.whenIdle;
+
+      expect(attempts, 2);
+      expect(records['too-large']!.processingStatus, ProcessingStatus.failed);
+      expect(records['too-large']!.retryCount, 0);
+      expect(records['cancelled']!.processingStatus, ProcessingStatus.failed);
+      expect(records['cancelled']!.retryCount, 0);
+    });
+
+    test(
+      'cooldown delay keeps item pending without blocking other queued jobs',
+      () async {
+        final records = <String, Article>{
+          'first': article('first', status: ProcessingStatus.pending),
+          'second': article('second', status: ProcessingStatus.pending),
+        };
+        var firstAttempts = 0;
+        var secondAttempts = 0;
+        final queue = ProcessingQueue(
+          getArticles: () => records.values.toList(),
+          save: (value) async => records[value.id] = value,
+          prepareRetry: (value) async =>
+              value.copyWith(retryCount: value.retryCount + 1),
+          canProcess: (_) => true,
+          maxAutoRetries: ProcessingQueue.defaultMaxAutoRetries,
+          autoRetryDelay: (_) => const Duration(milliseconds: 30),
+          process: (value) async {
+            if (value.id == 'second') {
+              secondAttempts++;
+              final done = value.copyWith(
+                processingStatus: ProcessingStatus.completed,
+              );
+              records[value.id] = done;
+              return done;
+            }
+            firstAttempts++;
+            final updated = firstAttempts == 1
+                ? value.copyWith(
+                    processingStatus: ProcessingStatus.failed,
+                    processingError: 'summary: task_observation_timeout',
+                  )
+                : value.copyWith(
+                    processingStatus: ProcessingStatus.completed,
+                  );
+            records[value.id] = updated;
+            return updated;
+          },
+        );
+        addTearDown(queue.dispose);
+
+        queue.resume();
+        await queue.whenIdle;
+
+        expect(firstAttempts, 1);
+        expect(secondAttempts, 1);
+        expect(records['second']!.processingStatus, ProcessingStatus.completed);
+        expect(records['first']!.processingStatus, ProcessingStatus.pending);
+        expect(records['first']!.retryCount, 1);
+
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        await queue.whenIdle;
+
+        expect(firstAttempts, 2);
+        expect(records['first']!.processingStatus, ProcessingStatus.completed);
+      },
+    );
+
+    test(
+      'defers remaining retries while backgrounded and completes on foreground resume',
+      () async {
+        final records = <String, Article>{
+          'bg': article('bg', status: ProcessingStatus.pending),
+        };
+        var inForeground = false;
+        var attempts = 0;
+        final queue = ProcessingQueue(
+          getArticles: () => records.values.toList(),
+          save: (value) async => records[value.id] = value,
+          prepareRetry: (value) async =>
+              value.copyWith(retryCount: value.retryCount + 1),
+          canProcess: (_) => true,
+          maxAutoRetries: ProcessingQueue.defaultMaxAutoRetries,
+          autoRetryDelay: (_) => Duration.zero,
+          process: (value) async {
+            attempts++;
+            final updated = inForeground
+                ? value.copyWith(processingStatus: ProcessingStatus.completed)
+                : value.copyWith(
+                    processingStatus: ProcessingStatus.failed,
+                    processingError: 'summary: task_observation_timeout',
+                  );
+            records[value.id] = updated;
+            return updated;
+          },
+        );
+        addTearDown(queue.dispose);
+
+        queue.setForeground(false);
+        queue.resume();
+        await queue.whenIdle;
+
+        // Initial attempt + 1 background retry, then held pending for foreground.
+        expect(attempts, 2);
+        expect(records['bg']!.processingStatus, ProcessingStatus.pending);
+        expect(records['bg']!.retryCount, 2);
+
+        // Returning to foreground immediately runs and completes the summary.
+        inForeground = true;
+        queue.setForeground(true);
+        await queue.whenIdle;
+
+        expect(attempts, 3);
+        expect(records['bg']!.processingStatus, ProcessingStatus.completed);
+      },
+    );
+  });
 }

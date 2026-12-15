@@ -93,7 +93,12 @@ Future<SyncResult?> _syncNow(Ref ref) async {
   final coordinator = ref.watch(_syncCoordinatorProvider);
 
   Future<SyncResult> run(AuthSession current) {
-    return coordinator.run(() => _runAccountSync(ref, current));
+    if (session.user.id != current.user.id ||
+        session.device.id != current.device.id ||
+        current.user.id != current.device.userId) {
+      throw const SyncAccountMismatchException();
+    }
+    return coordinator.run(current, () => _runAccountSync(ref, current));
   }
 
   SyncResult result;
@@ -104,6 +109,12 @@ Future<SyncResult?> _syncNow(Ref ref) async {
     final refreshed = await ref.read(authControllerProvider.notifier).refresh();
     if (refreshed == null) rethrow;
     result = await run(refreshed);
+  }
+  if (ref.read(currentSessionProvider)?.user.id != session.user.id) {
+    throw const SyncAccountMismatchException();
+  }
+  if (ref.exists(syncConflictsProvider)) {
+    ref.invalidate(syncConflictsProvider);
   }
   final changed = result.appliedCollections;
   if (changed.isNotEmpty) {
@@ -125,8 +136,18 @@ Future<SyncResult?> _syncNow(Ref ref) async {
       ref.invalidate(filterGroupsProvider);
     }
     if (changed.contains(SyncCollections.appSettings)) {
-      ref.invalidate(settingsProvider);
+      if (ref.exists(settingsProvider)) {
+        await ref.read(settingsProvider.notifier).refresh();
+      } else {
+        ref.invalidate(settingsProvider);
+      }
     }
+  }
+  if (ref.exists(authControllerProvider)) {
+    await ref
+        .read(authControllerProvider.notifier)
+        .refreshProfile()
+        .timeout(const Duration(seconds: 5), onTimeout: () {});
   }
   return result;
 }
@@ -162,8 +183,13 @@ final syncConflictsProvider = FutureProvider<List<SyncConflictRecord>>((ref) {
 /// Hive session box just to enqueue a local mutation.
 String? readInitializedSyncAccountId(Ref ref) {
   try {
-    if (!ref.exists(currentSessionProvider)) return null;
-    return ref.read(currentSessionProvider)?.user.id;
+    if (ref.exists(currentSessionProvider)) {
+      return ref.read(currentSessionProvider)?.user.id;
+    }
+    if (ref.exists(authControllerProvider)) {
+      return ref.read(authControllerProvider).valueOrNull?.user.id;
+    }
+    return null;
   } catch (_) {
     return null;
   }
@@ -332,9 +358,19 @@ Future<void> _enqueueSnapshotMutation(
 class _SyncCoordinator {
   Future<SyncResult>? _active;
 
-  Future<SyncResult> run(Future<SyncResult> Function() operation) async {
+  (String, String)? _owner;
+
+  Future<SyncResult> run(
+    AuthSession session,
+    Future<SyncResult> Function() operation,
+  ) async {
+    final owner = (session.user.id, session.device.id);
     final active = _active;
-    if (active != null) return active;
+    if (active != null) {
+      if (_owner != owner) throw const SyncAccountMismatchException();
+      return active;
+    }
+    _owner = owner;
     final next = operation();
     _active = next;
     try {

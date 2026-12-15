@@ -16,7 +16,7 @@ class AvatarPreset {
   String name({required bool zh}) => zh ? zhName : enName;
 }
 
-/// Persisted value meaning "no preset selected" (initial-letter avatar).
+/// Persisted value meaning "no preset selected" (default Memora logo avatar).
 const String kDefaultAvatarId = '';
 
 const List<AvatarPreset> kAvatarPresets = [

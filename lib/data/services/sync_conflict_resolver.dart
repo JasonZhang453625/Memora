@@ -1,4 +1,5 @@
 import 'sync_apply_service.dart';
+import 'long_term_memory.dart';
 import 'sync_conflict_service.dart';
 import 'sync_mutation_service.dart';
 import 'sync_outbox_service.dart';
@@ -20,6 +21,10 @@ class SyncConflictResolver {
   });
 
   Future<void> keepLocal(SyncConflictRecord conflict) async {
+    if (conflict.collection == SyncCollections.personalMemories) {
+      final memory = await LongTermMemory.open(conflict.accountId);
+      return memory.resolveMemoryConflict(conflict, keepLocal: true);
+    }
     if (conflict.localDeleted) {
       await applier.applyResolvedDelete(
         collection: conflict.collection,
@@ -57,6 +62,10 @@ class SyncConflictResolver {
   }
 
   Future<void> useRemote(SyncConflictRecord conflict) async {
+    if (conflict.collection == SyncCollections.personalMemories) {
+      final memory = await LongTermMemory.open(conflict.accountId);
+      return memory.resolveMemoryConflict(conflict, keepLocal: false);
+    }
     if (conflict.remoteDeleted) {
       await applier.applyResolvedDelete(
         collection: conflict.collection,

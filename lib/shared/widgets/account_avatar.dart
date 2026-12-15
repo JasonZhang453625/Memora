@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../data/models/avatar_presets.dart';
-import '../providers/auth_provider.dart';
 import '../providers/settings_providers.dart';
 
 /// Circular SVG rendering of a built-in [AvatarPreset].
@@ -27,6 +26,31 @@ class AvatarPresetImage extends StatelessWidget {
   }
 }
 
+/// Circular Memora logo rendering used as the default avatar.
+class MemoraDefaultAvatar extends StatelessWidget {
+  final double size;
+
+  const MemoraDefaultAvatar({super.key, this.size = 32});
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return ClipOval(
+      child: Container(
+        width: size,
+        height: size,
+        color: dark ? const Color(0xFFF3F8FF) : Colors.white,
+        padding: EdgeInsets.all(size * 0.14),
+        child: Image.asset(
+          'assets/branding/memora_logo.png',
+          fit: BoxFit.contain,
+          semanticLabel: 'Memora',
+        ),
+      ),
+    );
+  }
+}
+
 class AccountAvatar extends ConsumerWidget {
   final double size;
 
@@ -44,37 +68,6 @@ class AccountAvatar extends ConsumerWidget {
       return AvatarPresetImage(preset: preset, size: size);
     }
 
-    final loggedIn = ref.watch(isLoggedInProvider);
-    final email = ref.watch(currentEmailProvider)?.trim() ?? '';
-    final displayName = loggedIn
-        ? (ref.watch(currentDisplayNameProvider) ?? '')
-        : ref.watch(localDisplayNameProvider).trim();
-    final initialSource = displayName.isNotEmpty
-        ? displayName
-        : (loggedIn ? email : '');
-    final primary = Theme.of(context).colorScheme.primary;
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        gradient: LinearGradient(
-          colors: [primary, primary.withValues(alpha: 0.6)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-      ),
-      alignment: Alignment.center,
-      child: initialSource.isNotEmpty
-          ? Text(
-              initialSource.characters.first.toUpperCase(),
-              style: TextStyle(
-                fontSize: size * 0.42,
-                fontWeight: FontWeight.w700,
-                color: Colors.white,
-              ),
-            )
-          : Icon(Icons.person_rounded, size: size / 2, color: Colors.white),
-    );
+    return MemoraDefaultAvatar(size: size);
   }
 }

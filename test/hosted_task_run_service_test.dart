@@ -1103,6 +1103,85 @@ void main() {
       HostedTaskBindingState.abandoned,
     );
   });
+
+  test(
+    'resuming a bound run retries transient network errors before succeeding',
+    () async {
+      final store = _MemoryTaskRunStore();
+      var posts = 0;
+      var gets = 0;
+      final client = MockClient((request) async {
+        if (request.method == 'POST') {
+          posts++;
+          return http.Response(
+            jsonEncode(_snapshot(status: 'running', task: 'summary.article')),
+            202,
+          );
+        }
+        gets++;
+        if (gets < 3) {
+          throw http.ClientException('connection aborted in background');
+        }
+        return http.Response(
+          jsonEncode(
+            _snapshot(
+              status: 'completed',
+              task: 'summary.article',
+              result: {'schemaVersion': 1, 'overview': 'Recovered'},
+            ),
+          ),
+          200,
+        );
+      });
+      const operation = HostedTaskOperationContext(
+        articleId: 'article-bg',
+        generation: 'gen-1',
+        stage: 'summary.article',
+      );
+      final firstService = HostedTaskRunService(
+        getSession: _session,
+        refreshSession: () async => null,
+        model: 'mimo-v2.5-pro',
+        maxBodyBytes: 1024 * 1024,
+        pollInterval: const Duration(milliseconds: 1),
+        runStore: store,
+        delay: (_) async => throw StateError('simulated pause'),
+      );
+      final retryService = HostedTaskRunService(
+        getSession: _session,
+        refreshSession: () async => null,
+        model: 'mimo-v2.5-pro',
+        maxBodyBytes: 1024 * 1024,
+        pollInterval: Duration.zero,
+        jitterSource: () => 0,
+        delay: (_) async {},
+        runStore: store,
+      );
+
+      await http.runWithClient(() async {
+        await expectLater(
+          firstService.run(
+            profile: HostedTaskProfile.summaryArticle,
+            input: {'content': 'body', 'language': 'en'},
+            idempotencyKey: 'bg-key',
+            operation: operation,
+          ),
+          throwsA(isA<StateError>()),
+        );
+
+        final result = await retryService.run(
+          profile: HostedTaskProfile.summaryArticle,
+          input: {'content': 'body', 'language': 'en'},
+          idempotencyKey: 'bg-key',
+          operation: operation,
+        );
+        expect(result.result['overview'], 'Recovered');
+      }, () => client);
+
+      expect(posts, 1);
+      expect(gets, 3);
+    },
+  );
 }
 
 class _MemoryTaskRunStore implements HostedTaskRunStore {

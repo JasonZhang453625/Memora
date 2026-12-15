@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../shared/providers/locale_provider.dart';
 import '../../shared/utils/url_helpers.dart';
+import '../../shared/widgets/glass_surface.dart';
 
 /// Result returned by [ShareSaveSheet] when the user confirms.
 class ShareSaveResult {
@@ -141,22 +142,33 @@ class _ShareSaveSheetState extends ConsumerState<ShareSaveSheet> {
             Row(
               children: [
                 Expanded(
-                  child: OutlinedButton(
+                  child: GlassButton(
+                    key: const ValueKey('share-save-cancel-button'),
+                    size: GlassButtonSize.lg,
+                    material: GlassMaterial.clear,
+                    pull: false,
                     onPressed: () => Navigator.of(context).pop(),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      child: Text(s.cancel),
-                    ),
+                    child: Text(s.cancel),
                   ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
-                  child: FilledButton.icon(
+                  child: GlassButton(
+                    key: const ValueKey('share-save-confirm-button'),
+                    size: GlassButtonSize.lg,
+                    material: GlassMaterial.tinted,
+                    tintColor: theme.colorScheme.primary,
+                    foregroundColor: Colors.white,
+                    pull: false,
                     onPressed: _submit,
-                    icon: const Icon(Icons.save_rounded),
-                    label: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      child: Text(s.shareSaveAction),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.save_rounded, size: 18),
+                        const SizedBox(width: 8),
+                        Text(s.shareSaveAction),
+                      ],
                     ),
                   ),
                 ),

@@ -7,9 +7,10 @@ import 'package:memora/features/chat/chat_input_bar.dart';
 import 'package:memora/data/models/chat_attachment.dart';
 import 'package:memora/data/services/chat_attachment_service.dart';
 import 'package:memora/shared/utils/locale_strings.dart';
+import 'package:memora/shared/widgets/glass_surface.dart';
 
 void main() {
-  testWidgets('tools and send buttons use matching circular diameters', (
+  testWidgets('composer uses one Gaussian blur and matching circular buttons', (
     tester,
   ) async {
     final controller = TextEditingController();
@@ -32,6 +33,16 @@ void main() {
         ),
       ),
     );
+
+    final fieldGlass = find.ancestor(
+      of: find.byType(TextField),
+      matching: find.byType(GlassSurface),
+    );
+    final optics = tester.widget<GlassSurface>(fieldGlass).optics!;
+    expect(optics.bottomGaussianSigma, 4.0);
+    expect(optics.frostBlur, 0);
+    expect(optics.centerFrost, isNull);
+    expect(optics.dispersion, 0);
 
     final tools = find.byKey(const ValueKey('chat-tools-button'));
     final send = find.byKey(const ValueKey('chat-send-button'));

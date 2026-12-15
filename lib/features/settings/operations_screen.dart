@@ -167,6 +167,7 @@ class _OperationsScreenState extends ConsumerState<OperationsScreen> {
         processingStatus: ProcessingStatus.pending,
         processingStage: Article.clearValue,
         processingError: Article.clearValue,
+        retryCount: 0,
         isFullText: false,
       );
     });
