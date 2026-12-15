@@ -59,22 +59,45 @@ app.*.map.json
 .kotlin/
 **/.kotlin/
 
-# Playwright MCP working dir (local tooling artifacts)
+# Playwright / browser automation working dirs
 .playwright-mcp/
+.playwright-cli/
 
-# Local AI coding assistant state
+# Local AI coding assistant & agent state
 /.agents/
 /.claude/
 /.codex/
+/.codex-remote-attachments/
+/.commandcode/
+/.impeccable/
 /.mimocode/
+/.mimocode-project-id
+/.workbuddy/
+/.github/agents/
+/.github/hooks/
+/.github/skills/
+/skills-lock.json
 
-# Local scratch / working dir
+# Local scratch, logs, runtime & staging dirs
 /tmp/
+/scratchpad/
+/ci-logs/
+/output/
+/_backend_staging/
+*.pid
+/=
+/node_modules/
+/package.json
+/package-lock.json
 
-# Local deployment credentials (never commit)
+# Local deployment credentials & env files (never commit)
 /apikey.txt
+.env
+.env.*
+!.env.example
 
-# Personal / research artifacts (not for public repo)
+# Personal / archive / survey artifacts (not for public repo)
+/存档/
 /docs/简历_项目经历_优化版.md
 /docs/调研问卷.docx
 /docs/调研分析报告.md
@@ -82,3 +105,4 @@ app.*.map.json
 /docs/用户调研问卷.docx
 /docs/FIGMA原型训练手册.md
 /docs/366414913_*.xlsx
+/docs/跨平台内容收藏管理app需求调研.xlsx
