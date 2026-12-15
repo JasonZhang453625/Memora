@@ -1,13 +1,13 @@
 # 文档导航
 
-2026-12-15 更新。Memora（记忆海）定位为个人 **Memory Agent / 记忆助理**。新用户先读[使用指南](OVERVIEW.md)，维护者先看[版本对照与源码入口](CURRENT_STATUS.md)。需要核对安装包时，以 [GitHub Releases](https://github.com/JasonZhang453625/Memora/releases) 中的版本和制品为准。
+2026-12-16 更新。Memora（记忆海）定位为个人 **Memory Agent / 记忆助理**。新用户先读[使用指南](OVERVIEW.md)，维护者先看[版本对照与源码入口](CURRENT_STATUS.md)。需要核对安装包时，以 [GitHub Releases](https://github.com/JasonZhang453625/Memora/releases) 中的版本和制品为准。
 
 | 需要了解什么 | 文档 | 定位 |
 |---|---|---|
 | 安装与运行 | [项目 README](../README.md) | 使用者和新贡献者入口 |
 | 实际使用 | [使用指南](OVERVIEW.md) | 添加资料、提问、换机和常见问题 |
 | 当前实现 | [实现基线](CURRENT_STATUS.md) | 当前能力、源码及验证范围 |
-| 登录与同步 | [访客、账号与同步规则](ACCOUNT_DATA_RULES.md) | 开发中的隔离规则、同步范围与验收场景 |
+| 登录与同步 | [访客、账号与同步规则](ACCOUNT_DATA_RULES.md) | 隔离规则、同步范围与验收场景 |
 | 产品需求 | [PRD](PRD.md) | 需求与验收目标，不是测试报告 |
 | 后续工作 | [路线图](ROADMAP.md) | 阶段计划与未完成项 |
 | 组件与开发约束 | [AGENTS.md](../AGENTS.md) | Flutter、Landing、后端和发布边界 |

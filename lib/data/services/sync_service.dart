@@ -238,6 +238,10 @@ class SyncService {
         });
       }
 
+      final baseCursor = await state.cursor(accountId);
+      // Transport metadata only. Offline queue timestamps describe the edit,
+      // not the time the phone actually sent this batch.
+      final sentAt = DateTime.now();
       final response = await _client
           .post(
             BackendConfig.uri('/sync/push'),
@@ -245,7 +249,12 @@ class SyncService {
             body: jsonEncode({
               'protocolVersion': SyncProtocol.protocolVersion,
               'deviceId': session.device.id,
-              'baseCursor': await state.cursor(accountId),
+              'baseCursor': baseCursor,
+              if (records.any((r) => r.collection == SyncCollections.articles))
+                'clientClock': {
+                  'sentAtMs': sentAt.millisecondsSinceEpoch,
+                  'offsetMinutes': sentAt.timeZoneOffset.inMinutes,
+                },
               'events': events,
             }),
           )

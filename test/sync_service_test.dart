@@ -327,6 +327,14 @@ void main() {
         final body = jsonDecode(request.body) as Map<String, dynamic>;
         final events = body['events'] as List<dynamic>;
         batchSizes.add(events.length);
+        final clock = body['clientClock'] as Map<String, dynamic>;
+        final now = DateTime.now();
+        expect(
+          clock['sentAtMs'],
+          lessThanOrEqualTo(now.millisecondsSinceEpoch),
+        );
+        expect(clock['offsetMinutes'], now.timeZoneOffset.inMinutes);
+        expect(events.first, isNot(contains('clientClock')));
         expect(body['protocolVersion'], SyncProtocol.protocolVersion);
         final first = events.first as Map<String, dynamic>;
         expect(first['protocolVersion'], SyncProtocol.protocolVersion);
