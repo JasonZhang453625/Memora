@@ -731,7 +731,11 @@ class HostedAgentControlService {
 /// the app process dies, the server keeps working and a later call to
 /// [resumeStream] reads the persisted run events/result.
 class HostedAgentService {
+  // The factory gives each create attempt its own observer. Never put a
+  // memory plan on the shared capabilities observer or inside chat history.
+  Map<String, dynamic>? memoryAction;
   final bool personalContextAvailable;
+  final bool longTermMemoryAvailable;
   final bool combinedContextNoteTools;
   final AuthSession? Function() _getSession;
   final Future<AuthSession?> Function() _refreshSession;
@@ -776,6 +780,7 @@ class HostedAgentService {
 
   HostedAgentService({
     this.personalContextAvailable = false,
+    this.longTermMemoryAvailable = false,
     this.combinedContextNoteTools = false,
     required AuthSession? Function() getSession,
     required Future<AuthSession?> Function() refreshSession,
@@ -1422,6 +1427,7 @@ class HostedAgentService {
             mentionedNames.isNotEmpty ||
             normalizedSkills?.isNotEmpty == true ||
             (knowledgeMode == HostedChatKnowledgeMode.only &&
+                !longTermMemoryAvailable &&
                 (evidence['statements'] as List).isNotEmpty))) {
       throw const HostedAgentInputException(
         code: 'invalid_personal_context',
@@ -1452,6 +1458,15 @@ class HostedAgentService {
       'web_search': effectiveWebSearch,
       'local_knowledge': localKnowledge,
       'personal_context': ?evidence,
+      if (localKnowledge && memoryAction != null)
+        'memory_action': {
+          ...memoryAction!,
+          if (normalizedSkills?.isNotEmpty == true ||
+              normalizedAttachments.isNotEmpty ||
+              normalizedFiles.isNotEmpty ||
+              images.isNotEmpty)
+            'direct': false,
+        },
       if (noteEditing) 'note_editing': true,
       if (noteEditing && noteListing)
         'note_listing_offset_minutes': DateTime.now().timeZoneOffset.inMinutes,

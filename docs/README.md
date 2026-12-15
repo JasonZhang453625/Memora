@@ -1,6 +1,6 @@
 # 文档导航
 
-2026-12-15 更新。新用户先读[使用指南](OVERVIEW.md)，维护者先看[版本对照与源码入口](CURRENT_STATUS.md)。需要核对安装包时，以 [GitHub Releases](https://github.com/JasonZhang453625/Memora/releases) 中的版本和制品为准。
+2026-12-15 更新。Memora（记忆海）定位为个人 **Memory Agent / 记忆助理**。新用户先读[使用指南](OVERVIEW.md)，维护者先看[版本对照与源码入口](CURRENT_STATUS.md)。需要核对安装包时，以 [GitHub Releases](https://github.com/JasonZhang453625/Memora/releases) 中的版本和制品为准。
 
 | 需要了解什么 | 文档 | 定位 |
 |---|---|---|
@@ -14,6 +14,7 @@
 
 ## 接口与交付
 
+- [个人 Agent 长期记忆设计与验收](PERSONAL_AGENT_MEMORY.md) · [架构调研与决策](PERSONAL_AGENT_MEMORY_RESEARCH.md)
 - [统一笔记与对话编辑卡片](NOTE_EDITOR.md)
 - [Pi 客户端工具契约](MEMORA_PI_CLIENT_TOOLS.md)
 - [同步 v3 接口、版本兼容与排查](SERVER_AUTH_SYNC_AGENT_PROMPT.md)

@@ -7,7 +7,8 @@ import 'package:uuid/uuid.dart';
 import 'article_providers.dart';
 import 'auth_provider.dart';
 
-/// Device-local consent is deliberately excluded from synced app settings.
+/// A device/account history generation and the separate reminder preferences.
+/// Neither belongs to synced app settings.
 final recallPreferencesProvider =
     StateNotifierProvider<RecallPreferencesController, RecallPreferences?>((
       ref,
@@ -67,6 +68,12 @@ class RecallPreferencesController extends StateNotifier<RecallPreferences?> {
       await initialized;
       if (!mounted) return;
       _box = await Hive.openBox('recall_preferences');
+      if (!mounted) return;
+      final key = '$_owner.epoch';
+      final existing = _box.get(key);
+      if (existing is! String || existing.trim().isEmpty) {
+        await _box.put(key, const Uuid().v4());
+      }
       _refresh();
     } catch (_) {
       // Storage unavailable. Keep both display and access disabled.
@@ -83,22 +90,18 @@ class RecallPreferencesController extends StateNotifier<RecallPreferences?> {
     );
   }
 
-  /// Re-enabling starts fresh. Prior messages cannot acquire new consent.
-  Future<void> setRecall(bool enabled) async {
-    if (!mounted) return;
+  /// Forget earlier excerpts and fence pending work without disabling new
+  /// conversations. Unstamped history is never retroactively enrolled.
+  Future<void> resetHistory() async {
     if (state == null) await ready;
     if (!mounted || state == null) throw StateError('Recall unavailable.');
-    final key = '$_owner.epoch';
-    if (enabled) {
-      if (state!.epoch != null) return;
-      await _box.put(key, const Uuid().v4());
-    } else {
-      final write = _box.delete(key);
-      // Fence outstanding work synchronously, before the disk flush.
-      _refresh();
-      await write;
-    }
+    final write = _box.put('$_owner.epoch', const Uuid().v4());
     _refresh();
+    try {
+      await write;
+    } finally {
+      _refresh();
+    }
   }
 
   Future<void> setSuggestions(bool enabled) async {

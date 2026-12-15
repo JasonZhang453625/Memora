@@ -4,6 +4,7 @@ import 'embedding_service.dart';
 import 'device_embedding_service.dart';
 import 'index_service.dart';
 import 'retrieval_isolate.dart';
+import 'passage_chunks.dart';
 
 /// The result of a retrieval operation.
 class RetrievalResult {
@@ -11,12 +12,14 @@ class RetrievalResult {
   final RetrievalMethod method;
   final Duration duration;
   final List<String> candidateIds;
+  final Map<String, List<PassageSpan>> matches;
 
   const RetrievalResult({
     required this.articles,
     required this.method,
     required this.duration,
     this.candidateIds = const [],
+    this.matches = const {},
   });
 }
 
@@ -83,12 +86,16 @@ class RetrievalService {
   }) async {
     final stopwatch = Stopwatch()..start();
 
+    final sources = {
+      for (final a in articles) a.id: PassageSource.fromArticle(a),
+    };
     final articleMaps = articles
         .map(
           (a) => {
             'id': a.id,
             'title': a.title,
-            'summary': a.retrievalText,
+            'summary': sources[a.id]!.published,
+            'source': sources[a.id]!,
             'tags': a.tags,
           },
         )
@@ -134,7 +141,7 @@ class RetrievalService {
               record.fingerprint ==
                   contentFingerprint(
                     article.title,
-                    article.retrievalText,
+                    sources[article.id]!.published,
                     article.tags,
                   );
         })
@@ -143,6 +150,9 @@ class RetrievalService {
             'articleId': r.articleId,
             'model': r.model,
             'vector': r.vector,
+            if (device &&
+                r.passageFingerprint == sources[r.articleId]!.fingerprint)
+              'passages': r.passages,
           },
         )
         .toList();
@@ -194,6 +204,7 @@ class RetrievalService {
       method: method,
       duration: stopwatch.elapsed,
       candidateIds: output.candidateIds,
+      matches: output.matches,
     );
   }
 }

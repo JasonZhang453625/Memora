@@ -116,41 +116,34 @@ void main() {
     },
   );
 
-  testWidgets('past chats are optional and independent from the web switch', (
+  testWidgets('past chats need no settings entry in either language', (
     tester,
   ) async {
-    var enabled = false;
-    final toggle = find.byKey(const ValueKey('chat-settings-recall'));
     for (final locale in [1, 2]) {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: SizedBox(
-              width: 260,
-              height: 320,
-              child: StatefulBuilder(
-                builder: (context, setState) => ChatSettingsSheet(
-                  s: LocaleStrings.of(locale),
-                  answerLength: 0,
-                  knowledgeSource: 1,
-                  onChanged: (_, _) async {},
-                  webSearchEnabled: false,
-                  webSearchAvailable: true,
-                  onToggleWebSearch: (_) => fail('Unexpected web change'),
-                  recallEnabled: enabled,
-                  onToggleRecall: (value) => setState(() => enabled = value),
-                ),
-              ),
+            body: ChatSettingsSheet(
+              s: LocaleStrings.of(locale),
+              answerLength: 0,
+              knowledgeSource: 1,
+              onChanged: (_, _) async {},
+              webSearchEnabled: false,
+              webSearchAvailable: true,
+              onToggleWebSearch: (_) => fail('Unexpected web change'),
             ),
           ),
         ),
       );
-      await tester.ensureVisible(toggle);
       await tester.pumpAndSettle();
-      final before = enabled;
-      await tester.tap(toggle);
-      await tester.pumpAndSettle();
-      expect(tester.widget<GlassMenuSwitchItem>(toggle).value, !before);
+      expect(find.byKey(const ValueKey('chat-settings-recall')), findsNothing);
+      expect(find.text('跨对话参考'), findsNothing);
+      expect(find.text('Use past chats'), findsNothing);
+      expect(find.byType(GlassMenuSwitchItem), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('chat-tools-web-search')),
+        findsOneWidget,
+      );
     }
   });
 

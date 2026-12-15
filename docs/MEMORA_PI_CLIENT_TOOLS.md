@@ -3,6 +3,32 @@
 This document records the exact client-side contract. The backend harness
 document remains authoritative for the complete Pi loop and provider prompts.
 
+## Optional personal memory for protocol v4
+
+The client negotiates `agent.longTermMemoryVersion = 1` independently from
+`personalContext` and the note editor. A device chat may send `memory_action`
+with `tool` (remember, update_memory, forget_memory, recall), `revision`
+(initial or a v4 UUID), `direct` and optionally `optional: true` for a single
+model-selected recall or an automatic observation. For a mixed request,
+optional remember may add `clause: [start, length]` in UTF-16 units in the
+trimmed current question (length 1–120). The server presents that literal
+slice as `memory_candidate` in the user turn. The agent continues the
+original task after the device response and accounts for every model step.
+The model cannot supply values, targets or a user ID. The lease carries only the revision. The device
+checks the original message again before acting. The result schema is
+`{schemaVersion:1, status, truncated:false, text?}`. An error or empty result
+has no text. Success uses saved, updated, forgotten, found, listed, introduction or settings,
+with bounded text. This plan and old inline personal_context are mutually
+exclusive. Other authorized tools can continue in the same user request.
+Listing, checking settings, managing sources and forgetting standalone
+facts use the device directly, without a hosted run. Past chats have an
+account and device scoped generation by default. A skipped optional write
+does not disqualify an otherwise eligible past statement. The server uses
+the legacy context dates for validation and ordering, then omits recording
+dates from model-visible facts, excerpts and automatic article lookups.
+Dates within the actual content remain intact.
+See [personal memory](PERSONAL_AGENT_MEMORY.md) for consent and retention.
+
 ## Protocol scope (v2.9.0 client, reviewed 2026-12-15)
 
 The v2.9.0 client request path in `hosted_agent_service.dart` sends
@@ -26,8 +52,12 @@ editing, `agent.combinedContextNoteTools` must also be true. Otherwise the
 client keeps ordinary tools and omits personal context. Web, attachment
 and explicit Skill turns skip automatic context without removing tools.
 
-The cross-chat switch covers past user statements only. A local text turn
-can independently suggest a saved web article. The initial request contains
+Past statements are available automatically in both knowledge modes on a
+server that also advertises device memory. Clients talking to older servers
+send these excerpts only in hybrid mode. A prior personal statement can
+support a personal answer in knowledge-only mode. An inquiry or article
+suggestion alone cannot supply that evidence. A local text turn can
+independently suggest a saved web article. The initial request contains
 its title, date and revision. Only a verified device result supplies excerpts.
 Automatic selection and reminders require a matching library owner. An
 unbound library cannot be claimed implicitly by chat. History-only source
@@ -98,10 +128,17 @@ runs keep device tools disabled. The current app uses hosted AI.
 
 On Android, ordinary `local_search` fuses on-device keyword and BGE vector
 rankings with reciprocal rank fusion. It never calls an embedding endpoint.
-Index inputs are published retrieval text, title and tags. Handwritten
-`notes` are excluded. The note editor keeps its direct-match
-path. Missing, stale or incompatible vectors are ignored and keyword search
-remains available during indexing. No vectors are returned to the server.
+The parent vector covers the title, published retrieval text and tags.
+Child vectors cover the overview, individual key points, conclusion and
+passages of saved source text. Each article contributes at most one rank
+per channel. Missing, stale or incompatible vectors are ignored and keyword
+search remains available during indexing. Vectors stay on the device.
+
+When a passage matches, ordinary search may send a bounded source excerpt
+to the hosted model. A run-scoped reference lets `read_article` expand that
+passage while the source fingerprint matches. Personal context remains
+limited to the published revision. Handwritten `notes` are excluded from
+the index. The note editor keeps its separate direct-match path.
 
 The Memora article vault is device-local, not account-partitioned. A newly
 signed-in account on the same device may deliberately start a new run against
@@ -109,7 +146,7 @@ that device vault. An existing run, opaque article reference, or receipt is
 bound to the immutable `(ownerUserId, ownerDeviceId, runId)` tuple, so account
 or device switching cannot take over earlier work.
 
-Ordinary tools return bounded published memory evidence and omit personal note
+Ordinary tools return bounded memory or source excerpts and omit personal note
 text and local identifiers. In a chat with note tools the Agent can request
 specific handwritten text, page snapshots, summaries, URLs, tags, folder
 names and attachment counts with the hosted model. No tool exposes internal

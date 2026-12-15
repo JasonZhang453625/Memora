@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../../data/services/hosted_agent_service.dart';
+import '../../data/services/long_term_memory.dart';
 
 enum ChatToolState { started, completed, failed }
 
@@ -64,7 +65,14 @@ class ChatToolLog {
     if (event.type == 'client_tool.completed') {
       final tool = event.data['tool'];
       final id = _text(event.data['callId']);
-      if (id == null || (tool != 'local_search' && tool != 'read_article')) {
+      if (id == null ||
+          (tool != 'local_search' &&
+              tool != 'read_article' &&
+              !LongTermMemory.tools.contains(tool) &&
+              tool != 'list_notes' &&
+              tool != 'read_note' &&
+              tool != 'list_note_folders' &&
+              tool != 'propose_note')) {
         return false;
       }
       return _put({'tool': tool, 'callId': id}, ChatToolState.completed);

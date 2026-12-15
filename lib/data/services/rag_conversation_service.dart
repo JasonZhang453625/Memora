@@ -610,6 +610,7 @@ class RagConversationService {
         final localContext = _contextBuilder.build(
           query: rewrittenQuery,
           candidates: retrieval.articles,
+          matches: retrieval.matches,
           tokenBudget: localBudget,
         );
         final webContext = _buildWebContext(webResults, tokenBudget: webBudget);
@@ -624,6 +625,7 @@ class RagConversationService {
         final context = _contextBuilder.build(
           query: rewrittenQuery,
           candidates: retrieval.articles,
+          matches: retrieval.matches,
           tokenBudget: effectiveContextBudget,
         );
         contextText = context.text;

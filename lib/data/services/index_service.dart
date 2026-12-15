@@ -1,8 +1,13 @@
-import 'account_vault.dart';
 import 'dart:developer' as developer;
+import 'dart:typed_data';
+
 import 'package:hive_flutter/hive_flutter.dart';
+
 import '../models/passage.dart';
+import 'account_vault.dart';
+import 'device_embedding_service.dart';
 import 'embedding_service.dart';
+import 'passage_chunks.dart';
 
 /// A single entry in the local vector index. Stored in a separate Hive box,
 /// never exported to JSON backup.
@@ -11,12 +16,16 @@ class IndexRecord {
   final String model;
   final int fingerprint;
   final List<double> vector;
+  final String? passageFingerprint;
+  final List<IndexedPassage> passages;
 
   const IndexRecord({
     required this.articleId,
     required this.model,
     required this.fingerprint,
     required this.vector,
+    this.passageFingerprint,
+    this.passages = const [],
   });
 }
 
@@ -36,13 +45,18 @@ class IndexRecordAdapter extends TypeAdapter<IndexRecord> {
       model: fields[1] as String,
       fingerprint: fields[2] as int,
       vector: (fields[3] as List).cast<double>(),
+      passageFingerprint: fields[4] as String?,
+      passages: (fields[5] as List? ?? const [])
+          .cast<List>()
+          .map(IndexedPassage.decode)
+          .toList(),
     );
   }
 
   @override
   void write(BinaryWriter writer, IndexRecord obj) {
     writer
-      ..writeByte(4)
+      ..writeByte(6)
       ..writeByte(0)
       ..write(obj.articleId)
       ..writeByte(1)
@@ -50,7 +64,11 @@ class IndexRecordAdapter extends TypeAdapter<IndexRecord> {
       ..writeByte(2)
       ..write(obj.fingerprint)
       ..writeByte(3)
-      ..write(obj.vector);
+      ..write(obj.vector)
+      ..writeByte(4)
+      ..write(obj.passageFingerprint)
+      ..writeByte(5)
+      ..write(obj.passages.map((p) => p.encode()).toList());
   }
 }
 
@@ -162,10 +180,66 @@ Future<int> rebuildIndex({
     );
     final existing = existingRecords[article.id];
 
-    // Skip if the content fingerprint and embedding model are unchanged.
-    if (existing != null &&
+    final sameParent =
+        existing != null &&
         existing.fingerprint == currentFp &&
-        existing.model == embedding.model) {
+        existing.model == embedding.model &&
+        (embedding is! DeviceEmbeddingService ||
+            existing.vector.length == DeviceEmbeddingService.dimensions);
+    // Only the closed offline encoder may see source passages.
+    if (embedding is DeviceEmbeddingService) {
+      if (isCurrent?.call() == false || !embedding.isConfigured) return count;
+      final source = PassageSource.fromArticle(article);
+      final fingerprint = source.fingerprint;
+      final samePassages =
+          existing != null &&
+          existing.model == embedding.model &&
+          existing.passageFingerprint == fingerprint &&
+          existing.passages.every(
+            (p) => p.vector.length == DeviceEmbeddingService.dimensions,
+          );
+      if (sameParent && samePassages) {
+        count++;
+        continue;
+      }
+      final parent = sameParent
+          ? existing.vector
+          : (await embedding.embed(
+              IndexService.buildEmbeddingInput(article),
+            ))?.vector;
+      if (parent == null) continue;
+      final passages = <IndexedPassage>[];
+      var complete = true;
+      if (samePassages) {
+        passages.addAll(existing.passages);
+      } else {
+        for (final span in source.split()) {
+          if (isCurrent?.call() == false) return count;
+          final result = await embedding.embed(span.excerpt(source));
+          if (result == null) {
+            complete = false;
+            break;
+          }
+          passages.add(
+            IndexedPassage(span, Float32List.fromList(result.vector)),
+          );
+        }
+      }
+      if (isCurrent?.call() == false) return count;
+      await index.put(
+        IndexRecord(
+          articleId: article.id,
+          model: embedding.model,
+          fingerprint: currentFp,
+          vector: parent,
+          passageFingerprint: complete ? fingerprint : null,
+          passages: complete ? passages : const [],
+        ),
+      );
+      count++;
+      continue;
+    }
+    if (sameParent) {
       count++;
       continue;
     }
@@ -173,7 +247,7 @@ Future<int> rebuildIndex({
     toEmbed.add(_IndexCandidate(article: article, fingerprint: currentFp));
   }
 
-  // Device inference uses one item at a time so queries can run between items.
+  // Non-device encoders retain the parent-only batch path.
   for (int i = 0; i < toEmbed.length; i += batchSize) {
     if (isCurrent?.call() == false || !embedding.isConfigured) return count;
     final batch = toEmbed.sublist(i, (i + batchSize).clamp(0, toEmbed.length));

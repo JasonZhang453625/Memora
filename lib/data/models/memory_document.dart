@@ -266,22 +266,29 @@ class MemoryDocument {
     return parts.join('\n\n');
   }
 
-  String toRetrievalText() {
-    if (kind == MemoryKind.fullText || kind == MemoryKind.legacyMarkdown) {
-      return body ?? '';
+  /// Keep indexing boundaries and the published text in the same order.
+  Iterable<({String label, String text})> get retrievalSections sync* {
+    if (kind != MemoryKind.aiMemory) {
+      yield (label: '', text: body ?? '');
+      return;
     }
-
-    return [
-      overview,
-      for (final point in [
-        ...keyPoints,
-      ]..sort((a, b) => a.order.compareTo(b.order))) ...[
-        point.topic,
-        point.content,
-      ],
-      conclusion,
-    ].map((text) => text.trim()).where((text) => text.isNotEmpty).join('\n');
+    if (overview.trim().isNotEmpty) {
+      yield (label: '概述', text: overview.trim());
+    }
+    final points = [...keyPoints]..sort((a, b) => a.order.compareTo(b.order));
+    for (final point in points) {
+      final text = [
+        point.topic.trim(),
+        point.content.trim(),
+      ].where((s) => s.isNotEmpty).join('\n');
+      if (text.isNotEmpty) yield (label: '要点', text: text);
+    }
+    if (conclusion.trim().isNotEmpty) {
+      yield (label: '结论', text: conclusion.trim());
+    }
   }
+
+  String toRetrievalText() => retrievalSections.map((s) => s.text).join('\n');
 }
 
 Map<dynamic, dynamic>? _asMap(dynamic value) {

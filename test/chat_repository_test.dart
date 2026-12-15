@@ -122,7 +122,7 @@ void main() {
         marked,
         answer.copyWith(aiRunOwnerDeviceId: 'other'),
         answer.copyWith(aiRunOwnerUserId: 'other'),
-        answer.copyWith(aiRunKnowledgeMode: 'only'),
+        answer.copyWith(aiRunKnowledgeMode: 'unknown'),
         answer.copyWith(status: ChatMessageStatus.failed),
         answer.copyWith(status: ChatMessageStatus.interrupted),
         answer.copyWith(query: 'unrelated'),
@@ -141,6 +141,9 @@ void main() {
         await repository.putMessage(ineligible);
         expect(scope.statements(repository, now), isEmpty);
       }
+      // Both knowledge modes can contribute stamped, user-authored evidence.
+      await repository.putMessage(answer.copyWith(aiRunKnowledgeMode: 'only'));
+      expect(scope.statements(repository, now).single.text, text);
       await repository.putMessage(answer);
       await Hive.close();
       repository = HiveChatRepository();

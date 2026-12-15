@@ -13,6 +13,8 @@ import '../../data/services/auth_service.dart';
 import '../../data/services/hosted_ai_capabilities.dart';
 import '../../data/services/hosted_agent_service.dart';
 import '../../data/services/personal_context.dart';
+import '../../data/services/long_term_memory.dart';
+import '../../data/services/device_embedding_service.dart';
 import '../../data/services/recall_policy.dart';
 import '../providers/ai_providers.dart';
 import '../providers/article_providers.dart';
@@ -423,7 +425,8 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
   ) async {
     guard();
     final store = ref.read(agentClientToolStoreProvider);
-    final args = receipt.tool == 'local_search'
+    final memoryTool = LongTermMemory.tools.contains(receipt.tool);
+    final args = receipt.tool == 'local_search' || memoryTool
         ? jsonDecode(receipt.argumentsJson) as Map
         : const {};
     final lookup = args['published_title'] == true;
@@ -432,8 +435,42 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
     bool Function()? current;
     final hasContent =
         receipt.result?['status'] == 'ok' ||
-        receipt.result?['status'] == 'pending_review';
-    if (hasContent && !_permitted(receipt.binding, protected)) {
+        receipt.result?['status'] == 'pending_review' ||
+        memoryTool && receipt.result?.containsKey('text') == true;
+    if (memoryTool && hasContent) {
+      final binding = receipt.binding;
+      final memory = await LongTermMemory.open(binding.ownerUserId);
+      guard();
+      final repo = ref.read(chatRepositoryProvider).valueOrNull;
+      final articles = ref.read(articlesProvider).asData?.value;
+      if ((memory.chatLearning && repo == null) ||
+          (memory.noteLearning && articles == null)) {
+        throw const _AgentToolGenerationChanged();
+      }
+      if (receipt.tool == 'recall') {
+        await memory.maintain(
+          repository: repo,
+          articles: articles,
+          device: binding.ownerDeviceId,
+          guard: guard,
+        );
+        guard();
+      }
+      current = () =>
+          _capabilities?.longTermMemoryAvailable == true &&
+          _permitted(binding, false) &&
+          _activeAttempt(message, binding) &&
+          memory.receiptCurrent(
+            receipt.tool,
+            message.aiRunRequestKey ?? '',
+            args['revision'] as String,
+          );
+      if (!current()) {
+        receipt = await store.withdrawEvidence(receipt);
+        current = null;
+        guard();
+      }
+    } else if (hasContent && !_permitted(receipt.binding, protected)) {
       receipt = await store.withdrawEvidence(receipt);
       guard();
     } else if (protected && hasContent) {
@@ -462,6 +499,12 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
               DateTime.now(),
             );
 
+      final deviceMemory =
+          context?.statements.isNotEmpty == true &&
+              _capabilities?.longTermMemoryAvailable == true
+          ? await LongTermMemory.open(binding.ownerUserId)
+          : null;
+      guard();
       // This covers later local_search/read_article receipts too. Replaying
       // an old lease must never restore a changed or deleted article.
       final references = <AgentArticleReference?>[];
@@ -494,6 +537,7 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
             attempt.aiRunId != binding.runId ||
             attempt.status != ChatMessageStatus.sending ||
             attempt.errorCode == 'hosted_cancel_requested' ||
+            !(deviceMemory?.permitsStatements(context.statements) ?? true) ||
             !context.isCurrent(scope, repo, articles, DateTime.now())) {
           return false;
         }
@@ -628,6 +672,21 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
     }
   }
 
+  bool _activeAttempt(ChatMessageRecord message, AgentToolRunBinding binding) {
+    final row = ref
+        .read(chatRepositoryProvider)
+        .valueOrNull
+        ?.getMessage(message.id);
+    return row != null &&
+        row.status == ChatMessageStatus.sending &&
+        row.errorCode != 'hosted_cancel_requested' &&
+        row.aiRunRequestKey == message.aiRunRequestKey &&
+        row.query == message.query &&
+        row.aiRunOwnerUserId == binding.ownerUserId &&
+        row.aiRunOwnerDeviceId == binding.ownerDeviceId &&
+        row.aiRunId == binding.runId;
+  }
+
   Future<void> _processCall({
     required ChatMessageRecord message,
     required _HostBinding hostBinding,
@@ -730,7 +789,9 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
         final permitted =
             _permitted(runBinding, personalContext) &&
             (!personalContext || _canUseEvidence(recall));
+        final memoryTool = LongTermMemory.tools.contains(activeCall.tool);
         final noteTool =
+            !memoryTool &&
             activeCall.tool != 'local_search' &&
             activeCall.tool != 'read_article';
         final retrieval = ref.read(retrievalServiceProvider);
@@ -743,7 +804,8 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
         );
         guard();
         final editor =
-            permitted &&
+            !memoryTool &&
+                permitted &&
                 capabilities.noteEditorAvailable &&
                 (!personalContext ||
                     (noteTool && capabilities.combinedContextNoteTools))
@@ -756,6 +818,55 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
         if (folders != null && folders.isLoading) return;
         if (!permitted) {
           receipt = await store.withdrawEvidence(receipt);
+        } else if (memoryTool) {
+          void current() {
+            guard();
+            if (!_permitted(runBinding, false) ||
+                !_activeAttempt(message, runBinding)) {
+              throw const _AgentToolGenerationChanged();
+            }
+          }
+
+          current();
+          final memory = await LongTermMemory.open(runBinding.ownerUserId);
+          current();
+          final repo = ref.read(chatRepositoryProvider).valueOrNull;
+          await memory.maintain(
+            repository: repo,
+            articles: articlesState.requireValue,
+            device: runBinding.ownerDeviceId,
+            guard: current,
+          );
+          current();
+          final encoder = ref.read(embeddingServiceProvider);
+          final user = repo == null
+              ? null
+              : LongTermMemory.boundUser(repo, message);
+          final result =
+              capabilities.longTermMemoryAvailable &&
+                  !personalContext &&
+                  user != null
+              ? await memory.execute(
+                  question: message.query ?? '',
+                  attempt: message,
+                  repository: repo,
+                  user: user,
+                  attachments:
+                      user.attachments.isNotEmpty ||
+                      user.attachmentContext != null ||
+                      user.attachmentIdsForCleanup.isNotEmpty,
+                  tool: activeCall.tool,
+                  revision: activeCall.arguments['revision'] as String,
+                  requestId: message.aiRunRequestKey ?? '',
+                  guard: current,
+                  embedding: encoder is DeviceEmbeddingService ? encoder : null,
+                )
+              : LongTermMemory.result('denied');
+          current();
+          receipt = await store.recordResultReady(
+            receipt: receipt,
+            result: result,
+          );
         } else {
           final result = await executor.execute(
             personalContext: personalContext,

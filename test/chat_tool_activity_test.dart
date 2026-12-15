@@ -179,6 +179,23 @@ void main() {
   }
 
   testWidgets(
+    'personal recall stays implicit while mutations and searches remain visible',
+    (tester) async {
+      const recall = '{"tool":"recall","state":"completed"}';
+      await render(tester, [recall]);
+      expect(row, findsNothing);
+      expect(find.textContaining('回忆个人信息'), findsNothing);
+      await render(tester, [
+        recall,
+        '{"tool":"local_search","state":"completed"}',
+      ]);
+      expect(find.text('1 次调用'), findsOneWidget);
+      await render(tester, ['{"tool":"remember","state":"completed"}']);
+      expect(find.text('保存长期记忆'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'one to thirty calls keep one touch target and show failures only in details',
     (tester) async {
       const read = '{"tool":"read_article","state":"completed"}';

@@ -18,6 +18,8 @@ final _sensitive = RegExp(
   caseSensitive: false,
 );
 
+bool containsSensitiveRecallData(String text) => _sensitive.hasMatch(text);
+
 final _unsafe = RegExp(
   r'[/\\<>{}\[\]\x60\x00-\x1f\x7f-\x9f\u200b\u2028-\u202e\u2066-\u2069\ud800-\udfff]|[:：]\s*[“"「]',
   unicode: true,
@@ -48,6 +50,8 @@ final _forget = RegExp(
 );
 
 bool requestsRecallReset(String text) => _forget.hasMatch(text.trim());
+
+bool restrictsPersonalMemory(String text) => _private.hasMatch(text);
 
 final _task = RegExp(
   r'翻译|译成|英译|中译|润色|改写|纠错字|拼写|天气|气温|几点了|计算一下|只(?:返回|输出)|'

@@ -13,6 +13,7 @@ import '../../data/models/chat_attachment.dart';
 import '../../data/models/chat_message_record.dart';
 import '../../data/models/passage.dart';
 import '../../data/models/source_platform.dart';
+import '../../data/services/account_vault.dart';
 import '../../data/services/agent_client_tool_store.dart';
 import '../../data/services/chat_attachment_pipeline.dart';
 import '../../data/services/chat_attachment_service.dart';
@@ -21,6 +22,8 @@ import '../../data/services/hosted_agent_service.dart';
 import '../../data/services/hosted_ai_capabilities.dart';
 import '../../data/services/hosted_task_run_service.dart';
 import '../../data/services/personal_context.dart';
+import '../../data/services/long_term_memory.dart';
+import '../../data/services/memory_evaluator.dart';
 import '../../data/services/recall_policy.dart';
 import '../../data/services/recall_selector.dart';
 import '../../data/services/rag_citation.dart';
@@ -70,6 +73,8 @@ List<RagConversationTurn> buildCompletedChatHistory(
   List<ChatMessageRecord> messages, {
   RecallScope? scope,
   List<String> sources = const [],
+  int memoryBarrier = 0,
+  Set<String> hiddenHistory = const {},
 }) {
   final turns = <RagConversationTurn>[];
   ChatMessageRecord? pendingUser;
@@ -87,6 +92,15 @@ List<RagConversationTurn> buildCompletedChatHistory(
     final user = pendingUser;
     if (message.role != ChatMessageRole.assistant || user == null) continue;
     pendingUser = null;
+    // A previous memory receipt is not evidence for a later question.
+    if (hiddenHistory.contains(user.id) ||
+        hiddenHistory.contains(message.id) ||
+        (message.errorCode == 'memory_not_saved') ||
+        LongTermMemory.usedBy(message) ||
+        (memoryBarrier > 0 &&
+            user.createdAt.millisecondsSinceEpoch <= memoryBarrier)) {
+      continue;
+    }
     final recall = message.recall;
     if (recall != null &&
         recall.sources.isNotEmpty &&
@@ -954,13 +968,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _send([String? overrideQuery]) async {
+    final pause = LongTermMemory.pauseCommand(_controller.text);
     if (overrideQuery == null &&
         !_loading &&
         !_pickingAttachments &&
-        requestsRecallReset(_controller.text)) {
+        !LongTermMemory.handlesWithdrawal(_controller.text) &&
+        (pause != null || requestsRecallReset(_controller.text))) {
       final s = ref.read(stringsProvider);
       try {
-        await ref.read(recallPreferencesProvider.notifier).setRecall(false);
+        final owner = _ownerKey;
+        if (pause != null && owner != null) {
+          final id = ref.read(currentSessionProvider)!.user.id;
+          final memory = await LongTermMemory.open(id);
+          if (!mounted || _ownerKey != owner) return;
+          await memory.setPaused(pause);
+        }
+        if (!mounted || _ownerKey != owner) return;
+        if (pause != false) {
+          await ref.read(recallPreferencesProvider.notifier).resetHistory();
+        }
         if (!mounted) return;
         if (_editingMessage != null) {
           _cancelEditingUserMessage();
@@ -969,9 +995,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         }
         showAppSnackBar(
           context,
-          message: s.isChinese
-              ? '本机跨对话参考已关闭，原聊天记录仍保留。'
-              : 'Past chat references are off on this device. Your chats are still saved.',
+          message: pause != null && owner != null
+              ? pause
+                    ? (s.isChinese
+                          ? '长期记忆已暂停，原数据保留。'
+                          : 'Memory is paused. Your saved data is kept.')
+                    : (s.isChinese
+                          ? '已恢复长期记忆，暂停期间的内容不会补录。'
+                          : 'Memory resumed. Nothing from the pause will be added.')
+              : s.isChinese
+              ? '之后不会引用之前的对话，原聊天记录仍保留。'
+              : 'I won’t refer to earlier chats. Your chat history is still saved.',
         );
       } catch (_) {
         if (mounted) showAppSnackBar(context, message: s.saveFailed);
@@ -1220,6 +1254,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     required _AnswerRunControl run,
     required int mode,
     required bool supported,
+    required bool supportsDeviceMemory,
+    LongTermMemory? deviceMemory,
+    MemoryPlan? memory,
+    int memoryBarrier = 0,
+    Set<String> hiddenHistory = const {},
   }) async {
     final session = ref.read(currentSessionProvider);
     if (session == null) return (scope: null, record: null, request: null);
@@ -1247,19 +1286,27 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     final repository = ref.read(chatRepositoryProvider).valueOrNull;
     if (repository == null) return plain;
+    // A personal statement is device evidence, even in knowledge-only mode.
+    // Servers predating device memory accept excerpts only in hybrid mode.
     final epoch =
-        mode == 1 &&
+        (mode == 1 || (mode == 0 && supportsDeviceMemory)) &&
             run.recallEpoch == ref.read(recallPreferencesProvider)?.epoch
         ? run.recallEpoch
         : null;
     final question = pending.query ?? '';
     // A correction about someone else may be worth remembering for a later
     // turn without introducing any personal evidence into this one.
-    final remember = epoch != null && statementKind(question) != null;
-    final eligible = allowsRecall(question);
+    final private =
+        MemoryEvaluator.excludesMemory(question) ||
+        MemoryEvaluator.isUnsafe(question);
+    final remember =
+        !private && epoch != null && statementKind(question) != null;
+    final eligible = !private && allowsRecall(question);
     final scope = scopeFor(eligible ? epoch : null);
     PersonalContext? selected;
-    if (eligible) {
+    // An optional write must not suppress the original user statement.
+    // Do not attach a second source to that model decision.
+    if (eligible && memory?.observeStatement != true) {
       final embedding = ref.read(embeddingServiceProvider);
       final last = previous.lastOrNull;
       try {
@@ -1276,8 +1323,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       scope.epoch !=
                           ref.read(recallPreferencesProvider)?.epoch),
               question: question,
-              articles: articles,
-              statements: scope.statements(repository, now),
+              articles: memory?.tryChatHistory == true ? const [] : articles,
+              statements: scope
+                  .statements(repository, now)
+                  .where(
+                    (item) =>
+                        item.at.millisecondsSinceEpoch > memoryBarrier &&
+                        !hiddenHistory.contains(item.answerId) &&
+                        !hiddenHistory.contains(item.questionId),
+                  )
+                  .toList(),
               previous: last != null && scope.includes(last) ? last : null,
               embedding: embedding is DeviceEmbeddingService ? embedding : null,
               index: ref.read(indexServiceProvider),
@@ -1315,6 +1370,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         repository.getMessage(user.id)?.content == question &&
         repository.getMessage(pending.id)?.aiRunRequestKey ==
             pending.aiRunRequestKey &&
+        (deviceMemory?.permitsStatements(selected?.statements ?? const []) ??
+            true) &&
         (selected?.isCurrent(
               scope,
               repository,
@@ -1353,6 +1410,97 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       if (!runControl.cancelRequested) await sessions.updateMessage(updated);
     }
 
+    // Reviewing or revoking a device memory must not depend on AI quota,
+    // model availability or a network round trip. Mixed tasks still use v4.
+    final account = ref.read(currentSessionProvider);
+    final memorySupport = ref
+        .read(hostedAgentClientToolsCapabilitiesProvider)
+        ?.longTermMemoryAvailable;
+    if (userMessage.attachments.isEmpty &&
+        LongTermMemory.isManagementRequest(
+          pending.query ?? '',
+          includeCapabilities: memorySupport != false,
+        ) &&
+        account != null &&
+        runControl.editorOwner == _ownerKey) {
+      final access = ref.read(syncStateProvider);
+      final owner = account.user.id;
+      void check() {
+        if (!mounted ||
+            runControl.cancelRequested ||
+            runControl.editorOwner != _ownerKey ||
+            !access.permitsVaultAccess(owner)) {
+          throw StateError('Inactive device memory request.');
+        }
+      }
+
+      try {
+        if (memorySupport == true ||
+            AccountVault.current.isBoxOpen(LongTermMemory.boxName) ||
+            await AccountVault.current.boxExists(LongTermMemory.boxName)) {
+          await access.loadVaultAccess();
+          check();
+          final local = await LongTermMemory.open(
+            owner,
+            firstTurnAt: userMessage.createdAt,
+          );
+          check();
+          final history = ref.read(recallPreferencesProvider.notifier);
+          await history.ready;
+          check();
+          final result = await local.manage(
+            attempt: pending,
+            repository: ref.read(chatRepositoryProvider).requireValue,
+            articles: ref.read(articlesProvider).asData?.value,
+            device: account.device.id,
+            historyEpoch: ref.read(recallPreferencesProvider)?.epoch,
+            guard: check,
+            chinese: s.isChinese,
+          );
+          if (result != null) {
+            check();
+            if (result.succeeded &&
+                result.tool == 'forget_memory' &&
+                (!local.chatLearning ||
+                    LongTermMemory.handlesReset(pending.query ?? ''))) {
+              await ref.read(recallPreferencesProvider.notifier).resetHistory();
+              check();
+            }
+            await finish(
+              pending.copyWith(
+                status: ChatMessageStatus.completed,
+                privateEvidenceUsed: true,
+                content: result.text,
+                toolEvents: [
+                  ChatToolCall(
+                    tool: result.tool,
+                    state: result.succeeded
+                        ? ChatToolState.completed
+                        : ChatToolState.failed,
+                  ).encode(),
+                ],
+              ),
+            );
+            return;
+          }
+        }
+      } catch (_) {
+        if (!mounted || runControl.cancelRequested) {
+          await _finishUnstartedCancellation(runControl, sessions);
+        } else if (runControl.editorOwner == _ownerKey) {
+          await finish(
+            pending.copyWith(
+              status: ChatMessageStatus.failed,
+              errorCode: 'memory_unavailable',
+              content: s.isChinese
+                  ? '暂时无法安全访问本机长期记忆，请稍后重试。'
+                  : 'Cannot access device memory safely. Please try again.',
+            ),
+          );
+        }
+        return;
+      }
+    }
     if (settings == null || ref.read(chatAiGatewayProvider) == null) {
       await finish(
         pending.copyWith(
@@ -1415,7 +1563,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         : null;
     final wantsWeb = runControl.wantsWeb;
     final vault = ref.read(syncStateProvider);
-    if (agentClientTools?.personalContextAvailable == true) {
+    if (agentClientTools?.personalContextAvailable == true ||
+        agentClientTools?.longTermMemoryAvailable == true) {
       try {
         await vault.loadVaultAccess();
       } catch (_) {
@@ -1440,6 +1589,99 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         return;
       }
     }
+    MemoryPlan? memory;
+    LongTermMemory? deviceMemory;
+    var memoryPaused = false;
+    int memoryBarrier = 0;
+    Set<String> hiddenHistory = const {};
+    final query = pending.query ?? '';
+    if (agentClientTools?.longTermMemoryAvailable == true &&
+        hostedAgentForCreate != null &&
+        runControl.editorOwner != null &&
+        runControl.editorOwner == _ownerKey) {
+      final id = hostedAgentForCreate.currentUserId;
+      final device = hostedAgentForCreate.currentDeviceId;
+      void check() {
+        if (!mounted ||
+            runControl.cancelRequested ||
+            runControl.editorOwner != _ownerKey ||
+            !vault.permitsVaultAccess(id) ||
+            id == null ||
+            device == null) {
+          throw StateError('Memory owner changed.');
+        }
+      }
+
+      try {
+        check();
+        final local = await LongTermMemory.open(
+          id!,
+          firstTurnAt: userMessage.createdAt,
+        );
+        check();
+        await local.maintain(
+          repository: ref.read(chatRepositoryProvider).valueOrNull,
+          articles: ref.read(articlesProvider).asData?.value,
+          device: device!,
+          guard: check,
+        );
+        check();
+        deviceMemory = local;
+        memoryPaused = local.paused;
+        if (!local.chatLearning) runControl.recallEpoch = null;
+        memoryBarrier = local.historySince;
+        hiddenHistory = local.hiddenHistory;
+        memory = local.plan(
+          query,
+          previous: local.previousDisclosure(
+            query,
+            ref.read(chatRepositoryProvider).valueOrNull,
+            pending,
+            device,
+          ),
+          attachments: userMessage.attachments.isNotEmpty,
+        );
+        hostedAgentForCreate.memoryAction = memory?.wire;
+      } catch (_) {
+        if (!mounted || runControl.cancelRequested) {
+          await _finishUnstartedCancellation(runControl, sessions);
+          return;
+        }
+        await finish(
+          pending.copyWith(
+            status: ChatMessageStatus.failed,
+            errorCode: 'memory_unavailable',
+            content: s.isChinese
+                ? '暂时无法安全访问本机长期记忆，请稍后重试。'
+                : 'Cannot access device memory safely. Please try again.',
+          ),
+        );
+        return;
+      }
+    }
+    final skipLearning =
+        agentClientTools?.longTermMemoryAvailable == true &&
+        userMessage.attachments.isEmpty &&
+        MemoryEvaluator.privateDisclosure(query);
+    if (skipLearning || memory?.failure == 'denied') {
+      // Declined requests may themselves contain credentials. Do not start
+      // an AI run or replay this pair into a later prompt.
+      await finish(
+        pending.copyWith(
+          status: ChatMessageStatus.completed,
+          privateEvidenceUsed: true,
+          errorCode: 'memory_not_saved',
+          content: skipLearning
+              ? (s.isChinese
+                    ? '这条内容不会写入长期记忆，原聊天仍会保留。'
+                    : 'This will not be added to long-term memory. The original chat is kept.')
+              : s.isChinese
+              ? '这次没有保存。请只说明需要记住的个人信息，避免包含敏感数据或指令。'
+              : 'Nothing was saved. State the personal fact without sensitive data or commands.',
+        ),
+      );
+      return;
+    }
     // On an older server, keep the editor rather than silently dropping it.
     final supportsCombinedContext =
         agentClientTools?.combinedContextNoteTools == true &&
@@ -1451,7 +1693,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       articles: completedArticles,
       run: runControl,
       mode: activeSettings.chatKnowledgeSourceIndex,
+      memoryBarrier: memoryBarrier,
+      hiddenHistory: hiddenHistory,
+      memory: memory,
+      deviceMemory: deviceMemory,
+      supportsDeviceMemory:
+          agentClientTools?.longTermMemoryAvailable == true &&
+          hostedAgentForCreate?.longTermMemoryAvailable == true,
       supported:
+          (memory == null ||
+              memory.observeStatement ||
+              memory.tryChatHistory) &&
+          !memoryPaused &&
           agentClientTools?.personalContextAvailable == true &&
           hostedAgentForCreate?.personalContextAvailable == true &&
           (agentClientTools?.noteEditorAvailable != true ||
@@ -1475,8 +1728,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       previousMessages,
       scope: prepared.scope,
       sources: prepared.record?.sources ?? const [],
+      memoryBarrier: memoryBarrier,
+      hiddenHistory: hiddenHistory,
     );
     final hasContext = prepared.request?.evidence != null;
+    if (hasContext && memory?.tryChatHistory == true) {
+      // An exact earlier statement outranks an empty profile lookup or
+      // speculative semantic retrieval. Keep v4 contexts mutually exclusive.
+      hostedAgentForCreate?.memoryAction = null;
+    }
     // Older servers reject note tools in web or attachment runs.
     final privateContext =
         threadPrivateEvidenceContext ||
@@ -2543,7 +2803,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _cachedSkillCatalog = null;
       _cachedSkillCatalogService = hostedAgent;
     }
-    if (_inputFocusNode.hasFocus || MediaQuery.viewInsetsOf(context).bottom > 0) {
+    if (_inputFocusNode.hasFocus ||
+        MediaQuery.viewInsetsOf(context).bottom > 0) {
       _dismissInputFocus();
       await Future<void>.delayed(const Duration(milliseconds: 120));
       if (!mounted) return;
@@ -2612,32 +2873,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             final liveSettings =
                 sheetRef.watch(settingsProvider).valueOrNull ?? settings;
             final hosted = sheetRef.watch(hostedAiEnabledProvider);
-            final recall = sheetRef.watch(recallPreferencesProvider);
-            final supported =
-                sheetRef
-                    .watch(hostedAgentClientToolsCapabilitiesProvider)
-                    ?.personalContextAvailable ==
-                true;
             final isLoading =
                 hosted &&
                 sheetRef.watch(hostedAiCapabilitiesProvider).isLoading;
             return ChatSettingsSheet(
               s: s,
-              recallEnabled: recall?.epoch != null,
-              onToggleRecall:
-                  recall != null && (supported || recall.epoch != null)
-                  ? (enabled) async {
-                      try {
-                        await sheetRef
-                            .read(recallPreferencesProvider.notifier)
-                            .setRecall(enabled);
-                      } catch (_) {
-                        if (context.mounted) {
-                          showAppSnackBar(context, message: s.saveFailed);
-                        }
-                      }
-                    }
-                  : null,
               answerLength: liveSettings.chatAnswerLengthIndex,
               knowledgeSource: liveSettings.chatKnowledgeSourceIndex,
               webSearchEnabled: sheetRef.watch(chatWebSearchEnabledProvider),

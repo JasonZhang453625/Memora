@@ -211,6 +211,15 @@ void main() {
   );
 
   test(
+    'a task can be completed without losing the original statement',
+    () async {
+      final original = entry('topic', 1, '我的毕业设计选题定为海岛潮汐发电。请只回复好的。');
+      final context = await find('我之前定下的毕业设计选题是什么？', statements: [original]);
+      expect(context?.statements, [original]);
+    },
+  );
+
+  test(
     'only distinct later inquiries about a competing plan warrant clarification',
     () async {
       final plan = entry('plan', 8, '我现在决定学习木工。');

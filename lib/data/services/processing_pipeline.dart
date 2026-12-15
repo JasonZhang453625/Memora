@@ -10,6 +10,7 @@ import '../../shared/providers/article_providers.dart';
 import 'attachment_store.dart';
 import 'content_extractor.dart';
 import 'embedding_service.dart';
+import 'device_embedding_service.dart';
 import 'hosted_ai_service.dart';
 import 'hosted_task_run_service.dart';
 import 'index_service.dart';
@@ -939,6 +940,8 @@ class ProcessingPipeline {
   Future<void> _updateIndex(Article article) async {
     final embedding = _embedding;
     final index = _index;
+    // Device maintenance owns the complete parent and passage record.
+    if (embedding is DeviceEmbeddingService) return;
     if (embedding == null || index == null) return;
     if (!article.hasMemory) return;
 

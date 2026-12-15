@@ -27,6 +27,7 @@ class AgentArticleReference {
   final String articleId;
   final String title;
   final String? revision;
+  final String? passageKey;
   final DateTime expiresAt;
   final bool revoked;
 
@@ -36,6 +37,7 @@ class AgentArticleReference {
     required this.articleId,
     required this.title,
     this.revision,
+    this.passageKey,
     required this.expiresAt,
     this.revoked = false,
   });
@@ -143,6 +145,7 @@ class AgentClientToolStore {
     required String articleId,
     required String title,
     String? revision,
+    String? passageKey,
     Duration ttl = defaultTtl,
   }) async {
     await init();
@@ -154,6 +157,8 @@ class AgentClientToolStore {
           (item) =>
               item.binding.storageKey == binding.storageKey &&
               item.articleId == articleId &&
+              item.passageKey == passageKey &&
+              item.revision == revision &&
               !item.revoked &&
               item.expiresAt.isAfter(now),
         )
@@ -171,6 +176,7 @@ class AgentClientToolStore {
       articleId: articleId,
       title: title,
       revision: revision,
+      passageKey: passageKey,
       expiresAt: now.add(ttl),
     );
     await _articleRefs!.put(_articleKey(binding, articleRef), {
@@ -182,6 +188,7 @@ class AgentClientToolStore {
       'articleId': articleId,
       'title': title,
       'revision': ?revision,
+      'passageKey': ?passageKey,
       'expiresAt': record.expiresAt.toIso8601String(),
       'revoked': false,
     });
@@ -594,6 +601,9 @@ class AgentClientToolStore {
       articleRef: articleRef,
       articleId: articleId,
       title: title,
+      passageKey: raw['passageKey'] is String
+          ? raw['passageKey'] as String
+          : null,
       revision: raw['revision'] is String ? raw['revision'] as String : null,
       expiresAt: expiresAt.toUtc(),
       revoked: raw['revoked'] == true,

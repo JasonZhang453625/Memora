@@ -32,7 +32,11 @@ class _ChatToolActivityState extends State<ChatToolActivity> {
   final _updates = StreamController<_Activity>.broadcast();
 
   _Activity _read() => _Activity(
-    ChatToolLog(widget.events).calls,
+    // Personal recall is part of answering. Keep its event for privacy and
+    // history checks, while showing changes and other tools normally.
+    ChatToolLog(
+      widget.events,
+    ).calls.where((call) => call.tool != 'recall').toList(),
     widget.pending,
     widget.strings.isChinese,
   );
@@ -252,6 +256,27 @@ class _Activity {
         'Web search',
         'Searching the web',
         zh ? '网页' : 'Web',
+      ),
+      'remember' => item(
+        Icons.bookmark_add_outlined,
+        '保存长期记忆',
+        'Save memory',
+        'Saving memory',
+        memory,
+      ),
+      'update_memory' => item(
+        Icons.edit_outlined,
+        '更新长期记忆',
+        'Update memory',
+        'Updating memory',
+        memory,
+      ),
+      'forget_memory' => item(
+        Icons.bookmark_remove_outlined,
+        '忘记个人信息',
+        'Forget memory',
+        'Forgetting memory',
+        memory,
       ),
       'local_search' => item(
         Icons.manage_search_rounded,

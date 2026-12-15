@@ -78,6 +78,21 @@ void main() {
     },
   );
 
+  test('personal memory is opt-in on an available v4 server', () {
+    final agent = Map<String, dynamic>.from(payload()['agent'] as Map);
+    bool enabled() => HostedAgentClientToolsCapabilities.fromAgentSection(
+      agent,
+    )!.longTermMemoryAvailable;
+    agent['longTermMemoryVersion'] = 1;
+    expect(enabled(), isFalse);
+    agent['protocolVersion'] = 4;
+    expect(enabled(), isTrue);
+    agent['longTermMemoryVersion'] = 2;
+    expect(enabled(), isFalse);
+    agent.remove('longTermMemoryVersion');
+    expect(enabled(), isFalse);
+  });
+
   test('personal context needs its own v4 capability', () {
     final agent = Map<String, dynamic>.from(payload()['agent'] as Map);
     bool enabled() => HostedAgentClientToolsCapabilities.fromAgentSection(

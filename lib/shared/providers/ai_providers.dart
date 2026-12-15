@@ -262,6 +262,7 @@ final hostedAgentFactoryProvider = Provider<HostedAgentFactory?>((ref) {
   return () => HostedAgentService(
     combinedContextNoteTools: tools?.combinedContextNoteTools == true,
     personalContextAvailable: tools?.personalContextAvailable == true,
+    longTermMemoryAvailable: tools?.longTermMemoryAvailable == true,
     getSession: () => container.read(currentSessionProvider),
     refreshSession: () =>
         container.read(authControllerProvider.notifier).refresh(),

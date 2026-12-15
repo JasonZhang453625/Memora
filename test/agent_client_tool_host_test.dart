@@ -2272,11 +2272,14 @@ class _MemoryAgentClientToolStore extends AgentClientToolStore {
     required String articleId,
     required String title,
     String? revision,
+    String? passageKey,
     Duration ttl = AgentClientToolStore.defaultTtl,
   }) async {
     for (final reference in _references.values) {
       if (reference.binding.storageKey == binding.storageKey &&
-          reference.articleId == articleId) {
+          reference.articleId == articleId &&
+          reference.passageKey == passageKey &&
+          reference.revision == revision) {
         return reference;
       }
     }
@@ -2287,6 +2290,7 @@ class _MemoryAgentClientToolStore extends AgentClientToolStore {
       articleId: articleId,
       title: title,
       revision: revision,
+      passageKey: passageKey,
       expiresAt: DateTime.utc(2030),
     );
     _references[_referenceKey(binding, reference.articleRef)] = reference;

@@ -116,6 +116,7 @@ void main() {
       bool notes = false,
       bool combined = false,
       bool only = false,
+      bool memory = false,
       bool historyOnly = false,
     }) =>
         HostedAgentService(
@@ -123,6 +124,7 @@ void main() {
               refreshSession: () async => null,
               model: 'mimo-v2.5',
               personalContextAvailable: supported,
+              longTermMemoryAvailable: memory,
               combinedContextNoteTools: combined,
             )
             .chatStreamV4(
@@ -148,9 +150,14 @@ void main() {
       await expectLater(send(web: true), denied);
       await expectLater(send(notes: true), denied);
       await expectLater(send(only: true), denied);
+      await expectLater(send(only: true, memory: true, web: true), denied);
       expect(requests, isEmpty);
       await expectLater(send(), denied);
       expect(requests.single['personal_context'], evidence);
+      allowed = true;
+      await expectLater(send(only: true, memory: true), denied);
+      expect(requests.last['knowledge_mode'], 'only');
+      expect(requests.last['personal_context'], evidence);
       allowed = true;
       await expectLater(send(notes: true, combined: true), denied);
       expect(requests.last['note_editing'], true);
@@ -158,7 +165,7 @@ void main() {
       allowed = true;
       await expectLater(send(historyOnly: true), denied);
     }, () => client);
-    expect(requests, hasLength(3));
+    expect(requests, hasLength(4));
     expect(requests.last['history'], isEmpty);
     expect(requests.last['question'], 'What is my goal?');
     expect(requests.last.containsKey('personal_context'), isFalse);

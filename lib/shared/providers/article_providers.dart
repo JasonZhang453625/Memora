@@ -17,6 +17,7 @@ import '../../data/repositories/article_repository.dart';
 import '../../data/services/attachment_store.dart';
 import '../../data/services/index_service.dart';
 import '../../data/services/embedding_service.dart';
+import '../../data/services/device_embedding_service.dart';
 import '../../data/services/sync_outbox_service.dart';
 import '../../data/models/note_proposal.dart';
 import '../../data/services/note_editor.dart';
@@ -513,6 +514,8 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
   void _updateIndex(Article article) {
     final embedding = _ref.read(embeddingServiceProvider);
     final index = _ref.read(indexServiceProvider);
+    // Device maintenance owns the complete parent and passage record.
+    if (embedding is DeviceEmbeddingService) return;
     if (embedding == null) return;
     if (!article.hasMemory) return;
 

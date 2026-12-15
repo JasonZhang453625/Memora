@@ -95,25 +95,28 @@ void main() {
     });
 
     test(
-      'past chat consent is independent and never reuses an old epoch',
+      'chat references are built in, isolated and reset without a switch',
       () async {
         final controller = container.read(recallPreferencesProvider.notifier);
-        expect(container.read(recallPreferencesProvider)!.epoch, isNull);
-        await controller.setRecall(true);
+        await controller.ready;
         final first = container.read(recallPreferencesProvider)!;
         expect(first.epoch, isNotNull);
         expect(first.suggestions, isFalse);
-        final stopped = controller.setRecall(false);
-        expect(container.read(recallPreferencesProvider)!.epoch, isNull);
-        await stopped;
-        await controller.setRecall(true);
-        expect(
-          container.read(recallPreferencesProvider)!.epoch,
-          isNot(first.epoch),
-        );
-        container.read(account.notifier).state = _session('two', 'a');
+        final reset = controller.resetHistory();
+        final changed = container.read(recallPreferencesProvider)!.epoch;
+        expect(changed, isNotNull);
+        expect(changed, isNot(first.epoch));
+        await reset;
+        for (final next in [_session('two', 'a'), _session('one', 'b')]) {
+          container.read(account.notifier).state = next;
+          await container.read(recallPreferencesProvider.notifier).ready;
+          final other = container.read(recallPreferencesProvider)!.epoch;
+          expect(other, isNotNull);
+          expect(other, isNot(changed));
+        }
+        container.read(account.notifier).state = _session('one', 'a');
         await container.read(recallPreferencesProvider.notifier).ready;
-        expect(container.read(recallPreferencesProvider)!.epoch, isNull);
+        expect(container.read(recallPreferencesProvider)!.epoch, changed);
       },
     );
 

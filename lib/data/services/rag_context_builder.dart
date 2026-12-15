@@ -1,6 +1,7 @@
 import '../models/memory_document.dart';
 import '../models/passage.dart';
 import 'rag_citation.dart';
+import 'passage_chunks.dart';
 
 class RagEvidence {
   final String text;
@@ -52,7 +53,11 @@ class RagContextPackage {
 class RagEvidenceReranker {
   const RagEvidenceReranker();
 
-  List<RagRankedArticle> rerank(String query, List<Article> candidates) {
+  List<RagRankedArticle> rerank(
+    String query,
+    List<Article> candidates, {
+    Map<String, List<PassageSpan>> matches = const {},
+  }) {
     final terms = _terms(query);
     final normalizedQuery = _compact(query);
     final ranked = <RagRankedArticle>[];
@@ -63,7 +68,12 @@ class RagEvidenceReranker {
       articleIndex++
     ) {
       final article = candidates[articleIndex];
-      final seeds = _evidenceSeeds(article);
+      final hits = matches[article.id] ?? const <PassageSpan>[];
+      // Long unstructured bodies are already located. Avoid rescoring the
+      // entire text and adding another copy of the same window.
+      final seeds = hits.any((h) => !h.original && h.label.isEmpty)
+          ? const <_Seed>[]
+          : _evidenceSeeds(article);
       final evidence = <RagEvidence>[];
       for (
         var evidenceIndex = 0;
@@ -84,6 +94,32 @@ class RagEvidenceReranker {
         return byScore != 0 ? byScore : a.sourceOrder.compareTo(b.sourceOrder);
       });
 
+      if (hits.isNotEmpty) {
+        final source = PassageSource.fromArticle(article);
+        final located = <RagEvidence>[];
+        for (final hit in hits) {
+          final text = hit.excerpt(
+            source,
+            padding: hit.original || hit.label.isEmpty ? 48 : 0,
+          );
+          if (text.isEmpty) continue;
+          evidence.removeWhere(
+            (e) =>
+                text.contains(e.text) ||
+                (e.label == hit.label &&
+                    e.text.replaceFirst(': ', '\n').contains(text)),
+          );
+          located.add(
+            RagEvidence(
+              text: text,
+              label: hit.label,
+              score: _score(text, terms, normalizedQuery),
+              sourceOrder: hit.start,
+            ),
+          );
+        }
+        evidence.insertAll(0, located);
+      }
       final titleScore = _score(article.title, terms, normalizedQuery) * 3;
       final tagScore =
           _score(article.tags.join(' '), terms, normalizedQuery) * 2;
@@ -99,10 +135,15 @@ class RagEvidenceReranker {
       );
     }
 
-    ranked.sort((a, b) {
-      final byScore = b.score.compareTo(a.score);
-      return byScore != 0 ? byScore : a.originalRank.compareTo(b.originalRank);
-    });
+    // Keep the fused order when passage-level evidence is available.
+    if (matches.isEmpty) {
+      ranked.sort((a, b) {
+        final byScore = b.score.compareTo(a.score);
+        return byScore != 0
+            ? byScore
+            : a.originalRank.compareTo(b.originalRank);
+      });
+    }
     return List.unmodifiable(ranked);
   }
 }
@@ -123,6 +164,7 @@ class RagContextBuilder {
   RagContextPackage build({
     required String query,
     required List<Article> candidates,
+    Map<String, List<PassageSpan>> matches = const {},
     int tokenBudget = 2200,
   }) {
     if (tokenBudget <= 0 || candidates.isEmpty) {
@@ -134,7 +176,7 @@ class RagContextBuilder {
       );
     }
 
-    final ranked = reranker.rerank(query, candidates);
+    final ranked = reranker.rerank(query, candidates, matches: matches);
     final selected = <_SelectedArticle>[];
     var usedTokens = 0;
 

@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import '../../config/backend_config.dart';
 import 'agent_client_tool_store.dart';
 import 'note_listing.dart';
+import 'long_term_memory.dart';
 import '../models/note_proposal.dart';
 import 'auth_service.dart';
 import 'hosted_agent_service.dart';
@@ -16,6 +17,7 @@ class AgentClientToolCall {
     'read_article',
     'list_notes',
     ...NoteProposal.tools,
+    ...LongTermMemory.tools,
   };
   static const Set<String> supportedStatuses = {'pending', 'claimed'};
 
@@ -91,6 +93,13 @@ class AgentClientToolCall {
   }
 
   static void _validateArguments(String tool, Map<String, dynamic> arguments) {
+    if (LongTermMemory.tools.contains(tool)) {
+      final v = arguments['revision'];
+      if (arguments.length != 1 || (v != 'initial' && _strictUuid(v) == null)) {
+        throw const FormatException('Invalid memory lease.');
+      }
+      return;
+    }
     if (tool == 'list_notes') return NoteListing.validate(arguments);
     if (NoteProposal.tools.contains(tool)) {
       return NoteProposal.validate(tool, arguments);
@@ -638,6 +647,16 @@ void validateAgentClientToolResult({
   required String argumentsJson,
   required Map<String, dynamic> result,
 }) {
+  if (LongTermMemory.tools.contains(tool)) {
+    AgentClientToolCall._validateArguments(
+      tool,
+      jsonDecode(argumentsJson) as Map<String, dynamic>,
+    );
+    if (!LongTermMemory.validResult(tool, result)) {
+      throw const FormatException('Invalid memory receipt.');
+    }
+    return;
+  }
   if (tool == 'list_notes') {
     final args = jsonDecode(argumentsJson) as Map<String, dynamic>;
     NoteListing.validate(args);

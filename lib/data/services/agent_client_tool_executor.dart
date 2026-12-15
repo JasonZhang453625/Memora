@@ -9,6 +9,7 @@ import 'agent_client_tool_api.dart';
 import 'agent_client_tool_store.dart';
 import 'hosted_ai_capabilities.dart';
 import 'rag_context_builder.dart';
+import 'passage_chunks.dart';
 import 'recall_policy.dart';
 import 'retrieval_service.dart';
 
@@ -247,10 +248,24 @@ class AgentClientToolExecutor {
     guard?.call();
     final retrieved = await _retrieval.retrieveLocalOnly(
       query.trim(),
-      articles,
+      // Personal recall is authorized for the published revision only.
+      bindRevision
+          ? [
+              for (final a in articles)
+                if (a.originalText.isNotEmpty &&
+                    a.originalText != a.retrievalText)
+                  a.copyWith(originalText: '')
+                else
+                  a,
+            ]
+          : articles,
     );
     guard?.call();
-    final ranked = _reranker.rerank(query, retrieved.articles);
+    final ranked = _reranker.rerank(
+      query,
+      retrieved.articles,
+      matches: retrieved.matches,
+    );
     final results = <Map<String, dynamic>>[];
     var truncated = ranked.length > maxResults;
     for (final rankedArticle in ranked.take(maxResults)) {
@@ -264,6 +279,11 @@ class AgentClientToolExecutor {
         binding: binding,
         articleId: article.id,
         title: title,
+        passageKey: bindRevision
+            ? null
+            : retrieved.matches[article.id]?.firstOrNull?.key(
+                PassageSource.fromArticle(article).fingerprint,
+              ),
         revision: bindRevision ? articleRevision(article) : null,
       );
       guard?.call();
@@ -360,6 +380,26 @@ class AgentClientToolExecutor {
     }
 
     final allSections = _sections(article);
+    final key = reference?.passageKey;
+    if (!requireRevision && key != null) {
+      final source = PassageSource.fromArticle(article);
+      final fingerprint = source.fingerprint;
+      final hit = source
+          .split()
+          .where((s) => s.key(fingerprint) == key)
+          .firstOrNull;
+      if (hit == null) return notFound();
+      final text = _sanitizeEvidence(
+        hit.excerpt(source, padding: 320),
+        article: article,
+      );
+      if (text.isNotEmpty) {
+        allSections.removeWhere(
+          (section) => text.contains(section['text'] as String),
+        );
+        allSections.insert(0, {'kind': 'excerpt', 'text': text});
+      }
+    }
     final sections = allSections.take(localMaxReadSections).toList();
     var truncated = allSections.length > sections.length;
     Map<String, dynamic> result() => {

@@ -11,6 +11,10 @@
 | 文件夹 | 模型提出建议，等待确认 | 未指定时自动匹配已有文件夹，手动选择优先 |
 | 处理进度 | 有处理队列与阶段状态 | 列表和详情显示同一阶段，摘要可读后在应用内提醒 |
 
+## 开发中的个人 Agent 记忆
+
+[长期记忆方案](PERSONAL_AGENT_MEMORY.md)支持普通聊天自动学习和直接管理。跨对话参考内置于聊天，读取个人记忆不另显示调用记录和存储时间。长期事实按本机账号保存，聊天自动学习默认开启，笔记学习单独授权，不回扫旧聊天。画像未加入云同步。聊天消息和工具回执可能包含个人信息。新功能依赖兼容服务端的 `agent.longTermMemoryVersion`，尚未发布。
+
 ## 开发中的账号与同步升级
 
 完整行为见[账号规则与验收场景](ACCOUNT_DATA_RULES.md)。开发工作区中的 `AccountVault` 按身份打开 Hive 资料库。未上传的修改、附件、草稿、索引和任务保留在原资料库。升级逻辑对应开发中的 `test/account_vault_test.dart`。
@@ -34,14 +38,14 @@ v2.9.0 客户端创建 `summary.article` 任务时，将摘要偏好 `summaryVer
 | --- | --- | --- |
 | Android 分享、混合笔记、附件 | [添加记忆](../lib/features/add_passage/add_passage_screen.dart) · [笔记契约](NOTE_EDITOR.md) | [导入与编辑](../test/article_lifecycle_test.dart) |
 | 提取、摘要、重试、前台恢复 | [处理流水线](../lib/data/services/processing_pipeline.dart) · [队列唤醒](../lib/shared/widgets/processing_queue_host.dart) | [阶段测试](../test/processing_pipeline_test.dart) · [恢复](../test/processing_queue_host_test.dart) |
-| Android 本地混合检索 | [本机向量](../lib/data/services/device_embedding_service.dart) · [召回](../lib/data/services/retrieval_service.dart) | [向量与关键词](../test/embedding_retrieval_test.dart) |
+| Android 本地混合检索 | [本机向量](../lib/data/services/device_embedding_service.dart) · [分块](../lib/data/services/passage_chunks.dart) · [召回](../lib/data/services/retrieval_service.dart) | [向量与关键词](../test/embedding_retrieval_test.dart) · [子块与引用](../test/device_embedding_test.dart) |
 | 对话、工具和附件 | [托管任务](../lib/data/services/hosted_agent_service.dart) · [附件处理](../lib/data/services/chat_attachment_pipeline.dart) | [恢复](../test/chat_background_recovery_test.dart) · [附件](../test/chat_attachment_pipeline_test.dart) |
 | 登录、同步和冲突 | [认证](../lib/data/services/auth_service.dart) · [同步](../lib/data/services/sync_service.dart) · [冲突](../lib/data/services/sync_conflict_service.dart) | [同步](../test/sync_service_test.dart) · [冲突](../test/sync_conflict_service_test.dart) |
 | 存储与备份 | [记忆模型](../lib/data/models/passage.dart) · [JSON 备份](../lib/data/services/backup_service.dart) | [存储迁移](../test/storage_migration_service_test.dart) |
 
 ## 服务与验证范围
 
-- Android 使用随包的量化 BGE-small-zh-v1.5 模型，按模型标识和内容指纹维护本机索引。向量不可用时仍可按关键词召回。索引不进入同步或 JSON 备份。
+- Android 使用随包的量化 BGE-small-zh-v1.5 模型。开发版保留文章向量，另为概述、各条要点、结论和已保存的原文分块建立向量。长段落在 256～384 个 Unicode 码点间优先按标题、段落和句末切分，普通相邻块重叠 56 个码点。旧索引自动补建，向量不可用时仍可按关键词召回。手写备注不参与索引，向量不进入同步或 JSON 备份。普通聊天检索可将命中的有限原文片段交给托管模型。
 - 聊天使用 v4 和 `memora.chat@2`，同步使用 v3。模型、工具、Skills 与文件支持取决于 `/ai/capabilities`。有任务恢复能力不代表另一台手机可接管运行中的对话。
 - [Flutter 客户端](../lib/)与[发布流水线](../.github/workflows/release.yml)在本仓库。官网由独立 Astro 仓库维护。认证、同步和托管 AI 的服务端源码由私有 Memora-Backend 仓库管理。组件边界见[协作说明](../AGENTS.md)。
 - 本页记录源码、接口和发布元数据。此轮文档核对未重新安装 APK、调用真实账号或执行生产部署。双机离线冲突、旧库升级、会话失效及附件实际可用性应分开验收，见[路线图](ROADMAP.md)。

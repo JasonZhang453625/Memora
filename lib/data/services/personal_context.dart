@@ -50,19 +50,21 @@ class RecallScope {
   RecallStatement? _resolve(
     ChatRepository repo,
     ChatMessageRecord answer,
-    DateTime now,
-  ) {
+    DateTime now, {
+    bool forWithdrawal = false,
+  }) {
     final origin = answer.recall;
     final questionId = origin?.questionId;
     if (epoch == null ||
         origin?.epoch != epoch ||
         questionId == null ||
-        answer.threadId == threadId ||
+        (!forWithdrawal && answer.threadId == threadId) ||
         answer.role != ChatMessageRole.assistant ||
         !owns(answer) ||
         !answer.usesDeviceClientTools ||
         answer.aiRunProtocolVersion != 4 ||
-        answer.aiRunKnowledgeMode != 'hybrid' ||
+        (answer.aiRunKnowledgeMode != 'hybrid' &&
+            answer.aiRunKnowledgeMode != 'only') ||
         answer.aiRunId?.trim().isNotEmpty != true ||
         answer.aiRunRequestKey?.trim().isNotEmpty != true ||
         answer.status != ChatMessageStatus.completed ||
@@ -101,14 +103,18 @@ class RecallScope {
     );
   }
 
-  List<RecallStatement> statements(ChatRepository repo, DateTime now) {
+  List<RecallStatement> statements(
+    ChatRepository repo,
+    DateTime now, {
+    bool forWithdrawal = false,
+  }) {
     if (epoch == null || repo is! ClientToolChatRepository) return const [];
     final result = <RecallStatement>[];
     final seen = <String>{};
     final duplicates = <String>{};
     for (final answer in (repo as ClientToolChatRepository).visibleMessages) {
       if (answer.recall?.epoch != epoch) continue;
-      final item = _resolve(repo, answer, now);
+      final item = _resolve(repo, answer, now, forWithdrawal: forWithdrawal);
       if (item == null) continue;
       for (final id in [item.runId, item.questionId, answer.aiRunRequestKey!]) {
         if (!seen.add(id)) duplicates.add(id);
