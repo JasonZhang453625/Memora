@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 128" width="300" height="128">
+  <defs>
+    <linearGradient id="sea" x2="0" y2="1">
+      <stop stop-color="#48C8DA" stop-opacity=".33"/>
+      <stop offset="1" stop-color="#86E9EC" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#A1E8EB" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#CAFAFE" stop-opacity=".1"/>
+    </linearGradient>
+    <linearGradient id="sail" x1="0" y1="0" x2=".6" y2="1">
+      <stop stop-color="#91F3E2"/>
+      <stop offset="1" stop-color="#01A6C9"/>
+    </linearGradient>
+    <linearGradient id="jib" x1="0" y1="0" x2=".9" y2="1">
+      <stop stop-color="#50D7E7"/>
+      <stop offset="1" stop-color="#1260A6"/>
+    </linearGradient>
+  </defs>
+  <path d="M62 82C73-18 225-23 238 82Z" fill="url(#sky)"/>
+  <circle cx="105" cy="41" r="16" fill="#FFCA73"/>
+  <path d="M20 82Q48 78 76 62C100 49 127 82 153 78C199 72 207 37 235 59Q262 78 285 82Z" fill="#82DADB" opacity=".54"/>
+  <path d="M42 82Q84 53 118 71T181 77C218 47 234 74 275 82Z" fill="#35B5CF" opacity=".55"/>
+  <path d="M16 82H284L211 127H89Z" fill="url(#sea)"/>
+  <g stroke-linecap="round" fill="none">
+    <path d="M65 40H100M79 34H85M181 49H207M212 49H216" stroke="#79D6E0" stroke-width="1.5"/>
+    <path d="M194 29Q200 27 205 33Q207 25 215 25M220 40Q224 39 227 43Q228 38 234 37" stroke="#1C7697" stroke-width="1.7" stroke-linejoin="round"/>
+    <path d="M7 82H101M219 82H294M43 91H86M25 91H33M215 91H235M250 91H262M64 101H98M166 102H207M115 113H138M159 118H172" stroke="#69C7D6" stroke-width="1.5"/>
+  </g>
+  <path d="M153 13V81" fill="none" stroke="#10517D" stroke-width="2" stroke-linecap="round"/>
+  <path d="M152 14L130 18L152 22Z" fill="#FF8F54"/>
+  <path d="M150 20Q128 38 105 76Q123 66 150 72Z" fill="url(#sail)"/>
+  <path d="M156 24Q177 41 196 71Q175 63 156 75Z" fill="url(#jib)"/>
+  <path d="M105 76Q125 59 150 63V72Q123 66 105 76" fill="#008AAE"/>
+  <path d="M95 78Q150 83 211 74L195 91H114Z" fill="#10548C"/>
+  <path d="M95 78Q150 83 211 74L203 82Q153 89 103 84Z" fill="#179DC6"/>
+  <path d="M99 92L137 109L179 103L207 92Z" fill="#189FC3" opacity=".17"/>
+  <path d="M94 91H211M106 97H140M150 97H182M138 104H158" fill="none" stroke="#26ABC2" stroke-linecap="round" stroke-width="1.7"/>
+</svg>
