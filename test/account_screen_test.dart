@@ -288,10 +288,35 @@ void main() {
       find.byKey(const ValueKey('redeem-code-field')),
       'mem-1234-abcd-5678',
     );
-    await tester.tap(find.byKey(const ValueKey('redeem-code-submit')));
-    await tester.pumpAndSettle();
-
+    final submit = find.byKey(const ValueKey('redeem-code-submit'));
+    final request = authService.redemption = Completer<void>();
+    await tester.tap(submit);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(submit);
+    await tester.binding.handlePopRoute();
+    await tester.tapAt(const Offset(15, 15));
+    await tester.drag(find.text('兑换会员'), const Offset(0, 380));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('兑换中…'), findsOneWidget);
     expect(authService.redeemedCodes, ['MEM-1234-ABCD-5678']);
+    request.completeError(Exception('兑换失败'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('兑换失败'), findsOneWidget);
+    expect(find.text('兑换成功'), findsNothing);
+    expect(container.read(currentEffectiveTierProvider), 'free');
+
+    authService.redemption = null;
+    await tester.tap(submit);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(find.text('兑换成功'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(find.text('兑换成功'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(authService.redeemedCodes, List.filled(2, 'MEM-1234-ABCD-5678'));
     expect(container.read(currentEffectiveTierProvider), 'plus');
     expect(find.byKey(const ValueKey('redeem-code-field')), findsNothing);
     await tester.drag(find.byType(CustomScrollView), const Offset(0, 400));
@@ -362,6 +387,7 @@ class _TestSettingsNotifier extends SettingsNotifier {
 class _TestAuthService extends AuthService {
   final AuthSession? _initial;
   final List<String?> updatedNames = [];
+  Completer<void>? redemption;
   final List<String> redeemedCodes = [];
 
   _TestAuthService(this._initial);
@@ -379,6 +405,7 @@ class _TestAuthService extends AuthService {
   ) async {
     final normalized = code.trim().toUpperCase();
     redeemedCodes.add(normalized);
+    await redemption?.future;
     const sub = AuthSubscription(
       tier: 'plus',
       expiresAt: '2027-06-01T00:00:00.000Z',

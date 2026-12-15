@@ -9,6 +9,7 @@ import '../../config/routes.dart';
 import '../../data/services/auth_service.dart';
 import '../../shared/providers/auth_provider.dart';
 import '../../shared/utils/snackbar_helpers.dart';
+import 'redeem_action.dart';
 
 /// Visual styling for a membership tier (`free`, `plus`, `pro`).
 class MembershipTierStyle {
@@ -203,7 +204,11 @@ class _SubscriptionScreenState extends ConsumerState<SubscriptionScreen> {
   }
 
   Future<void> _openRedeem() async {
-    final redeemed = await _showSheet<bool>(context, const _RedeemForm());
+    final redeemed = await _showSheet<bool>(
+      context,
+      const _RedeemForm(),
+      draggable: false,
+    );
     if (!mounted || redeemed != true) return;
     setState(() => _preview = null);
     final style = MembershipTierStyle.of(
@@ -691,26 +696,30 @@ class _ComparisonSheet extends StatelessWidget {
   }
 }
 
-Future<T?> _showSheet<T>(BuildContext context, Widget child) =>
-    showModalBottomSheet<T>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      showDragHandle: true,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      builder: (context) => SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(
-            24,
-            0,
-            24,
-            MediaQuery.viewInsetsOf(context).bottom + 24,
-          ),
-          child: child,
-        ),
+Future<T?> _showSheet<T>(
+  BuildContext context,
+  Widget child, {
+  bool draggable = true,
+}) => showModalBottomSheet<T>(
+  context: context,
+  isScrollControlled: true,
+  useSafeArea: true,
+  showDragHandle: draggable,
+  enableDrag: draggable,
+  backgroundColor: Theme.of(context).colorScheme.surface,
+  builder: (context) => SafeArea(
+    top: false,
+    child: SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(
+        24,
+        0,
+        24,
+        MediaQuery.viewInsetsOf(context).bottom + 24,
       ),
-    );
+      child: child,
+    ),
+  ),
+);
 
 class _RedeemForm extends ConsumerStatefulWidget {
   const _RedeemForm();
@@ -718,13 +727,27 @@ class _RedeemForm extends ConsumerStatefulWidget {
   ConsumerState<_RedeemForm> createState() => _RedeemFormState();
 }
 
-class _RedeemFormState extends ConsumerState<_RedeemForm> {
+class _RedeemFormState extends ConsumerState<_RedeemForm>
+    with TickerProviderStateMixin {
+  late final _merge = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 420),
+  );
+  late final _success = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1450),
+  );
+  final _wave = OverlayPortalController();
+  final _button = GlobalKey();
+  bool _done = false;
   final _codeController = TextEditingController();
   bool _redeeming = false;
   String? _redeemError;
 
   @override
   void dispose() {
+    _merge.dispose();
+    _success.dispose();
     _codeController.dispose();
     super.dispose();
   }
@@ -747,17 +770,38 @@ class _RedeemFormState extends ConsumerState<_RedeemForm> {
       _redeemError = null;
     });
 
+    FocusScope.of(context).unfocus();
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final merging = _merge.forward(from: reduced ? 1 : _merge.value);
     try {
       await ref
           .read(authControllerProvider.notifier)
           .redeemSubscriptionCode(code);
-      if (mounted) Navigator.of(context).pop(true);
     } catch (error) {
       if (!mounted) return;
       setState(() {
         _redeeming = false;
+        _merge.reverse();
         _redeemError = error.toString();
       });
+      return;
+    }
+    try {
+      if (!mounted) return;
+      await merging.orCancel;
+      if (!mounted) return;
+      setState(() => _done = true);
+      if (!reduced) {
+        _wave.show();
+        await _success.forward().orCancel;
+        if (!mounted) return;
+        _wave.hide();
+      }
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.of(context).pop(true);
+      }
+    } on TickerCanceled {
+      // The sheet was disposed while animating.
     }
   }
 
@@ -765,54 +809,84 @@ class _RedeemFormState extends ConsumerState<_RedeemForm> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final enabled = !_redeeming && ref.watch(isLoggedInProvider);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text(
-          _l(context, zh: '兑换会员', en: 'Redeem membership'),
-          style: theme.textTheme.titleLarge,
+    return PopScope<bool>(
+      canPop: !_redeeming,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              _l(context, zh: '兑换会员', en: 'Redeem membership'),
+              style: theme.textTheme.titleLarge,
+            ),
+            const SizedBox(height: 18),
+            Text(
+              _l(
+                context,
+                zh: '同级续费自动顺延，升级立即生效',
+                en: 'Renewals extend your plan. Upgrades start immediately.',
+              ),
+              style: theme.textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 18),
+            TextField(
+              key: const ValueKey('redeem-code-field'),
+              controller: _codeController,
+              enabled: enabled,
+              autofocus: true,
+              textCapitalization: TextCapitalization.characters,
+              textInputAction: TextInputAction.done,
+              autocorrect: false,
+              onSubmitted: (_) => _redeem(),
+              onChanged: (_) {
+                if (_redeemError != null) setState(() => _redeemError = null);
+              },
+              decoration: InputDecoration(
+                labelText: _l(context, zh: '兑换码', en: 'Redemption code'),
+                hintText: 'MEM-XXXX-XXXX-XXXX',
+                errorText: _redeemError,
+                errorMaxLines: 4,
+              ),
+            ),
+            const SizedBox(height: 18),
+            OverlayPortal(
+              controller: _wave,
+              overlayChildBuilder: (context) {
+                final box =
+                    _button.currentContext!.findRenderObject()! as RenderBox;
+                final overlay =
+                    Overlay.of(context).context.findRenderObject()!
+                        as RenderBox;
+                final origin = box.localToGlobal(
+                  box.size.center(Offset.zero),
+                  ancestor: overlay,
+                );
+                return Positioned.fill(
+                  child: IgnorePointer(
+                    child: CustomPaint(
+                      painter: RedemptionWave(origin, _success),
+                    ),
+                  ),
+                );
+              },
+              child: RedeemAction(
+                key: _button,
+                merge: _merge,
+                success: _success,
+                pending: _redeeming && !_done,
+                done: _done,
+                onTap: enabled ? _redeem : null,
+                label: _done
+                    ? _l(context, zh: '兑换成功', en: 'Redeemed')
+                    : _redeeming
+                    ? _l(context, zh: '兑换中…', en: 'Redeeming…')
+                    : _l(context, zh: '立即兑换', en: 'Redeem now'),
+              ),
+            ),
+          ],
         ),
-        const SizedBox(height: 18),
-        Text(
-          _l(
-            context,
-            zh: '同级续费自动顺延，升级立即生效',
-            en: 'Renewals extend your plan. Upgrades start immediately.',
-          ),
-          style: theme.textTheme.bodyMedium,
-        ),
-        const SizedBox(height: 18),
-        TextField(
-          key: const ValueKey('redeem-code-field'),
-          controller: _codeController,
-          enabled: enabled,
-          autofocus: true,
-          textCapitalization: TextCapitalization.characters,
-          textInputAction: TextInputAction.done,
-          autocorrect: false,
-          onSubmitted: (_) => _redeem(),
-          onChanged: (_) {
-            if (_redeemError != null) setState(() => _redeemError = null);
-          },
-          decoration: InputDecoration(
-            labelText: _l(context, zh: '兑换码', en: 'Redemption code'),
-            hintText: 'MEM-XXXX-XXXX-XXXX',
-            errorText: _redeemError,
-            errorMaxLines: 4,
-          ),
-        ),
-        const SizedBox(height: 18),
-        FilledButton(
-          key: const ValueKey('redeem-code-submit'),
-          style: _actionStyle(theme.colorScheme),
-          onPressed: enabled ? _redeem : null,
-          child: Text(
-            _redeeming
-                ? _l(context, zh: '兑换中…', en: 'Redeeming…')
-                : _l(context, zh: '立即兑换', en: 'Redeem now'),
-          ),
-        ),
-      ],
+      ),
     );
   }
 }
