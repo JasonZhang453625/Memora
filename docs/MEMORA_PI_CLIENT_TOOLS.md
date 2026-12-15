@@ -1,5 +1,9 @@
 # Memora Pi device-client tools
 
+For the negotiated cloud execution path, see [Cloud Agent P1 and P2](CLOUD_AGENT.md).
+The same read and draft tool names can execute inside the backend. They do
+not require a device lease in that case. Review and approval remain separate.
+
 This document records the exact client-side contract. The backend harness
 document remains authoritative for the complete Pi loop and provider prompts.
 

@@ -298,6 +298,11 @@ class SyncOutboxService {
 
   Future<Box<dynamic>?> _openBox() async {
     if (_useMemoryFallback) return null;
+    if (_box?.isOpen == true) return _box;
+    if (_vault.isBoxOpen(_boxName)) {
+      return _box = await _vault.openBox<dynamic>(_boxName);
+    }
+    _box = null;
     try {
       await Hive.initFlutter();
     } on MissingPluginException {
@@ -474,6 +479,34 @@ class SyncOutboxService {
       );
     });
   }
+
+  /// Never let the agent replace an unsent edit with an older cloud copy.
+  /// Inspect only routing metadata. Do not deserialize, normalize or write
+  /// full article payloads just to choose the executor for a chat turn.
+  Future<({bool library, bool withdrawal})> pendingAgentChanges(
+    String accountId,
+  ) => _serialize(() async {
+    final box = await _openBox();
+    var library = false, withdrawal = false;
+    for (final row in box?.values ?? _memoryRecords.values) {
+      if (row is! Map ||
+          (row['accountId'] != null && row['accountId'] != accountId)) {
+        continue;
+      }
+      final collection = row['collection'];
+      if (collection == SyncCollections.articles ||
+          collection == SyncCollections.folders) {
+        library = true;
+      }
+      if ((collection == SyncCollections.chatMessages ||
+              collection == SyncCollections.chatThreads) &&
+          row['operation'] == SyncOperation.delete.name) {
+        withdrawal = true;
+      }
+      if (library && withdrawal) break;
+    }
+    return (library: library, withdrawal: withdrawal);
+  });
 
   Future<List<SyncOutboxRecord>> forEntity({
     required String accountId,

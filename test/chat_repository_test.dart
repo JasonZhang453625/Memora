@@ -28,6 +28,58 @@ void main() {
     await repository.init();
   });
 
+  test(
+    'cloud authority survives restart, cannot change mid-create and is cleared on retry',
+    () async {
+      final now = DateTime.now();
+      await repository.putThread(
+        ChatThread(id: 't', title: 'fixture', createdAt: now, updatedAt: now),
+      );
+      final msg = ChatMessageRecord(
+        id: 'answer',
+        threadId: 't',
+        role: ChatMessageRole.assistant,
+        content: '',
+        query: 'note',
+        createdAt: now,
+        aiRunRequestKey: 'k',
+        status: ChatMessageStatus.sending,
+      );
+      await repository.putMessage(msg);
+      Future<ChatMessageRecord?> mark(bool cloud) =>
+          repository.markAiRunClientToolsCreateStarted(
+            messageId: 'answer',
+            expectedRequestKey: 'k',
+            ownerUserId: 'u',
+            ownerDeviceId: 'd',
+            protocolVersion: 4,
+            clientToolsVersion: 1,
+            knowledgeMode: 'only',
+            cloudAgent: cloud,
+            cloudLibrary: cloud,
+          );
+      final saved = (await mark(true))!;
+      expect(await mark(false), isNull);
+      await repository.putMessage(
+        saved.copyWith(
+          aiRunId: 'run',
+          cloudReview: true,
+          status: ChatMessageStatus.completed,
+        ),
+      );
+      await Hive.close();
+      repository = HiveChatRepository();
+      await repository.init();
+      final row = repository.getMessage('answer')!;
+      expect(row.cloudLibrary && row.cloudAgent && row.cloudReview, isTrue);
+      final retry = row.retrying(aiRunRequestKey: 'next');
+      expect(
+        retry.cloudLibrary || retry.cloudAgent || retry.cloudReview,
+        isFalse,
+      );
+    },
+  );
+
   tearDown(() async {
     await Hive.close();
     await tempDir.delete(recursive: true);

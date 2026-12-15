@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import '../../config/backend_config.dart';
 import '../../shared/utils/skill_mentions.dart';
 import '../models/ai_image_input.dart';
+import '../models/note_proposal.dart';
 import '../models/ai_file_attachment_input.dart';
 import '../models/ai_text_attachment_input.dart';
 import 'ai_service.dart' show AiService;
@@ -170,10 +171,20 @@ class HostedAgentLocalSource {
   final String id;
   final String articleRef;
 
-  const HostedAgentLocalSource({required this.id, required this.articleRef});
+  final String? articleId;
+  const HostedAgentLocalSource({
+    required this.id,
+    required this.articleRef,
+    this.articleId,
+  });
 
   factory HostedAgentLocalSource.fromJson(Map<String, dynamic> json) {
-    if (json.length != 2 ||
+    final cloud = json.containsKey('articleId');
+    if (json.length != (cloud ? 3 : 2) ||
+        (cloud &&
+            (json['articleId'] is! String ||
+                (json['articleId'] as String).trim().isEmpty ||
+                (json['articleId'] as String).length > 512)) ||
         json['id'] is! String ||
         !RegExp(r'^[1-9]\d{0,5}$').hasMatch(json['id'] as String) ||
         json['articleRef'] is! String ||
@@ -185,6 +196,7 @@ class HostedAgentLocalSource {
     return HostedAgentLocalSource(
       id: json['id'] as String,
       articleRef: json['articleRef'] as String,
+      articleId: json['articleId'] as String?,
     );
   }
 }
@@ -326,6 +338,86 @@ class HostedAgentControlService {
     this.timeout = defaultTimeout,
   }) : _getSession = getSession,
        _refreshSession = refreshSession;
+
+  /// Decision-only endpoint. Draft text is fetched from the authenticated
+  /// run, never taken from assistant markdown or supplied on approval.
+  Future<NoteProposal> cloudNote({
+    required String runId,
+    required String owner,
+    required String device,
+    String? action,
+    String? editId,
+  }) async {
+    if (!RegExp(r'^[a-f0-9-]{36}$', caseSensitive: false).hasMatch(runId) ||
+        (action != null &&
+            (!const {'apply', 'decline', 'undo'}.contains(action) ||
+                editId == null))) {
+      throw const NoteChangeError('invalid_change');
+    }
+    bool owns(AuthSession? session) =>
+        session != null &&
+        session.user.id == owner &&
+        session.device.userId == owner &&
+        session.device.id == device;
+    var session = _getSession();
+    for (var i = 0; i < 2; i++) {
+      if (!owns(session) || !owns(_getSession())) {
+        throw const NoteChangeError('denied');
+      }
+      if (i > 0 || !session!.hasValidAccessToken) {
+        session = await _refreshSession();
+      }
+      if (!owns(session) || !owns(_getSession())) {
+        throw const NoteChangeError('denied');
+      }
+      final request =
+          http.Request(
+              action == null ? 'GET' : 'POST',
+              BackendConfig.uri('/ai/runs/$runId/note-review'),
+            )
+            ..followRedirects = false
+            ..headers.addAll({
+              'Authorization': 'Bearer ${session!.accessToken}',
+              'Accept': 'application/json',
+            });
+      if (action != null) {
+        request.headers['Content-Type'] = 'application/json';
+        request.body = jsonEncode({'edit': editId, 'action': action});
+      }
+      final client = http.Client();
+      try {
+        final response = await client.send(request).timeout(timeout);
+        if (response.statusCode == 401 && i == 0) continue;
+        if (const {401, 403, 404, 409}.contains(response.statusCode)) {
+          throw const NoteChangeError('revision_conflict');
+        }
+        if (response.statusCode != 200) {
+          throw StateError('Cloud note review unavailable.');
+        }
+        final data = await response.stream.bytesToString().timeout(timeout);
+        if (!owns(_getSession())) throw const NoteChangeError('denied');
+        final value = jsonDecode(data) as Map<String, dynamic>;
+        final proposal = NoteProposal.decode(value);
+        if (proposal.editId.isEmpty ||
+            (editId != null && proposal.editId != editId) ||
+            (proposal.before != null &&
+                proposal.before!.id != proposal.after.id) ||
+            !const {
+              NoteDecision.pending,
+              NoteDecision.declined,
+              NoteDecision.applied,
+              NoteDecision.stale,
+              NoteDecision.undone,
+            }.contains(proposal.decision)) {
+          throw const NoteChangeError('invalid_change');
+        }
+        return proposal;
+      } finally {
+        client.close();
+      }
+    }
+    throw const NoteChangeError('denied');
+  }
 
   /// Finds the run owned by this account and [idempotencyKey] through the
   /// backend's read-only `GET /ai/runs` control endpoint.
@@ -734,6 +826,8 @@ class HostedAgentService {
   // The factory gives each create attempt its own observer. Never put a
   // memory plan on the shared capabilities observer or inside chat history.
   Map<String, dynamic>? memoryAction;
+  Map<String, dynamic>? cloudAgent;
+  bool lastCloudReview = false;
   final bool personalContextAvailable;
   final bool longTermMemoryAvailable;
   final bool combinedContextNoteTools;
@@ -1458,6 +1552,7 @@ class HostedAgentService {
       'web_search': effectiveWebSearch,
       'local_knowledge': localKnowledge,
       'personal_context': ?evidence,
+      if (localKnowledge && cloudAgent != null) 'cloud_agent': cloudAgent!,
       if (localKnowledge && memoryAction != null)
         'memory_action': {
           ...memoryAction!,
@@ -2066,6 +2161,7 @@ class HostedAgentService {
     _captureSources(decoded['sources']);
     if (event.type == 'run.result') {
       _captureSources(decoded['sources']);
+      lastCloudReview = decoded['cloudReview'] == true;
       _captureLocalSources(decoded['localSources']);
       _capturePrivateEvidenceUsed(decoded['privateEvidenceUsed']);
       _runIsTerminal = true;
@@ -2101,6 +2197,7 @@ class HostedAgentService {
     void Function(HostedAgentEvent event)? onEvent,
   }) {
     _captureSources(decoded['sources']);
+    lastCloudReview = decoded['cloudReview'] == true;
     _captureLocalSources(decoded['localSources']);
     _capturePrivateEvidenceUsed(decoded['privateEvidenceUsed']);
     final status = (decoded['status'] ?? '').toString();
@@ -2217,6 +2314,7 @@ class HostedAgentService {
     lastEventSeq = 0;
     lastSources = const [];
     lastLocalSources = const [];
+    lastCloudReview = false;
     lastEvents = const [];
     lastRunStatus = null;
     lastPrivateEvidenceUsed = false;

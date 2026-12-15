@@ -449,15 +449,22 @@ class AgentClientToolStore {
     required AgentToolRunBinding binding,
     required String answer,
     required List<({String id, String articleRef})> localSources,
+    Map<String, String> cloudReferences = const {},
     required Article? Function(String id) getArticle,
   }) async {
-    await init();
+    if (cloudReferences.isEmpty) await init();
     final byId = {for (final source in localSources) source.id: source};
     if (byId.length != localSources.length) return const {};
     final articles = <String, String?>{};
     for (final id in citedNumbers(answer)) {
       final source = byId[id];
       if (source == null) continue;
+      final cloudId = cloudReferences[source.articleRef];
+      if (cloudReferences.isNotEmpty && cloudId == null) continue;
+      if (cloudId != null) {
+        if (getArticle(cloudId)?.id == cloudId) articles[cloudId] = null;
+        continue;
+      }
       final reference = await resolveArticleReference(
         binding: binding,
         articleRef: source.articleRef,

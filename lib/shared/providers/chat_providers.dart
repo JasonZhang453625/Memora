@@ -395,7 +395,9 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
     return List.unmodifiable(_repo.getMessages(threadId));
   }
 
-  /// All locally-known v3 attempts, including terminal records. The global
+  bool get creatingServerRun => _activeServerRunCreates.isNotEmpty;
+
+  /// Locally-known attempts with device tools, including terminal records. The global
   /// client-tool host compares this ledger with its run-scoped Hive stores so
   /// deleted/stopped runs can be revoked after a process restart.
   Future<List<ChatMessageRecord>> clientToolAttempts() async {
@@ -405,6 +407,7 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
         (message) =>
             message.role == ChatMessageRole.assistant &&
             message.aiRunId?.trim().isNotEmpty == true &&
+            !message.cloudLibrary &&
             message.usesDeviceClientTools,
       ),
     );
@@ -641,6 +644,8 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
     required int protocolVersion,
     required int clientToolsVersion,
     required String knowledgeMode,
+    bool cloudAgent = false,
+    bool cloudLibrary = false,
     ChatRecall? recall,
   }) async {
     await _ensureLoaded();
@@ -657,6 +662,8 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
             protocolVersion: protocolVersion,
             clientToolsVersion: clientToolsVersion,
             knowledgeMode: knowledgeMode,
+            cloudAgent: cloudAgent,
+            cloudLibrary: cloudLibrary,
             recall: recall,
           );
       if (updated == null) {
@@ -1214,7 +1221,8 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
     if (_repo.getThread(updated.threadId) == null) return;
 
     _replacePersistedMessageInState(updated);
-    if (updated.status == ChatMessageStatus.completed &&
+    if (!updated.cloudAgent &&
+        updated.status == ChatMessageStatus.completed &&
         updated.role == ChatMessageRole.assistant) {
       try {
         await LongTermMemory.observeAnswer(_repo, updated);

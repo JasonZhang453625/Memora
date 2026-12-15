@@ -78,6 +78,25 @@ void main() {
     },
   );
 
+  test('cloud tools require explicit compatible v4 capabilities', () {
+    final agent = Map<String, dynamic>.from(payload()['agent'] as Map)
+      ..['protocolVersion'] = 4
+      ..['longTermMemoryVersion'] = 1;
+    bool enabled() => HostedAgentClientToolsCapabilities.fromAgentSection(
+      agent,
+    )!.cloudAgentAvailable;
+    expect(enabled(), isFalse);
+    agent['cloudAgentVersion'] = 1;
+    expect(enabled(), isTrue);
+    for (final v in [null, '1', 2, true, 1.0]) {
+      agent['cloudAgentVersion'] = v;
+      expect(enabled(), isFalse);
+    }
+    agent['cloudAgentVersion'] = 1;
+    agent['protocolVersion'] = 3;
+    expect(enabled(), isFalse);
+  });
+
   test('personal memory is opt-in on an available v4 server', () {
     final agent = Map<String, dynamic>.from(payload()['agent'] as Map);
     bool enabled() => HostedAgentClientToolsCapabilities.fromAgentSection(

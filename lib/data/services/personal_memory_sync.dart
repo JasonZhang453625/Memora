@@ -200,6 +200,48 @@ extension PersonalMemorySync on LongTermMemory {
     return (cursor: memoryCursor, events: events.take(50).toList());
   }
 
+  // A new server may publish account-wide revocation controls even when
+  // there is no new fact. Never let an older generation turn learning on.
+  bool _applyAccountPolicy(Map<String, dynamic> state, dynamic value) {
+    if (value == null) return false;
+    if (value is! Map ||
+        value['version'] != 1 ||
+        value['epoch'] is! int ||
+        value['paused'] is! bool ||
+        value['chatEnabled'] is! bool ||
+        value['noteEnabled'] is! bool ||
+        value['historySince'] is! int) {
+      throw const FormatException('Invalid account memory policy.');
+    }
+    final epoch = value['epoch'] as int;
+    final since = value['historySince'] as int;
+    if (epoch <= 0 || since < 0) {
+      throw const FormatException('Invalid account memory generation.');
+    }
+    if (epoch <= (state['cloudPolicyEpoch'] as int? ?? 0)) return false;
+    state['cloudPolicyEpoch'] = epoch;
+    if (value['pauseControlled'] == true) state['paused'] = value['paused'];
+    if (value['chatControlled'] == true && value['chatEnabled'] == true) {
+      state['chatSince'] ??= _now;
+    } else if (value['chatEnabled'] == false) {
+      state.remove('chatSince');
+      state.remove('patterns');
+    }
+    // Cloud note consent never grants the legacy parser a new right to
+    // scan a device. A revocation also stops any older local enrollment.
+    if (value['noteControlled'] == true && value['noteEnabled'] != true) {
+      state.remove('noteSince');
+      state.remove('noteCursor');
+    }
+    if (since > (state['historySince'] as int? ?? 0)) {
+      state['historySince'] = since;
+    }
+    for (final k in ['request', 'receipt', 'digest', 'tool']) {
+      state.remove(k);
+    }
+    return true;
+  }
+
   Future<MemorySyncResult> acceptMemorySync(
     MemorySyncBatch sent,
     Map<String, dynamic> reply, {
@@ -226,6 +268,10 @@ extension PersonalMemorySync on LongTermMemory {
     if (reply['unchanged'] == true) {
       if (head != sent.cursor || sent.events.isNotEmpty) {
         throw const FormatException('Invalid memory acknowledgement.');
+      }
+      final state = _state;
+      if (_applyAccountPolicy(state, reply['agentPolicy'])) {
+        await _commit(state, facts, fromSync: true);
       }
       return (pushed: 0, applied: 0, conflicts: 0, more: false);
     }
@@ -465,7 +511,9 @@ extension PersonalMemorySync on LongTermMemory {
     state['syncPending'] = pending;
     state['syncRemote'] = remote.toList();
     state['syncCursor'] = head;
+    final policyChanged = _applyAccountPolicy(state, reply['agentPolicy']);
     final affected =
+        policyChanged ||
         applied > 0 ||
         external.isNotEmpty ||
         jsonEncode(state['hidden'] ?? []) !=

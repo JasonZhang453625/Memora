@@ -1341,6 +1341,8 @@ class _MemoryChatRepository
     required int protocolVersion,
     required int clientToolsVersion,
     required String knowledgeMode,
+    bool cloudAgent = false,
+    bool cloudLibrary = false,
     ChatRecall? recall,
   }) async {
     final current = _messages[messageId];

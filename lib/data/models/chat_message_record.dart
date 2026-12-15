@@ -127,6 +127,12 @@ class ChatMessageRecord {
   /// Local-knowledge policy frozen for this concrete run (`only`/`hybrid`).
   final String? aiRunKnowledgeMode;
 
+  /// Negotiated once at create. Not portable authority: a synchronized
+  /// message cannot schedule another extraction or approve a note.
+  final bool cloudAgent;
+  final bool cloudLibrary;
+  final bool cloudReview;
+
   /// Files owned by this message. User messages may have attachments;
   /// assistant messages normally keep this empty.
   final List<ChatAttachment> attachments;
@@ -197,6 +203,9 @@ class ChatMessageRecord {
     this.aiRunProtocolVersion,
     this.aiRunClientToolsVersion,
     this.aiRunKnowledgeMode,
+    this.cloudAgent = false,
+    this.cloudLibrary = false,
+    this.cloudReview = false,
     this.attachments = const [],
     this.attachmentIdsForCleanup = const [],
     this.attachmentContext,
@@ -227,6 +236,9 @@ class ChatMessageRecord {
     int? aiRunProtocolVersion,
     int? aiRunClientToolsVersion,
     String? aiRunKnowledgeMode,
+    bool? cloudAgent,
+    bool? cloudLibrary,
+    bool? cloudReview,
     List<ChatAttachment>? attachments,
     List<String>? attachmentIdsForCleanup,
     String? attachmentContext,
@@ -261,6 +273,9 @@ class ChatMessageRecord {
       aiRunClientToolsVersion:
           aiRunClientToolsVersion ?? this.aiRunClientToolsVersion,
       aiRunKnowledgeMode: aiRunKnowledgeMode ?? this.aiRunKnowledgeMode,
+      cloudAgent: cloudAgent ?? this.cloudAgent,
+      cloudLibrary: cloudLibrary ?? this.cloudLibrary,
+      cloudReview: cloudReview ?? this.cloudReview,
       attachments: attachments ?? this.attachments,
       attachmentIdsForCleanup:
           attachmentIdsForCleanup ?? this.attachmentIdsForCleanup,
@@ -375,13 +390,16 @@ class ChatMessageRecordAdapter extends TypeAdapter<ChatMessageRecord> {
       thinking: fields[28] as String? ?? '',
       toolEvents: _stringList(fields[29]),
       recall: ChatRecall.fromStored(fields[30]),
+      cloudAgent: fields[31] == true,
+      cloudLibrary: fields[32] == true,
+      cloudReview: fields[33] == true,
     );
   }
 
   @override
   void write(BinaryWriter writer, ChatMessageRecord obj) {
     writer
-      ..writeByte(31)
+      ..writeByte(34)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -448,7 +466,13 @@ class ChatMessageRecordAdapter extends TypeAdapter<ChatMessageRecord> {
       ..writeByte(29)
       ..write(obj.toolEvents)
       ..writeByte(30)
-      ..write(obj.recall?.toMap());
+      ..write(obj.recall?.toMap())
+      ..writeByte(31)
+      ..write(obj.cloudAgent)
+      ..writeByte(32)
+      ..write(obj.cloudLibrary)
+      ..writeByte(33)
+      ..write(obj.cloudReview);
   }
 }
 

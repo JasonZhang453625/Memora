@@ -22,6 +22,9 @@ import '../../data/services/hosted_agent_service.dart';
 import '../../data/services/hosted_ai_capabilities.dart';
 import '../../data/services/hosted_task_run_service.dart';
 import '../../data/services/personal_context.dart';
+import '../../data/services/memory_sync_state.dart';
+import '../../data/services/sync_protocol.dart';
+import '../../shared/providers/connectivity_provider.dart';
 import '../../data/services/long_term_memory.dart';
 import '../../data/services/memory_evaluator.dart';
 import '../../data/services/recall_policy.dart';
@@ -967,13 +970,54 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
+  // A signed-in session alone is not permission to move an unsynced
+  // library to a hosted agent. Keep the device route until v3 bootstrap.
+  bool get _cloudCandidate =>
+      ref
+              .read(hostedAgentClientToolsCapabilitiesProvider)
+              ?.cloudAgentAvailable ==
+          true &&
+      ref.read(connectivityProvider).valueOrNull != false;
+
+  Future<bool> _cloudReady() async {
+    if (!_cloudCandidate) return false;
+    final session = ref.read(currentSessionProvider);
+    if (session == null || session.user.id != session.device.userId) {
+      return false;
+    }
+    final account = session.user.id;
+    final vault = AccountVault.current;
+    final state = ref.read(syncStateProvider);
+    try {
+      await state.loadVaultAccess();
+      if (!state.permitsVaultAccess(account, automatic: true) ||
+          !await state.isInitialized(
+            account,
+            protocolVersion: SyncProtocol.protocolVersion,
+          ) ||
+          !await state.chatInitialized(account) ||
+          await MemorySyncState.count(vault, account) > 0) {
+        return false;
+      }
+      return mounted &&
+          identical(vault, AccountVault.current) &&
+          _cloudCandidate &&
+          ref.read(currentSessionProvider)?.user.id == account &&
+          ref.read(currentSessionProvider)?.device.id == session.device.id;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> _send([String? overrideQuery]) async {
     final pause = LongTermMemory.pauseCommand(_controller.text);
     if (overrideQuery == null &&
         !_loading &&
         !_pickingAttachments &&
         !LongTermMemory.handlesWithdrawal(_controller.text) &&
-        (pause != null || requestsRecallReset(_controller.text))) {
+        (pause != null || requestsRecallReset(_controller.text)) &&
+        !await _cloudReady()) {
+      if (!mounted) return;
       final s = ref.read(stringsProvider);
       try {
         final owner = _ownerKey;
@@ -1012,6 +1056,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       }
       return;
     }
+    if (!mounted) return;
     if (overrideQuery == null && _editingMessage != null) {
       await _submitEditedMessage();
       return;
@@ -1416,7 +1461,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final memorySupport = ref
         .read(hostedAgentClientToolsCapabilitiesProvider)
         ?.longTermMemoryAvailable;
-    if (userMessage.attachments.isEmpty &&
+    final useCloud = await _cloudReady();
+    if (!mounted ||
+        runControl.cancelRequested ||
+        _ownerKey != runControl.editorOwner) {
+      await _finishUnstartedCancellation(runControl, sessions);
+      return;
+    }
+    if (!useCloud &&
+        userMessage.attachments.isEmpty &&
         LongTermMemory.isManagementRequest(
           pending.query ?? '',
           includeCapabilities: memorySupport != false,
@@ -1595,7 +1648,63 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     int memoryBarrier = 0;
     Set<String> hiddenHistory = const {};
     final query = pending.query ?? '';
-    if (agentClientTools?.longTermMemoryAvailable == true &&
+    var cloudLibrary = false;
+    if (useCloud &&
+        agentClientTools?.cloudAgentAvailable == true &&
+        hostedAgentForCreate != null &&
+        account != null) {
+      try {
+        final deviceVault = AccountVault.current;
+        final owner = account.user.id;
+        final outbox = ref.read(syncOutboxProvider);
+        final preferences = await MemorySyncState.read(deviceVault, owner);
+        final pendingChanges = await outbox.pendingAgentChanges(owner);
+        if (!mounted ||
+            _ownerKey != runControl.editorOwner ||
+            runControl.cancelRequested ||
+            !identical(deviceVault, AccountVault.current) ||
+            !vault.permitsVaultAccess(owner, automatic: true) ||
+            account.device.id != hostedAgentForCreate.currentDeviceId ||
+            owner != hostedAgentForCreate.currentUserId) {
+          throw StateError('Cloud Agent ownership changed.');
+        }
+        cloudLibrary = !pendingChanges.library;
+        final useMemory = preferences['paused'] != true;
+        final learn =
+            useMemory &&
+            (preferences.isEmpty || preferences['chatSince'] != null);
+        hostedAgentForCreate.cloudAgent = {
+          'version': 1,
+          'thread_id': pending.threadId,
+          'question_id': userMessage.id,
+          'answer_id': pending.id,
+          'library': cloudLibrary,
+          'memory': useMemory,
+          'learn':
+              learn &&
+              userMessage.attachments.isEmpty &&
+              userMessage.attachmentContext == null &&
+              userMessage.attachmentIdsForCleanup.isEmpty,
+          'history':
+              learn &&
+              userMessage.attachments.isEmpty &&
+              !pendingChanges.withdrawal &&
+              runControl.recallEpoch != null,
+        };
+      } catch (_) {
+        if (!mounted || runControl.cancelRequested) return;
+        await finish(
+          pending.copyWith(
+            status: ChatMessageStatus.failed,
+            errorCode: 'vault_owner_mismatch',
+            content: s.isChinese
+                ? '无法核实当前账号的同步状态，请稍后重试。'
+                : 'Cannot verify account sync state. Try again.',
+          ),
+        );
+        return;
+      }
+    } else if (agentClientTools?.longTermMemoryAvailable == true &&
         hostedAgentForCreate != null &&
         runControl.editorOwner != null &&
         runControl.editorOwner == _ownerKey) {
@@ -1701,6 +1810,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           agentClientTools?.longTermMemoryAvailable == true &&
           hostedAgentForCreate?.longTermMemoryAvailable == true,
       supported:
+          hostedAgentForCreate?.cloudAgent == null &&
           (memory == null ||
               memory.observeStatement ||
               memory.tryChatHistory) &&
@@ -1976,6 +2086,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               protocolVersion: negotiatedProtocolVersion,
               clientToolsVersion: agentClientTools.version,
               knowledgeMode: knowledgeMode,
+              cloudAgent: hostedAgentForCreate.cloudAgent != null,
+              cloudLibrary: cloudLibrary,
               recall: prepared.record,
             )
           : await sessions.markServerRunCreateStarted(
@@ -2040,6 +2152,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           _liveServerRunIds.add(serverRunId);
           NoteEditor? editor;
           if (noteEditing &&
+              !cloudLibrary &&
               !runControl.cancelRequested &&
               _ownerKey == runControl.editorOwner) {
             editor = await NoteEditor.open(
@@ -2132,6 +2245,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           await finish(
             activePending.copyWith(
               content: result.answer ?? streamedAnswer.toString(),
+              cloudReview:
+                  cloudLibrary && hostedAgentForCreate?.lastCloudReview == true,
               articleIds: result.citedIds,
               recall: activePending.recall?.withCitations(
                 result.citedRevisions,
@@ -2432,6 +2547,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 runId: runId,
               ),
               answer: answer,
+              cloudReferences: message.cloudLibrary
+                  ? {
+                      for (final s in hostedAgent.lastLocalSources)
+                        if (s.articleId != null) s.articleRef: s.articleId!,
+                    }
+                  : const {},
               localSources: hostedAgent.lastLocalSources
                   .map(
                     (source) => (id: source.id, articleRef: source.articleRef),
@@ -2453,6 +2574,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             citedArticles.values.whereType<String>(),
           ),
           toolEvents: toolLog.encoded,
+          cloudReview: message.cloudLibrary && hostedAgent.lastCloudReview,
           status: ChatMessageStatus.completed,
           articleIds: citedArticleIds,
           webUrls: citedWebUrls,
@@ -3287,7 +3409,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                         ? () => _startEditingUserMessage(record)
                                         : null,
                                   );
-                                  if (!record.usesDeviceClientTools ||
+                                  if ((record.cloudLibrary &&
+                                          !record.cloudReview) ||
+                                      !record.usesDeviceClientTools ||
                                       record.aiRunId == null ||
                                       record.status !=
                                           ChatMessageStatus.completed) {

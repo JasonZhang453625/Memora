@@ -14,7 +14,7 @@
 
 ## 接口与交付
 
-- [个人 Agent 长期记忆设计与验收](PERSONAL_AGENT_MEMORY.md) · [架构调研与决策](PERSONAL_AGENT_MEMORY_RESEARCH.md)
+- [云端个人 Agent P1 与 P2](CLOUD_AGENT.md) · [个人 Agent 长期记忆设计与验收](PERSONAL_AGENT_MEMORY.md) · [架构调研与决策](PERSONAL_AGENT_MEMORY_RESEARCH.md)
 - [统一笔记与对话编辑卡片](NOTE_EDITOR.md)
 - [Pi 客户端工具契约](MEMORA_PI_CLIENT_TOOLS.md)
 - [同步 v3 接口、版本兼容与排查](SERVER_AUTH_SYNC_AGENT_PROMPT.md)

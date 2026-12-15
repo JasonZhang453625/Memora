@@ -135,7 +135,7 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
     final sameGeneration = previous?.generationKey == next?.generationKey;
     final sameCapabilities = identical(_capabilities, capabilities);
     if (sameGeneration && sameCapabilities) {
-      _scheduleTick();
+      _scheduleTick(latchIfRunning: capabilities?.cloudAgentAvailable == true);
       return;
     }
 
@@ -166,8 +166,7 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
       getSession: () => ref.read(currentSessionProvider),
       refreshSession: () => ref.read(authControllerProvider.notifier).refresh(),
     );
-    _timer = Timer.periodic(_pollInterval, (_) => _scheduleTick());
-    _scheduleTick();
+    _scheduleTick(latchIfRunning: true);
   }
 
   void _scheduleTick({bool latchIfRunning = false}) {
@@ -176,6 +175,7 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
       if (latchIfRunning) _tickRequested = true;
       return;
     }
+    _timer ??= Timer.periodic(_pollInterval, (_) => _scheduleTick());
     _tickRunning = true;
     unawaited(
       _tick().whenComplete(() {
@@ -215,10 +215,11 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
       // ChatScreen may be inside the foreground create window. Serializing
       // reconciliation per host avoids overlapping delayed GET backoffs; the
       // repository CAS remains authoritative if a late 202 races this GET.
+      var retryCreates = false;
       if (!_reconcilingCreates) {
         _reconcilingCreates = true;
         try {
-          await sessions.reconcileAmbiguousServerRuns(
+          retryCreates = await sessions.reconcileAmbiguousServerRuns(
             ownerUserId: binding.userId,
             ownerDeviceId: binding.deviceId,
           );
@@ -277,6 +278,16 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
             message.status == ChatMessageStatus.sending &&
             message.errorCode != 'hosted_cancel_requested',
       );
+      // New cloud runs cannot generate a phone lease. Stop scanning Hive
+      // while idle. A provider transition, recovery or SSE wake restarts us.
+      if (capabilities.cloudAgentAvailable &&
+          !retryCreates &&
+          !sessions.creatingServerRun &&
+          _inFlight.isEmpty &&
+          active.every((m) => _dormantRunIds.contains(m.aiRunId))) {
+        _timer?.cancel();
+        _timer = null;
+      }
       for (final message in active) {
         if (_inFlight.length >= _maxConcurrentCalls) break;
         final runId = message.aiRunId!;

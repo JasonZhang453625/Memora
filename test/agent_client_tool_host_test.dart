@@ -1401,6 +1401,88 @@ void main() {
   );
 
   testWidgets(
+    'cloud turns skip device polling while fallback attempts still wake the host',
+    (tester) async {
+      const capabilities = HostedAgentClientToolsCapabilities(
+        cloudAgentAvailable: true,
+        longTermMemoryAvailable: true,
+        personalContextAvailable: true,
+        version: 1,
+        models: ['mimo-v2.5'],
+        tools: {'local_search', 'read_article'},
+        maxTotalCalls: 6,
+        maxLocalSearchCalls: 4,
+        maxReadArticleCalls: 4,
+        maxResultBytes: 65536,
+        leaseSeconds: 60,
+        waitSeconds: 600,
+        wallSeconds: 900,
+        localSearch: HostedAgentLocalSearchLimits(
+          maxResults: 5,
+          maxSnippetsPerResult: 2,
+          maxResultBytes: 16384,
+          maxResultTokens: 1200,
+        ),
+        readArticle: HostedAgentClientToolResultLimits(
+          maxResultBytes: 24576,
+          maxResultTokens: 4000,
+        ),
+      );
+      final repository = _HostChatRepository(
+        thread: _thread(),
+        message: _message(status: ChatMessageStatus.sending, runId: 'run-cloud')
+            .copyWith(
+              cloudAgent: true,
+              cloudLibrary: true,
+              aiRunProtocolVersion: 4,
+            ),
+      );
+      final requests = <String>[];
+      await http.runWithClient(
+        () async {
+          final harness = await _mountHost(
+            tester,
+            repository: repository,
+            store: _MemoryAgentClientToolStore(),
+            retrieval: _FakeRetrievalService(),
+            initialArticles: const [],
+            initialCapabilities: capabilities,
+          );
+          for (var i = 0; i < 4; i++) {
+            await tester.pump(const Duration(seconds: 1));
+          }
+          final reads = repository.ledgerReads;
+          for (var i = 0; i < 5; i++) {
+            await tester.pump(const Duration(seconds: 1));
+          }
+          expect(repository.ledgerReads, reads);
+          // The auth controller may refresh /me. No device tool call is needed.
+          expect(reads, greaterThan(0));
+          expect(requests.where((path) => path != '/me'), isEmpty);
+          await harness.container
+              .read(chatSessionsProvider.notifier)
+              .updateMessage(
+                _message(status: ChatMessageStatus.sending, runId: 'run-1'),
+              );
+          for (var i = 0; i < 3; i++) {
+            await tester.pump(const Duration(seconds: 1));
+          }
+          expect(requests, contains('/ai/runs/run-1/client-tools/pending'));
+          await tester.pumpWidget(const SizedBox());
+        },
+        () => MockClient((request) async {
+          requests.add(request.url.path);
+          if (request.url.path.endsWith('/pending')) {
+            return _pendingResponse(calls: const [], status: 'running');
+          }
+          return http.Response('{}', 400);
+        }),
+      );
+    },
+    semanticsEnabled: false,
+  );
+
+  testWidgets(
     'global host does not reconcile a foreground create until POST settles',
     (tester) async {
       final repository = _ambiguousRepository();
@@ -1923,8 +2005,12 @@ class _HostChatRepository implements ChatRepository, ClientToolChatRepository {
     return updated;
   }
 
+  int ledgerReads = 0;
   @override
-  Iterable<ChatMessageRecord> get visibleMessages => _messages.values;
+  Iterable<ChatMessageRecord> get visibleMessages {
+    ledgerReads++;
+    return _messages.values;
+  }
 
   @override
   Future<bool> updateRecallAttempt(ChatMessageRecord update) async {
@@ -1944,6 +2030,8 @@ class _HostChatRepository implements ChatRepository, ClientToolChatRepository {
     required int protocolVersion,
     required int clientToolsVersion,
     required String knowledgeMode,
+    bool cloudAgent = false,
+    bool cloudLibrary = false,
     ChatRecall? recall,
   }) async {
     final current = _messages[messageId];

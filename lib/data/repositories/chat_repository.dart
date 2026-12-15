@@ -161,6 +161,8 @@ abstract interface class ClientToolChatRepository {
     required int protocolVersion,
     required int clientToolsVersion,
     required String knowledgeMode,
+    bool cloudAgent = false,
+    bool cloudLibrary = false,
     ChatRecall? recall,
   });
 
@@ -372,6 +374,8 @@ class HiveChatRepository implements ChatRepository, ClientToolChatRepository {
     required int protocolVersion,
     required int clientToolsVersion,
     required String knowledgeMode,
+    bool cloudAgent = false,
+    bool cloudLibrary = false,
     ChatRecall? recall,
   }) {
     return _serializeThreadMutation<ChatMessageRecord?>(() async {
@@ -384,6 +388,8 @@ class HiveChatRepository implements ChatRepository, ClientToolChatRepository {
           normalizedDevice == null ||
           protocolVersion < 3 ||
           clientToolsVersion != 1 ||
+          (cloudLibrary && !cloudAgent) ||
+          (cloudAgent && (protocolVersion != 4 || recall != null)) ||
           (normalizedMode != 'only' && normalizedMode != 'hybrid')) {
         return null;
       }
@@ -414,6 +420,10 @@ class HiveChatRepository implements ChatRepository, ClientToolChatRepository {
           current.aiRunProtocolVersion == protocolVersion &&
           current.aiRunClientToolsVersion == clientToolsVersion &&
           current.aiRunKnowledgeMode == normalizedMode) {
+        if (current.cloudAgent != cloudAgent ||
+            current.cloudLibrary != cloudLibrary) {
+          return null;
+        }
         return current;
       }
       final updated = current.copyWith(
@@ -422,6 +432,8 @@ class HiveChatRepository implements ChatRepository, ClientToolChatRepository {
         aiRunProtocolVersion: protocolVersion,
         aiRunClientToolsVersion: clientToolsVersion,
         aiRunKnowledgeMode: normalizedMode,
+        cloudAgent: cloudAgent,
+        cloudLibrary: cloudLibrary,
         recall: recall,
       );
       await messages.put(messageId, updated);

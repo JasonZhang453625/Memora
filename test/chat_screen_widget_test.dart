@@ -8,6 +8,7 @@ import 'package:memora/data/services/auth_service.dart';
 import 'package:memora/data/services/hosted_ai_capabilities.dart';
 import 'package:memora/data/services/note_editor.dart';
 import 'package:memora/shared/providers/auth_provider.dart';
+import 'package:memora/shared/providers/connectivity_provider.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -144,6 +145,9 @@ void main() {
           appVersion: null,
         ),
       );
+      final cloudGate = StateProvider<bool>((ref) => false);
+      final cloudTools = StateProvider<bool>((ref) => false);
+      HostedAgentService? currentRun;
       final owners = await Hive.openBox('sync_state', bytes: Uint8List(0));
       await owners.put('local_vault_owner', session.user.id);
       const tools = HostedAgentClientToolsCapabilities(
@@ -262,6 +266,10 @@ void main() {
             hiveInitProvider.overrideWith((ref) => Completer<void>().future),
             languageIndexProvider.overrideWithValue(1),
             currentSessionProvider.overrideWithValue(session),
+            cloudSyncEnabledProvider.overrideWith(
+              (ref) => ref.watch(cloudGate),
+            ),
+            connectivityProvider.overrideWith((ref) => Stream.value(true)),
             embeddingServiceProvider.overrideWithValue(null),
             chatWebSearchEnabledProvider.overrideWith((ref) => true),
             settingsProvider.overrideWith(
@@ -276,13 +284,34 @@ void main() {
               (ref) async => capabilities,
             ),
             hostedAgentClientToolsCapabilitiesProvider.overrideWith(
-              (ref) => ref
-                  .watch(hostedAiCapabilitiesProvider)
-                  .valueOrNull
-                  ?.agentClientTools,
+              (ref) => ref.watch(cloudTools)
+                  ? HostedAgentClientToolsCapabilities(
+                      version: 1,
+                      models: [AppSettings.defaultHostedTextModel],
+                      tools: {'local_search', 'read_article'},
+                      longTermMemoryAvailable: true,
+                      cloudAgentAvailable: true,
+                      noteEditorAvailable: true,
+                      combinedNoteTools: true,
+                      personalContextAvailable: true,
+                      combinedContextNoteTools: true,
+                      maxTotalCalls: 6,
+                      maxLocalSearchCalls: 4,
+                      maxReadArticleCalls: 4,
+                      maxResultBytes: 65536,
+                      leaseSeconds: 60,
+                      waitSeconds: 600,
+                      wallSeconds: 900,
+                      localSearch: tools.localSearch,
+                      readArticle: tools.readArticle,
+                    )
+                  : ref
+                        .watch(hostedAiCapabilitiesProvider)
+                        .valueOrNull
+                        ?.agentClientTools,
             ),
             hostedAgentFactoryProvider.overrideWithValue(
-              () => HostedAgentService(
+              () => currentRun = HostedAgentService(
                 personalContextAvailable: true,
                 combinedContextNoteTools: true,
                 getSession: () => session,
@@ -358,11 +387,61 @@ void main() {
       expect(turns, [true, true, true]);
       expect(granted.last, isTrue);
       expect(contexts.last?.evidence?['lookup']?['title'], '陶瓷工艺');
+      // Enabling the negotiated cloud route must skip local recall and
+      // avoid granting the device editor any authority for the cloud run.
+      await Hive.openBox<dynamic>('long_term_memory_v1', bytes: Uint8List(0));
+      await Hive.openBox<dynamic>('sync_outbox', bytes: Uint8List(0));
+      final state = container.read(syncStateProvider);
+      await state.setInitialized(session.user.id, true, protocolVersion: 3);
+      await state.markChatInitialized(session.user.id);
+      container.read(cloudTools.notifier).state = true;
+      // Manual sync is sufficient. A pending change for a different account
+      // cannot influence this account's route.
+      final outbox = container.read(syncOutboxProvider);
+      await outbox.enqueue(
+        SyncOutboxRecord.create(
+          accountId: 'other-owner',
+          collection: SyncCollections.articles,
+          itemId: 'foreign',
+          operation: SyncOperation.delete,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '我平时骑自行车上班');
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await tester.pumpAndSettle();
+      expect(turns, hasLength(4));
+      expect(granted.last, isFalse);
+      expect(contexts.last, isNull);
+      expect(currentRun?.cloudAgent?['library'], isTrue);
+      final cloudAnswer = repository
+          .getMessages(repository.getThreads().first.id)
+          .last;
+      expect(cloudAnswer.cloudLibrary, isTrue);
+      expect(cloudAnswer.cloudAgent, isTrue);
+      expect(cloudAnswer.recall, isNull);
+      expect(currentRun?.cloudAgent?['answer_id'], cloudAnswer.id);
+      container.read(cloudGate.notifier).state = true;
+      await outbox.enqueue(
+        SyncOutboxRecord.create(
+          accountId: session.user.id,
+          collection: SyncCollections.articles,
+          itemId: 'a',
+          operation: SyncOperation.upsert,
+          payload: vault.getAll().first.toJson(),
+        ),
+      );
+      await tester.enterText(find.byType(TextField), '帮我修改陶瓷笔记的标题');
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await tester.pumpAndSettle();
+      expect(currentRun?.cloudAgent?['library'], isFalse);
+      expect(currentRun?.cloudAgent?['memory'], isTrue);
+      expect(granted.last, isTrue);
       await owners.put('local_vault_owner', 'different-owner');
       await tester.enterText(find.byType(TextField), '陶瓷工艺该怎么学？');
       await tester.tap(find.byIcon(Icons.send_rounded));
       await tester.pumpAndSettle();
-      expect(turns, hasLength(3));
+      expect(turns, hasLength(5));
       final thread = repository.getThreads().single;
       final messages = repository.getMessages(thread.id);
       expect(

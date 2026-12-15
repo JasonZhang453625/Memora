@@ -14,6 +14,11 @@ class SyncStateService {
   Box<dynamic>? _box;
 
   Future<Box<dynamic>> _openBox({bool initialized = false}) async {
+    if (_box?.isOpen == true) return _box!;
+    if (_vault.isBoxOpen(_boxName)) {
+      return _box = await _vault.openBox<dynamic>(_boxName);
+    }
+    _box = null;
     try {
       if (!initialized) await Hive.initFlutter();
     } catch (_) {

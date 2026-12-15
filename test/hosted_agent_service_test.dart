@@ -8,10 +8,160 @@ import 'package:http/testing.dart';
 import 'package:memora/data/models/ai_image_input.dart';
 import 'package:memora/data/models/ai_file_attachment_input.dart';
 import 'package:memora/data/models/ai_text_attachment_input.dart';
+import 'package:memora/data/models/note_proposal.dart';
 import 'package:memora/data/services/auth_service.dart';
 import 'package:memora/data/services/hosted_agent_service.dart';
 
 void main() {
+  test(
+    'cloud chat sends one route and accepts only structured source and review receipts',
+    () async {
+      const run = '06fb0c40-2073-4201-885c-cb675a88a1d0';
+      const handle = 'ar_8b48xu3ad4FRd2kaE9FgYKXN';
+      final session = _session(_jwt('cloud'));
+      final service = HostedAgentService(
+        getSession: () => session,
+        refreshSession: () async => null,
+        model: 'mimo-v2.5',
+      );
+      final context = {
+        'version': 1,
+        'thread_id': 'thread',
+        'question_id': 'u',
+        'answer_id': 'a',
+        'learn': true,
+        'memory': true,
+        'history': true,
+        'library': true,
+      };
+      service.cloudAgent = context;
+      final frames = <String>[];
+      final httpClient = MockClient.streaming((req, body) async {
+        if (req.method == 'POST') {
+          final wire = jsonDecode(await body.bytesToString()) as Map;
+          expect(wire['cloud_agent'], context);
+          expect(wire.containsKey('memory_action'), isFalse);
+          expect(wire.containsKey('personal_context'), isFalse);
+          return http.StreamedResponse(
+            Stream.value(
+              utf8.encode(jsonEncode({'id': run, 'status': 'queued'})),
+            ),
+            202,
+          );
+        }
+        final event = jsonEncode({
+          'type': 'run.result',
+          'runId': run,
+          'answer': '草稿待确认[1]',
+          'sources': [],
+          'privateEvidenceUsed': true,
+          'cloudReview': true,
+          'localSources': [
+            {'id': '1', 'articleRef': handle, 'articleId': 'article-1'},
+          ],
+        });
+        return http.StreamedResponse(
+          Stream.value(utf8.encode('id: 2\nevent: agent\ndata: $event\n\n')),
+          200,
+          headers: {'content-type': 'text/event-stream'},
+        );
+      });
+      await http.runWithClient(() async {
+        await service
+            .chatStreamV4(
+              question: '请编辑笔记',
+              knowledgeMode: HostedChatKnowledgeMode.only,
+              length: HostedChatLength.concise,
+              language: HostedChatLanguage.zhCn,
+              webSearch: false,
+              localKnowledge: true,
+              noteEditing: true,
+              noteListing: true,
+              idempotencyKey: 'cloud-key',
+              onEvent: (e) => frames.add(jsonEncode(e.data)),
+            )
+            .drain<void>();
+      }, () => httpClient);
+      expect(service.lastCloudReview, isTrue);
+      expect(service.lastLocalSources.single.articleId, 'article-1');
+      expect(frames.join(), isNot(contains(handle)));
+      expect(frames.join(), isNot(contains('article-1')));
+      expect(
+        () => HostedAgentLocalSource.fromJson({
+          'id': '1',
+          'articleRef': handle,
+          'articleId': 123,
+        }),
+        throwsFormatException,
+      );
+    },
+  );
+
+  test(
+    'cloud reviews send no article content and fence session changes before or during dispatch',
+    () async {
+      const run = '06fb0c40-2073-4201-885c-cb675a88a1d0';
+      AuthSession? session = _session(_jwt('cloud'));
+      final control = HostedAgentControlService(
+        getSession: () => session,
+        refreshSession: () async => null,
+      );
+      var count = 0;
+      final client = MockClient((r) async {
+        expect(r.url.path, '/ai/runs/$run/note-review');
+        expect(r.followRedirects, isFalse);
+        final action = r.method == 'POST';
+        if (action) {
+          expect(jsonDecode(r.body), {'action': 'apply', 'edit': 'draft'});
+        }
+        count++;
+        if (count == 3) session = null;
+        return http.Response(
+          jsonEncode({
+            'edit': 'draft',
+            'call': 'c',
+            'state': action ? 'applied' : 'pending',
+            'before': null,
+            'oldFolder': '',
+            'newFolder': '',
+            'after': {
+              'id': 'a',
+              'url': '',
+              'title': 'My note',
+              'notes': 'only in response',
+              'source': 'local',
+              'createdAt': '2026-11-10T00:00:00Z',
+              'updatedAt': '2026-11-10T00:00:00Z',
+            },
+          }),
+          200,
+        );
+      });
+      Future<NoteProposal> call({
+        String device = 'device-1',
+        bool apply = false,
+      }) => control.cloudNote(
+        runId: run,
+        owner: 'user-1',
+        device: device,
+        action: apply ? 'apply' : null,
+        editId: apply ? 'draft' : null,
+      );
+      await http.runWithClient(() async {
+        await expectLater(
+          call(device: 'other'),
+          throwsA(isA<NoteChangeError>()),
+        );
+        expect(count, 0);
+        expect((await call()).decision, NoteDecision.pending);
+        expect((await call(apply: true)).decision, NoteDecision.applied);
+        await expectLater(call(), throwsA(isA<NoteChangeError>()));
+        await expectLater(call(), throwsA(isA<NoteChangeError>()));
+        expect(count, 3);
+      }, () => client);
+    },
+  );
+
   test(
     'current-message skill mentions select catalog Skills on the v4 wire only',
     () async {

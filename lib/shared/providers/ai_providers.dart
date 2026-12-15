@@ -727,6 +727,12 @@ final ragConversationFactoryProvider = Provider<RagConversationFactory?>((ref) {
                     runId: runId,
                   ),
                   answer: answer,
+                  cloudReferences: hostedAgent.cloudAgent?['library'] == true
+                      ? {
+                          for (final s in sources)
+                            if (s.articleId != null) s.articleRef: s.articleId!,
+                        }
+                      : const {},
                   localSources: sources
                       .map(
                         (source) =>

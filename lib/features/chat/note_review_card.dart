@@ -9,6 +9,7 @@ import '../../data/models/note_proposal.dart';
 import '../../data/models/passage.dart';
 import '../../data/services/agent_client_tool_store.dart';
 import '../../data/services/note_editor.dart';
+import '../../data/services/hosted_agent_service.dart';
 import '../../data/services/sync_outbox_service.dart';
 import '../../shared/providers/article_providers.dart';
 import '../../shared/providers/auth_provider.dart';
@@ -18,6 +19,28 @@ import '../../shared/providers/sync_providers.dart';
 import 'note_difference.dart';
 
 typedef _Run = ({String user, String device, String run});
+final _cloudApi = Provider<HostedAgentControlService>(
+  (ref) => HostedAgentControlService(
+    getSession: () => ref.read(currentSessionProvider),
+    refreshSession: () => ref.read(authControllerProvider.notifier).refresh(),
+  ),
+);
+
+final _cloudReview = FutureProvider.autoDispose.family<NoteProposal, _Run>((
+  ref,
+  key,
+) {
+  final session = ref.watch(currentSessionProvider);
+  if (session?.user.id != key.user ||
+      session?.device.id != key.device ||
+      session?.device.userId != key.user) {
+    throw const NoteChangeError('denied');
+  }
+  return ref
+      .read(_cloudApi)
+      .cloudNote(runId: key.run, owner: key.user, device: key.device);
+});
+
 final _reviews = StreamProvider.autoDispose
     .family<(NoteEditor, List<NoteProposal>), _Run>((ref, key) async* {
       final journal = await NoteEditor.open(
@@ -33,8 +56,8 @@ final _reviews = StreamProvider.autoDispose
       }
     });
 
-/// Only the local journal of a successful, same-owner run can render actions.
-/// Markdown, server output and restored chat prose have no write authority.
+/// Only a bound local journal or a typed, authenticated cloud review can
+/// render actions. Assistant prose has no write authority.
 class ChatNoteCards extends ConsumerWidget {
   final ChatMessageRecord record;
   final Widget fallback;
@@ -54,6 +77,41 @@ class ChatNoteCards extends ConsumerWidget {
         !record.usesDeviceClientTools ||
         record.status != ChatMessageStatus.completed) {
       return fallback;
+    }
+    if (record.cloudLibrary) {
+      if (!record.cloudAgent ||
+          !record.cloudReview ||
+          session.device.userId != session.user.id) {
+        return fallback;
+      }
+      final key = (
+        user: session.user.id,
+        device: session.device.id,
+        run: record.aiRunId!,
+      );
+      final review = ref.watch(_cloudReview(key));
+      return Column(
+        children: [
+          fallback,
+          if (review.hasValue)
+            NoteReviewCard._cloud(
+              key: ValueKey(review.requireValue.editId),
+              cloud: key,
+              draft: review.requireValue,
+            )
+          else if (review.hasError)
+            TextButton(
+              onPressed: () => ref.invalidate(_cloudReview(key)),
+              child: Text(
+                ref.watch(stringsProvider).isChinese
+                    ? '重新加载笔记修改'
+                    : 'Reload note review',
+              ),
+            )
+          else
+            const LinearProgressIndicator(),
+        ],
+      );
     }
     final stream = ref.watch(
       _reviews((
@@ -141,14 +199,26 @@ final _syncState = StreamProvider.autoDispose
     });
 
 class NoteReviewCard extends ConsumerStatefulWidget {
-  final NoteEditor editor;
+  final NoteEditor? editor;
   final NoteProposal draft;
-  const NoteReviewCard({super.key, required this.editor, required this.draft});
+  final _Run? _cloud;
+  const NoteReviewCard({
+    super.key,
+    required NoteEditor this.editor,
+    required this.draft,
+  }) : _cloud = null;
+  const NoteReviewCard._cloud({
+    super.key,
+    required _Run cloud,
+    required this.draft,
+  }) : _cloud = cloud,
+       editor = null;
   @override
   ConsumerState<NoteReviewCard> createState() => _NoteReviewCardState();
 }
 
 class _NoteReviewCardState extends ConsumerState<NoteReviewCard> {
+  NoteProposal? _resolved;
   bool _busy = false;
   bool _expanded = false;
   String? _error;
@@ -199,7 +269,7 @@ class _NoteReviewCardState extends ConsumerState<NoteReviewCard> {
   Future<void> _act({bool reject = false, bool undo = false}) async {
     if (_busy) return;
     final zh = ref.read(stringsProvider).isChinese;
-    final draft = widget.draft;
+    final draft = _resolved ?? widget.draft;
     final editor = widget.editor;
     setState(() {
       _busy = true;
@@ -234,12 +304,66 @@ class _NoteReviewCardState extends ConsumerState<NoteReviewCard> {
         );
         if (yes != true || !mounted) return;
       }
-      if (reject) {
-        await editor.decide(draft, NoteDecision.declined);
+      final cloud = widget._cloud;
+      if (cloud != null) {
+        final user = ref.read(currentSessionProvider);
+        bool owns() =>
+            mounted &&
+            ref.read(currentSessionProvider)?.user.id == cloud.user &&
+            ref.read(currentSessionProvider)?.device.id == cloud.device;
+        if (!owns() || user?.device.userId != cloud.user) {
+          throw const NoteChangeError('denied');
+        }
+        final access = ref.read(syncStateProvider);
+        await access.loadVaultAccess();
+        if (!owns() ||
+            !access.permitsVaultAccess(cloud.user, automatic: true)) {
+          throw const NoteChangeError('denied');
+        }
+        if (!reject) {
+          final changes = await ref
+              .read(syncOutboxProvider)
+              .forEntity(
+                accountId: cloud.user,
+                collection: SyncCollections.articles,
+                itemId: draft.after.id,
+              );
+          if (!owns() || changes.isNotEmpty) {
+            throw const NoteChangeError('revision_conflict');
+          }
+        }
+        final saved = await ref
+            .read(_cloudApi)
+            .cloudNote(
+              runId: cloud.run,
+              owner: cloud.user,
+              device: cloud.device,
+              editId: draft.editId,
+              action: reject
+                  ? 'decline'
+                  : undo
+                  ? 'undo'
+                  : 'apply',
+            );
+        if (!owns()) return;
+        setState(() => _resolved = saved);
+        ref.invalidate(_cloudReview(cloud));
+        if (!reject &&
+            saved.decision != NoteDecision.stale &&
+            ref.read(cloudSyncEnabledProvider)) {
+          try {
+            await ref.read(syncNowProvider.future);
+          } catch (_) {
+            // The server decision already committed. Never resend the edit
+            // as a local write if the following pull is offline.
+          }
+        }
+      } else if (reject) {
+        await editor!.decide(draft, NoteDecision.declined);
       } else {
         await ref
             .read(articlesProvider.notifier)
-            .confirmNote(editor, draft, undo: undo);
+            .confirmNote(editor!, draft, undo: undo);
       }
     } on NoteChangeError {
       if (mounted) {
@@ -252,7 +376,11 @@ class _NoteReviewCardState extends ConsumerState<NoteReviewCard> {
     } catch (_) {
       if (mounted) {
         setState(
-          () => _error = zh
+          () => _error = widget._cloud != null
+              ? (zh
+                    ? '暂时无法确认云端结果，请重试。'
+                    : 'Cloud result unavailable. Retry to verify.')
+              : zh
               ? '保存或同步排队中断，请继续完成。'
               : 'Saving or sync queueing was interrupted. Resume to finish.',
         );
@@ -267,7 +395,7 @@ class _NoteReviewCardState extends ConsumerState<NoteReviewCard> {
     final zh = ref.watch(stringsProvider).isChinese;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final d = widget.draft;
+    final d = _resolved ?? widget.draft;
     final pending = d.decision == NoteDecision.pending;
     final saved = d.decision == NoteDecision.applied;
     final undoing = d.decision == NoteDecision.undoing;
@@ -292,7 +420,14 @@ class _NoteReviewCardState extends ConsumerState<NoteReviewCard> {
     final edits = d.changes.entries.toList();
     final dark = theme.brightness == Brightness.dark;
     final ink = dark ? const Color(0xff8bdfff) : const Color(0xff005d85);
-    final canView = saved || undone && !create;
+    final available =
+        widget._cloud == null ||
+        ref
+                .watch(articlesProvider)
+                .valueOrNull
+                ?.any((a) => a.id == d.after.id) ==
+            true;
+    final canView = available && (saved || undone && !create);
     return Container(
       constraints: const BoxConstraints(maxWidth: 760),
       width: double.infinity,
@@ -347,7 +482,18 @@ class _NoteReviewCardState extends ConsumerState<NoteReviewCard> {
             maxLines: _expanded ? null : 2,
             overflow: _expanded ? null : TextOverflow.ellipsis,
           ),
-          if (saved || undone) _SyncLine(editor: widget.editor, draft: d),
+          if (saved || undone)
+            if (widget.editor != null)
+              _SyncLine(editor: widget.editor!, draft: d)
+            else
+              Text(
+                ref.watch(cloudSyncEnabledProvider)
+                    ? (zh ? '云端已更新' : 'Updated in the cloud')
+                    : (zh
+                          ? '云端已更新，手动同步后本机可见'
+                          : 'Updated in the cloud. Sync to update this device.'),
+                style: theme.textTheme.bodySmall,
+              ),
           if (!(_expanded || pending) && edits.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 6),

@@ -94,6 +94,46 @@ void main() {
     Map<String, dynamic> data,
   ) => memory.acceptMemorySync(sent, data, device: 'd1');
   test(
+    'cloud controls sync without any changed facts and respect earlier local opt-out',
+    () async {
+      await command('关闭自动记忆');
+      final first = await memory.prepareMemorySync();
+      await accept(first, snapshot(first, [], head: 1));
+      Future<void> applyPolicy(
+        int epoch,
+        bool paused, {
+        bool chatControlled = false,
+      }) async {
+        final sent = await memory.prepareMemorySync();
+        final reply = snapshot(sent, [], head: 1);
+        reply['unchanged'] = true;
+        reply['agentPolicy'] = {
+          'version': 1,
+          'epoch': epoch,
+          'paused': paused,
+          'chatEnabled': true,
+          'noteEnabled': true,
+          'pauseControlled': true,
+          'chatControlled': chatControlled,
+          'historySince': 0,
+        };
+        await accept(sent, reply);
+      }
+
+      await applyPolicy(2, true);
+      expect(memory.paused, isTrue);
+      await applyPolicy(1, false);
+      expect(memory.paused, isTrue);
+      await applyPolicy(3, false);
+      expect(memory.paused, isFalse);
+      expect(memory.chatLearning, isFalse);
+      expect(memory.noteLearning, isFalse);
+      await applyPolicy(4, false, chatControlled: true);
+      expect(memory.chatLearning, isTrue);
+    },
+  );
+
+  test(
     'local-only migration survives restart and sends a bounded typed profile',
     () async {
       await command('记住我的名字是Jason');
