@@ -144,7 +144,7 @@ void main() {
     expect(find.text('新星旅人'), findsOneWidget);
   });
 
-  testWidgets('displays membership badge and subscription entry on AccountScreen', (
+  testWidgets('AccountScreen shows the plan badge and subscription entry', (
     tester,
   ) async {
     final session = AuthSession(
@@ -177,9 +177,15 @@ void main() {
     );
     await pumpAccountScreen(tester, initialSession: session);
 
-    expect(find.byKey(const ValueKey('account-membership-badge')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('account-membership-badge')),
+      findsOneWidget,
+    );
     expect(find.text('PRO 会员'), findsOneWidget);
-    expect(find.byKey(const ValueKey('account-subscription-entry')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('account-subscription-entry')),
+      findsOneWidget,
+    );
     expect(find.text('Memora Pro'), findsOneWidget);
     expect(find.text('管理订阅'), findsOneWidget);
   });
@@ -198,6 +204,12 @@ void main() {
         displayName: '读者',
         status: 'active',
         plan: 'free',
+        subscription: AuthSubscription(
+          tier: 'free',
+          expiresAt: null,
+          active: false,
+          limits: {'chat': 37},
+        ),
         storageUsedBytes: '0',
       ),
       device: const AuthDevice(
@@ -242,13 +254,36 @@ void main() {
     await tester.pump();
 
     expect(find.text('会员与订阅'), findsOneWidget);
-    expect(find.text('Memora Plus'), findsOneWidget);
-    expect(find.text('Memora Pro'), findsOneWidget);
-
-    await tester.ensureVisible(
-      find.byKey(const ValueKey('redeem-code-submit')),
-    );
+    expect(find.text('Memora Free'), findsOneWidget);
+    expect(find.text('37 次'), findsOneWidget);
+    expect(find.text('25 次'), findsOneWidget);
+    await tester.tap(find.text('Plus'));
     await tester.pumpAndSettle();
+    expect(find.text('Memora Plus'), findsOneWidget);
+    expect(find.text('60 次'), findsOneWidget);
+    await tester.tap(find.text('Pro'));
+    await tester.pumpAndSettle();
+    expect(find.text('Memora Pro'), findsOneWidget);
+    expect(find.text('150 次'), findsOneWidget);
+    expect(container.read(currentEffectiveTierProvider), 'free');
+
+    await tester.tap(find.byKey(const ValueKey('compare-plans')));
+    await tester.pumpAndSettle();
+    for (final value in ['37', '60', '150', '12']) {
+      expect(find.text(value), findsWidgets);
+    }
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    final action = find.byKey(const ValueKey('membership-action'));
+    await tester.scrollUntilVisible(action, 120);
+    await tester.pumpAndSettle();
+    await tester.tap(action);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('redeem-code-submit')));
+    await tester.pumpAndSettle();
+    expect(find.text('请输入兑换码'), findsOneWidget);
+    expect(authService.redeemedCodes, isEmpty);
     await tester.enterText(
       find.byKey(const ValueKey('redeem-code-field')),
       'mem-1234-abcd-5678',
@@ -258,6 +293,51 @@ void main() {
 
     expect(authService.redeemedCodes, ['MEM-1234-ABCD-5678']);
     expect(container.read(currentEffectiveTierProvider), 'plus');
+    expect(find.byKey(const ValueKey('redeem-code-field')), findsNothing);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 400));
+    await tester.pumpAndSettle();
+    expect(find.text('Memora Plus'), findsOneWidget);
+  });
+
+  testWidgets('Signed-out readers can compare plans on a narrow screen', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authServiceProvider.overrideWithValue(_TestAuthService(null)),
+          subscriptionTiersProvider.overrideWith(
+            (ref) async => SubscriptionTierConfig.defaults,
+          ),
+        ],
+        child: MaterialApp(
+          theme: ThemeData.dark(),
+          home: const SubscriptionScreen(),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: const TextScaler.linear(1.5)),
+            child: child!,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNothing);
+    await tester.scrollUntilVisible(
+      find.text('Compare plans').hitTestable(),
+      120,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Compare plans'));
+    await tester.pumpAndSettle();
+    expect(find.text('Current plan · Free'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Sign in to manage plan'), 150);
+    expect(tester.takeException(), isNull);
   });
 }
 
