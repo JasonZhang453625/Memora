@@ -2,10 +2,21 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:memora/data/models/chat_thread.dart';
+import 'package:memora/data/models/chat_message_record.dart';
+import 'package:memora/data/repositories/chat_repository.dart';
+import 'package:memora/shared/providers/article_providers.dart';
+import 'package:memora/shared/providers/auth_provider.dart';
+import 'package:memora/shared/providers/chat_providers.dart';
+import 'package:memora/shared/providers/sync_providers.dart';
 import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:memora/data/models/settings.dart';
+import 'package:memora/data/models/passage.dart';
+import 'package:memora/data/models/source_platform.dart';
+import 'package:memora/data/repositories/passage_repository.dart';
 import 'package:memora/data/services/auth_service.dart';
 import 'package:memora/data/services/sync_apply_service.dart';
 import 'package:memora/data/services/sync_outbox_service.dart';
@@ -38,6 +49,254 @@ void main() {
     await Hive.close();
     if (await tempDir.exists()) await tempDir.delete(recursive: true);
   });
+
+  test(
+    'only the final memory crosses devices and old events cannot undo it',
+    () async {
+      final draft = Article(
+        id: 'new',
+        url: 'https://example.org',
+        title: 'web',
+        source: SourcePlatform.web,
+        processingStatus: ProcessingStatus.pending,
+      );
+      final done = draft.copyWith(
+        processingStatus: ProcessingStatus.completed,
+        summary: 'final result',
+        folderId: 'saved',
+      );
+      SyncOutboxRecord event(Article a) => SyncOutboxRecord.create(
+        accountId: 'user-1',
+        collection: SyncCollections.articles,
+        itemId: a.id,
+        operation: SyncOperation.upsert,
+        payload: a.toJson(),
+      );
+      final sent = <Map<String, dynamic>>[];
+      var pulls = 0;
+      final service = SyncService(
+        outbox: outbox,
+        state: state,
+        applier: applier,
+        client: MockClient((request) async {
+          if (request.url.path == '/sync/push') {
+            final e =
+                jsonDecode(request.body)['events'].single
+                    as Map<String, dynamic>;
+            sent.add({...e, 'entityRevision': 2, 'deviceId': 'device-1'});
+            return http.Response(
+              jsonEncode({
+                'results': [
+                  {
+                    'clientEventId': e['clientEventId'],
+                    'status': 'applied',
+                    'entityRevision': 2,
+                  },
+                ],
+              }),
+              200,
+            );
+          }
+          pulls++;
+          return http.Response(
+            jsonEncode({'events': [], 'nextCursor': 0}),
+            200,
+          );
+        }),
+      );
+      await outbox.enqueueSnapshot(event(draft));
+      await service.sync(_session());
+      expect(sent, isEmpty);
+      expect(pulls, 1);
+      await outbox.enqueue(event(done));
+      await service.sync(_session());
+      expect(sent, hasLength(1));
+      await Hive.close();
+      Hive.init('${tempDir.path}/phone2');
+      final receiver = SyncApplyService(outbox: SyncOutboxService());
+      final result = await receiver.applyEvents(
+        sent,
+        accountId: 'user-1',
+        localDeviceId: 'device-2',
+      );
+      expect(result.applied, 1);
+      final box = await Hive.openBox<Article>(HiveArticleRepository.boxName);
+      expect(box.get('new')!.hasSummary, isTrue);
+      expect(box.get('new')!.folderId, 'saved');
+      final stale = {
+        ...sent.single,
+        'entityRevision': 1,
+        'payload': SyncProtocol.wrapPayload(
+          accountId: 'user-1',
+          collection: SyncCollections.articles,
+          itemId: 'new',
+          data: draft.toJson(),
+        ),
+      };
+      await receiver.applyEvents(
+        [stale],
+        accountId: 'user-1',
+        localDeviceId: 'device-2',
+      );
+      expect(box.get('new')!.processingStatus, ProcessingStatus.completed);
+    },
+  );
+
+  test(
+    'v3 upgrade backfills chats, skips live runs and propagates deletion',
+    () async {
+      await applier.applyEvents([]);
+      final old = HiveChatRepository();
+      await old.init();
+      final now = DateTime.utc(2026);
+      final thread = ChatThread(
+        id: 'thread',
+        title: 'history',
+        createdAt: now,
+        updatedAt: now,
+      );
+      await old.putThread(thread);
+      await old.putMessage(
+        ChatMessageRecord(
+          id: 'q',
+          threadId: thread.id,
+          role: ChatMessageRole.user,
+          content: 'question',
+          createdAt: now,
+          attachmentContext: 'private extraction',
+        ),
+      );
+      final live = ChatMessageRecord(
+        id: 'a',
+        threadId: thread.id,
+        role: ChatMessageRole.assistant,
+        content: 'unfinished',
+        createdAt: now,
+        status: ChatMessageStatus.sending,
+        aiRunOwnerUserId: 'user-1',
+        aiRunId: 'device-only',
+        thinking: 'local',
+        toolEvents: const ['local'],
+      );
+      await old.putMessage(live);
+      await old.putThread(
+        ChatThread(
+          id: 'foreign',
+          title: 'other',
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+      await old.putMessage(
+        ChatMessageRecord(
+          id: 'foreign-a',
+          threadId: 'foreign',
+          role: ChatMessageRole.assistant,
+          content: 'private',
+          createdAt: now,
+          aiRunOwnerUserId: 'another',
+        ),
+      );
+      await state.setInitialized('user-1', true, protocolVersion: 3);
+      await state.setCursor('user-1', 12);
+      final events = <Map<String, dynamic>>[];
+      var bootstraps = 0;
+      final service = SyncService(
+        outbox: outbox,
+        state: state,
+        applier: applier,
+        client: MockClient((request) async {
+          if (request.url.path == '/sync/bootstrap') {
+            bootstraps++;
+            return http.Response(
+              jsonEncode({
+                'events': [],
+                'latestCursor': 23,
+                'chatHistoryVersion': 1,
+              }),
+              200,
+            );
+          }
+          if (request.url.path == '/sync/pull') {
+            expect(request.url.queryParameters['since'], '12');
+            return http.Response(
+              jsonEncode({'events': [], 'nextCursor': 12}),
+              200,
+            );
+          }
+          final batch = (jsonDecode(request.body)['events'] as List)
+              .cast<Map<String, dynamic>>();
+          events.addAll(batch);
+          return http.Response(jsonEncode({'accepted': batch.length}), 200);
+        }),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          currentSessionProvider.overrideWithValue(_session()),
+          hiveInitProvider.overrideWith((ref) async {}),
+          syncServiceProvider.overrideWithValue(service),
+          syncStateProvider.overrideWithValue(state),
+          syncOutboxProvider.overrideWithValue(outbox),
+        ],
+      );
+      await container.read(syncNowProvider.future);
+      expect(events.map((e) => e['itemId']), unorderedEquals(['thread', 'q']));
+      final chats = await container.read(chatRepositoryProvider.future);
+      await chats.updateThreadIfExists(
+        'thread',
+        title: 'renamed',
+        isPinned: true,
+      );
+      await chats.putMessage(
+        live.copyWith(
+          status: ChatMessageStatus.completed,
+          content: 'answer',
+          articleIds: const ['source'],
+          feedback: 1,
+        ),
+      );
+      await container.refresh(syncNowProvider.future);
+      expect(bootstraps, 1);
+      expect(events, hasLength(4));
+      expect(
+        jsonEncode(events),
+        isNot(
+          matches(
+            'device-only|private extraction|unfinished|thinking|toolEvents|aiRun',
+          ),
+        ),
+      );
+      final history = events.toList();
+      events.clear();
+      await chats.deleteThread('thread');
+      await container.refresh(syncNowProvider.future);
+      expect(
+        events.map((e) => e['itemId']),
+        unorderedEquals(['thread', 'q', 'a']),
+      );
+      expect(events.every((e) => e['op'] == 'delete'), isTrue);
+      container.dispose();
+      await Hive.close();
+      Hive.init('${tempDir.path}/receiver');
+      final receivingOutbox = SyncOutboxService();
+      final receiver = SyncApplyService(outbox: receivingOutbox);
+      await receiver.applyEvents(history, accountId: 'user-1');
+      final other = HiveChatRepository();
+      await other.init();
+      expect(other.getThreads().single.title, 'renamed');
+      expect(other.getThreads().single.isPinned, isTrue);
+      final messages = other.getMessages('thread');
+      expect(messages.map((m) => m.content), ['question', 'answer']);
+      expect(messages.first.privateEvidenceUsed, isTrue);
+      expect(messages.last.aiRunId, isNull);
+      expect(messages.last.feedback, 1);
+      expect(messages.last.articleIds, ['source']);
+      await receiver.applyEvents(events, accountId: 'user-1');
+      expect(other.getThreads(), isEmpty);
+      expect(other.getMessages('thread'), isEmpty);
+      expect(await receivingOutbox.count(), 0);
+    },
+  );
 
   test('one sync job drains all batches and sends plaintext JSON', () async {
     for (var i = 0; i < 125; i++) {
@@ -387,7 +646,10 @@ void main() {
       final local = AppSettings(fontSize: 18.0).toSyncJson();
       final remote = {
         'schemaVersion': 1,
-        ...AppSettings(hostedChatModel: 'deepseek-v4-flash').toBackupJson(),
+        ...AppSettings(
+          fontSize: 14,
+          hostedChatModel: 'deepseek-v4-flash',
+        ).toBackupJson(),
         'aiBaseUrl': 'https://remote.example',
         'aiApiKey': 'sk-remote-ai',
         'chatAiApiKey': 'sk-remote-chat',

@@ -438,8 +438,10 @@ class _GlassToasterViewportState extends State<GlassToasterViewport> {
     final entries = widget.controller._entries;
     if (entries.isEmpty) return const SizedBox.shrink();
 
-    final padding = MediaQuery.paddingOf(context);
-    final viewInsets = MediaQuery.viewInsetsOf(context);
+    final bottomInset = math.max(
+      MediaQuery.paddingOf(context).bottom,
+      MediaQuery.viewPaddingOf(context).bottom,
+    );
     final screenWidth = MediaQuery.sizeOf(context).width;
     final toastWidth = math.min(360.0, math.max(200.0, screenWidth - 32.0));
     final expanded = widget.controller.expanded;
@@ -449,9 +451,7 @@ class _GlassToasterViewportState extends State<GlassToasterViewport> {
     final visible = entries.take(visibleCount).toList(growable: false);
     final zh = Localizations.maybeLocaleOf(context)?.languageCode == 'zh';
 
-    final bottomOffset = viewInsets.bottom > 0
-        ? viewInsets.bottom + 16.0
-        : padding.bottom + 158.0;
+    final bottomOffset = bottomInset + 158.0;
 
     return Positioned(
       bottom: bottomOffset,
@@ -805,6 +805,7 @@ class GlassToastCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
+    final primary = theme.colorScheme.primary;
     final fg = dark ? Colors.white : const Color(0xFF171717);
     final cornerBg = dark ? const Color(0xFF262626) : Colors.white;
     final cornerFg = dark ? const Color(0xFFD4D4D4) : const Color(0xFF525252);
@@ -816,7 +817,7 @@ class GlassToastCard extends StatelessWidget {
         children: [
           GlassSurface(
             material: GlassMaterial.tinted,
-            optics: GlassOptics.toast(dark: dark),
+            optics: GlassOptics.toast(dark: dark, outlineColor: primary),
             tintColor: dark ? Colors.black : Colors.white,
             borderRadius: 22.0,
             restHeight: 48.0,
@@ -898,10 +899,8 @@ class GlassToastCard extends StatelessWidget {
                       color: cornerBg,
                       shape: BoxShape.circle,
                       border: Border.all(
-                        color: dark
-                            ? Colors.white.withValues(alpha: 0.20)
-                            : Colors.black.withValues(alpha: 0.12),
-                        width: 0.6,
+                        color: primary.withValues(alpha: dark ? 0.65 : 0.55),
+                        width: 1.0,
                       ),
                       boxShadow: [
                         BoxShadow(

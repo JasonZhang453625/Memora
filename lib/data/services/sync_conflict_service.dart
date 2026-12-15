@@ -1,3 +1,4 @@
+import 'account_vault.dart';
 import 'dart:async';
 import '../../shared/utils/app_log.dart';
 
@@ -185,6 +186,7 @@ class SyncConflictRecord {
 }
 
 class SyncConflictService {
+  final _vault = AccountVault.current;
   static const String _boxName = 'sync_conflicts';
 
   Box<dynamic>? _box;
@@ -196,7 +198,7 @@ class SyncConflictService {
     } catch (_) {
       // Hive may already be initialized.
     }
-    return _box ??= await Hive.openBox<dynamic>(_boxName);
+    return _box ??= await _vault.openBox<dynamic>(_boxName);
   }
 
   Future<void> record(SyncConflictRecord conflict) async {

@@ -1,3 +1,4 @@
+import 'account_vault.dart';
 import 'dart:developer' as developer;
 import 'package:hive_flutter/hive_flutter.dart';
 import '../models/passage.dart';
@@ -55,6 +56,7 @@ class IndexRecordAdapter extends TypeAdapter<IndexRecord> {
 
 /// Manages the local vector index stored in Hive.
 class IndexService {
+  final _vault = AccountVault.current;
   static const String _boxName = 'vector_index';
   Box<IndexRecord>? _box;
 
@@ -62,7 +64,7 @@ class IndexService {
     if (!Hive.isAdapterRegistered(IndexRecordAdapter().typeId)) {
       Hive.registerAdapter(IndexRecordAdapter());
     }
-    _box ??= await Hive.openBox<IndexRecord>(_boxName);
+    _box ??= await _vault.openBox<IndexRecord>(_boxName);
     return _box!;
   }
 

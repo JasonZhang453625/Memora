@@ -1,3 +1,4 @@
+import 'account_vault.dart';
 import 'dart:async';
 import '../../shared/utils/app_log.dart';
 
@@ -6,6 +7,7 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:uuid/uuid.dart';
 
 import 'sync_payload_policy.dart';
+import 'sync_conflict_service.dart';
 
 enum SyncOperation { upsert, delete }
 
@@ -148,6 +150,25 @@ class SyncOutboxRecord {
     };
   }
 
+  /// Checkpoints protect local work against incoming changes, but sending
+  /// them would let another device resume the same unfinished job.
+  bool get readyToPush {
+    if (status == SyncOutboxStatus.conflict) return false;
+    if (collection != SyncCollections.articles ||
+        operation != SyncOperation.upsert) {
+      return true;
+    }
+    final processing = payload?['processing'];
+    final phase =
+        (processing is Map ? processing['status'] : null) ??
+        payload?['processingStatus'];
+    // Legacy integer values for pending and processing.
+    return phase != 'pending' &&
+        phase != 'processing' &&
+        phase != 0 &&
+        phase != 1;
+  }
+
   SyncOutboxRecord markFailed(Object _) {
     return copyWith(
       status: SyncOutboxStatus.failed,
@@ -244,6 +265,7 @@ class SyncOutboxRecord {
 }
 
 class SyncOutboxService {
+  final _vault = AccountVault.current;
   static const String _boxName = 'sync_outbox';
 
   Box<dynamic>? _box;
@@ -251,6 +273,19 @@ class SyncOutboxService {
   final StreamController<void> _changes = StreamController<void>.broadcast();
   bool _useMemoryFallback = false;
   Future<void> _mutationTail = Future<void>.value();
+  bool _chatSupported = true;
+
+  void setChatSupported(bool supported) {
+    if (_chatSupported == supported) return;
+    _chatSupported = supported;
+    _notify();
+  }
+
+  bool _ready(SyncOutboxRecord record) =>
+      record.readyToPush &&
+      (_chatSupported ||
+          (record.collection != SyncCollections.chatThreads &&
+              record.collection != SyncCollections.chatMessages));
 
   Future<Box<dynamic>?> _openBox() async {
     if (_useMemoryFallback) return null;
@@ -272,7 +307,7 @@ class SyncOutboxService {
       // opening the box below is the real check.
     }
     try {
-      return _box ??= await Hive.openBox<dynamic>(_boxName);
+      return _box ??= await _vault.openBox<dynamic>(_boxName);
     } catch (_) {
       // Some pure unit tests override repositories without initializing Hive.
       // Keep local writes working there while the real app still persists.
@@ -283,6 +318,25 @@ class SyncOutboxService {
 
   Future<void> enqueue(SyncOutboxRecord record) {
     return _serialize<void>(() => _enqueueUnlocked(record));
+  }
+
+  /// Bootstrap may have read an older checkpoint before an edit, completion
+  /// or deletion. Never replace a live mutation with that snapshot.
+  Future<void> enqueueSnapshot(SyncOutboxRecord snapshot) {
+    return _serialize<void>(() async {
+      final box = await _openBox();
+      final records = box == null ? _memoryRecords.values : box.values;
+      for (final raw in records) {
+        if (raw is Map &&
+            raw['collection'] == snapshot.collection &&
+            raw['itemId'] == snapshot.itemId &&
+            (raw['accountId'] == null ||
+                raw['accountId'] == snapshot.accountId)) {
+          return;
+        }
+      }
+      await _enqueueUnlocked(snapshot);
+    });
   }
 
   Future<void> _enqueueUnlocked(SyncOutboxRecord record) async {
@@ -335,7 +389,7 @@ class SyncOutboxService {
       final records =
           (await _normalizedRecordsUnlocked())
               .where((record) => _belongsTo(record, accountId))
-              .where((record) => record.status != SyncOutboxStatus.conflict)
+              .where(_ready)
               .toList()
             ..sort((a, b) => a.clientUpdatedAt.compareTo(b.clientUpdatedAt));
       return records.take(limit).toList(growable: false);
@@ -355,10 +409,16 @@ class SyncOutboxService {
       final records =
           (await _normalizedRecordsUnlocked())
               .where((record) => _belongsTo(record, accountId))
-              .where((record) => record.status != SyncOutboxStatus.conflict)
+              .where(_ready)
               .toList()
             ..sort((a, b) => a.clientUpdatedAt.compareTo(b.clientUpdatedAt));
-      final selected = records.take(limit).toList(growable: false);
+      // A retried event must be acknowledged before the next edit to the
+      // same entity can use its new server revision.
+      final entities = <(String, String)>{};
+      final selected = records
+          .where((r) => entities.add((r.collection, r.itemId)))
+          .take(limit)
+          .toList(growable: false);
       if (selected.isEmpty) return const [];
 
       final box = await _openBox();
@@ -372,7 +432,7 @@ class SyncOutboxService {
           final current = SyncOutboxRecord.fromJson(
             Map<String, dynamic>.from(raw),
           );
-          if (current.status == SyncOutboxStatus.conflict) continue;
+          if (!_ready(current)) continue;
           final updated = current.markAttempted();
           if (box == null) {
             _memoryRecords[updated.id] = updated.toJson();
@@ -536,6 +596,50 @@ class SyncOutboxService {
     });
   }
 
+  /// A newer edit may have been saved while this push was in flight.
+  /// Rebase only unsent successors; attempted event IDs are immutable.
+  Future<void> acknowledge(
+    SyncOutboxRecord sent,
+    String accountId,
+    int revision,
+  ) {
+    return _serialize<void>(() async {
+      final box = await _openBox();
+      final entries = box == null ? _memoryRecords.values : box.values;
+      for (final raw in entries) {
+        if (raw is! Map ||
+            raw['id'] == sent.id ||
+            raw['collection'] != sent.collection ||
+            raw['itemId'] != sent.itemId ||
+            raw['attempts'] != 0 ||
+            raw['status'] != SyncOutboxStatus.pending.name ||
+            (raw['accountId'] != null && raw['accountId'] != accountId) ||
+            raw['baseEntityRevision'] != sent.baseEntityRevision) {
+          continue;
+        }
+        final next = SyncOutboxRecord.fromJson(Map<String, dynamic>.from(raw));
+        final updated = next.toJson()
+          ..['baseEntityRevision'] = revision
+          ..['basePayload'] = sent.payload
+          ..['changedPaths'] = next.operation == SyncOperation.delete
+              ? const [r'$']
+              : jsonChangedPaths(sent.payload, next.payload!);
+        if (box == null) {
+          _memoryRecords[next.id] = updated;
+        } else {
+          await box.put(next.id, updated);
+        }
+        break;
+      }
+      if (box == null) {
+        _memoryRecords.remove(sent.id);
+      } else {
+        await box.delete(sent.id);
+      }
+      _notify();
+    });
+  }
+
   Future<void> removeAll(Iterable<String> ids) {
     return _serialize<void>(() async {
       final box = await _openBox();
@@ -577,19 +681,34 @@ class SyncOutboxService {
     });
   }
 
-  Future<int> count({String? accountId}) {
+  Future<int> count({String? accountId, bool readyOnly = false}) {
     return _serialize<int>(() async {
       final records = await _normalizedRecordsUnlocked();
-      if (accountId == null) return records.length;
-      return records.where((record) => _belongsTo(record, accountId)).length;
+      return records
+          .where(
+            (record) =>
+                (accountId == null || _belongsTo(record, accountId)) &&
+                (!readyOnly || _ready(record)),
+          )
+          .length;
     });
   }
 
-  Stream<int> watchCount({required String accountId}) async* {
-    yield await count(accountId: accountId);
-    await for (final _ in _changes.stream) {
-      yield await count(accountId: accountId);
-    }
+  Stream<int> watchCount({required String accountId, bool readyOnly = false}) {
+    // Listen before the first asynchronous Hive read: completion can race
+    // initial hydration, even when the total number of records stays one.
+    return Stream<int>.multi((controller) {
+      void refresh() {
+        count(
+          accountId: accountId,
+          readyOnly: readyOnly,
+        ).then(controller.add, onError: controller.addError);
+      }
+
+      final subscription = _changes.stream.listen((_) => refresh());
+      controller.onCancel = subscription.cancel;
+      refresh();
+    });
   }
 
   bool _belongsTo(SyncOutboxRecord record, String accountId) {

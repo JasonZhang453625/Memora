@@ -33,6 +33,40 @@ void main() {
     expect(session.hasValidAccessToken, isTrue);
   });
 
+  test('a session cannot load a device belonging to another user', () {
+    final json = _sessionJson('test');
+    json['device']['userId'] = 'other';
+    expect(() => AuthSession.fromJson(json), throwsFormatException);
+  });
+
+  test('an old 401 cannot restart refresh after local sign-out', () async {
+    final started = Completer<void>();
+    final delayed = Completer<http.Response>();
+    final paths = <String>[];
+    final auth = AuthService(httpClient: MockClient((request) async {
+      paths.add(request.url.path);
+      if (!started.isCompleted) started.complete();
+      return delayed.future;
+    }));
+    final session = AuthSession.fromJson(_sessionJson(_jwt(
+      sessionId: '11111111-1111-1111-1111-111111111111',
+      deviceId: '22222222-2222-2222-2222-222222222222',
+    )));
+    final dir = await Directory.systemTemp.createTemp('memora-auth-switch-');
+    Hive.init(dir.path);
+    addTearDown(() async {
+      await Hive.close();
+      await dir.delete(recursive: true);
+    });
+    final request = auth.getMe(session);
+    await started.future;
+    await auth.clearLocalSession();
+    delayed.complete(http.Response('{}', 401));
+    await expectLater(request, throwsA(isA<AuthSessionChangedException>()));
+    expect(paths, ['/me']);
+    expect(await auth.loadSession(), isNull);
+  });
+
   test('rejects a JWT with legacy non-UUID session claims', () {
     final token = _jwt(
       sessionId: 'legacy-session-id',

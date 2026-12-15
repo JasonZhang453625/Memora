@@ -1,8 +1,29 @@
-﻿import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:memora/shared/utils/date_formatter.dart';
 
 void main() {
   group('formatRelative', () {
+    test('memory timestamps stay in Chinese when the activity ends', () {
+      final now = DateTime.now();
+      expect(formatRelative(now, chinese: true), '刚刚');
+      expect(
+        formatRelative(now.add(const Duration(hours: 1)), chinese: true),
+        '刚刚',
+      );
+      expect(
+        formatRelative(now.subtract(const Duration(minutes: 7)), chinese: true),
+        '7 分钟前',
+      );
+      expect(
+        formatRelative(now.subtract(const Duration(hours: 3)), chinese: true),
+        '3 小时前',
+      );
+      expect(
+        formatRelative(now.subtract(const Duration(days: 2)), chinese: true),
+        '2 天前',
+      );
+    });
+
     test('returns "just now" for very recent times', () {
       expect(formatRelative(DateTime.now()), 'just now');
       expect(
@@ -17,14 +38,8 @@ void main() {
         formatRelative(now.subtract(const Duration(minutes: 5))),
         '5m ago',
       );
-      expect(
-        formatRelative(now.subtract(const Duration(hours: 3))),
-        '3h ago',
-      );
-      expect(
-        formatRelative(now.subtract(const Duration(days: 2))),
-        '2d ago',
-      );
+      expect(formatRelative(now.subtract(const Duration(hours: 3))), '3h ago');
+      expect(formatRelative(now.subtract(const Duration(days: 2))), '2d ago');
     });
 
     test('falls back to an absolute date beyond a week', () {

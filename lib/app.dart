@@ -12,6 +12,7 @@ import 'shared/widgets/auto_sync_host.dart';
 import 'shared/widgets/app_update_host.dart';
 import 'shared/widgets/agent_client_tool_host.dart';
 import 'shared/widgets/processing_queue_host.dart';
+import 'shared/widgets/summary_ready_host.dart';
 
 class _AppTextScaler extends TextScaler {
   const _AppTextScaler(this.system, this.preference);
@@ -93,7 +94,10 @@ class App extends ConsumerWidget {
             child: GlassToasterOverlay(
               child: AgentClientToolHost(
                 child: ProcessingQueueHost(
-                  child: AppUpdateHost(child: AutoSyncHost(child: child!)),
+                  child: SummaryReadyHost(
+                    router: appRouter,
+                    child: AppUpdateHost(child: AutoSyncHost(child: child!)),
+                  ),
                 ),
               ),
             ),

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -327,29 +328,31 @@ class _AppearanceScreenState extends ConsumerState<AppearanceScreen> {
                                 .read(settingsProvider.notifier)
                                 .setMemorySortNewestFirst(v),
                           ),
-                          Divider(
-                            height: 1,
-                            color: outlineColor.withValues(alpha: 0.25),
-                          ),
-                          const SizedBox(height: 4),
-                          GlassSwitchTile(
-                            title: Text(
-                              s.hideInboxTab,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w700,
-                              ),
+                          if (kDebugMode) ...[
+                            Divider(
+                              height: 1,
+                              color: outlineColor.withValues(alpha: 0.25),
                             ),
-                            subtitle: Text(
-                              s.hideInboxTabDesc,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: mutedColor,
+                            const SizedBox(height: 4),
+                            GlassSwitchTile(
+                              title: Text(
+                                s.hideInboxTab,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
+                              subtitle: Text(
+                                s.hideInboxTabDesc,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: mutedColor,
+                                ),
+                              ),
+                              value: settings.hideInboxTab,
+                              onChanged: (v) => ref
+                                  .read(settingsProvider.notifier)
+                                  .setHideInboxTab(v),
                             ),
-                            value: settings.hideInboxTab,
-                            onChanged: (v) => ref
-                                .read(settingsProvider.notifier)
-                                .setHideInboxTab(v),
-                          ),
+                          ],
                         ],
                       ),
                     ),

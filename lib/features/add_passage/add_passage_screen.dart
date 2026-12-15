@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math' as math;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -17,14 +16,19 @@ import '../../shared/utils/url_helpers.dart';
 import '../../shared/utils/snackbar_helpers.dart';
 import '../../shared/widgets/animated_dropdown.dart';
 import '../../shared/widgets/glass_surface.dart';
+import '../../shared/widgets/memora_wave.dart';
 import 'widgets/url_input_field.dart';
 import 'widgets/tag_input.dart';
+import 'widgets/draft_attachments.dart';
 
 class AddArticleScreen extends ConsumerStatefulWidget {
   /// Optional URL to pre-fill (e.g. detected from the clipboard).
   final String? initialUrl;
 
-  const AddArticleScreen({super.key, this.initialUrl});
+  /// Lets the underlying library prepare the destination before the pop.
+  final ValueChanged<String>? onSaved;
+
+  const AddArticleScreen({super.key, this.initialUrl, this.onSaved});
 
   @override
   ConsumerState<AddArticleScreen> createState() => _AddArticleScreenState();
@@ -54,7 +58,8 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
   Timer? _fetchDebounce;
   String _lastFetchedUrl = '';
   String? _selectedFolderId;
-  List<PlatformFile> _selectedImages = [];
+  final List<PlatformFile> _selectedImages = [];
+  bool _picking = false;
 
   @override
   void initState() {
@@ -119,7 +124,7 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
   }
 
   Future<void> _save() async {
-    if (_saving) return;
+    if (_saving || _picking) return;
     if (!_formKey.currentState!.validate()) return;
     final body = _notesController.text;
     final url = cleanUrl(_urlController.text);
@@ -136,8 +141,11 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
     final tag = _tagController.text.trim();
     if (tag.isNotEmpty && !_tags.contains(tag)) _tags = [..._tags, tag];
     _tagController.clear();
+    FocusScope.of(context).unfocus();
+    _fetchDebounce?.cancel();
     setState(() => _saveState = _SaveState.saving);
 
+    final String savedId;
     try {
       final title = _titleController.text.trim();
       final notifier = ref.read(articlesProvider.notifier);
@@ -162,6 +170,7 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
         ],
       );
       await notifier.add(article);
+      savedId = article.id;
     } catch (e) {
       if (!mounted) return;
       setState(() => _saveState = _SaveState.idle);
@@ -170,6 +179,7 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
       return;
     }
     if (!mounted) return;
+    widget.onSaved?.call(savedId);
     unawaited(HapticFeedback.lightImpact());
     setState(() => _saveState = _SaveState.saved);
     if (MediaQuery.disableAnimationsOf(context)) _finishSave();
@@ -181,75 +191,66 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
     }
   }
 
-  Future<void> _pickImages() async {
+  Future<void> _pickAttachments({required bool images}) async {
+    if (_picking || _saving) return;
     final s = ref.read(stringsProvider);
     if (kIsWeb) {
       showAppSnackBar(
         context,
-        message: '${s.selectImages}: ${s.pdfNotSupportedOnWeb}',
+        message: s.isChinese
+            ? '网页版暂不支持导入本地附件'
+            : 'Local attachments are unavailable on the web.',
       );
       return;
     }
-
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: const ['png', 'jpg', 'jpeg', 'gif', 'webp'],
-      allowMultiple: true,
-    );
-    if (result == null || !mounted) return;
-    final existingPaths = _selectedImages.map((file) => file.path).toSet();
-    final additions = result.files
-        .where(
-          (file) => file.path != null && !existingPaths.contains(file.path),
-        )
-        .toList();
-    final available = maxImagesPerMemory - _selectedImages.length;
-    if (available <= 0) {
-      showAppSnackBar(context, message: s.imageSelectionLimit);
-      return;
+    final target = images ? _selectedImages : _files;
+    final extensions = images
+        ? const ['png', 'jpg', 'jpeg', 'gif', 'webp']
+        : const ['txt', 'md', 'pdf'];
+    FocusScope.of(context).unfocus();
+    setState(() => _picking = true);
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: extensions,
+        allowMultiple: true,
+      );
+      if (!mounted || result == null) return;
+      final paths = target.map((file) => file.path).toSet();
+      final additions = <PlatformFile>[];
+      var rejected = false;
+      for (final file in result.files) {
+        if (file.path == null ||
+            file.path!.isEmpty ||
+            mimeFromPath(file.name) == null ||
+            !extensions.contains(file.extension?.toLowerCase())) {
+          rejected = true;
+          continue;
+        }
+        if (paths.add(file.path)) additions.add(file);
+      }
+      final available = images
+          ? maxImagesPerMemory - target.length
+          : additions.length;
+      if (additions.length > available) {
+        showAppSnackBar(context, message: s.imageSelectionLimit);
+      } else if (rejected) {
+        showAppSnackBar(context, message: s.fileReadError);
+      }
+      setState(() => target.addAll(additions.take(available)));
+    } catch (_) {
+      if (mounted) showAppSnackBar(context, message: s.fileReadError);
+    } finally {
+      if (mounted) setState(() => _picking = false);
     }
-    if (additions.length > available) {
-      showAppSnackBar(context, message: s.imageSelectionLimit);
-    }
-    setState(() {
-      _selectedImages = [..._selectedImages, ...additions.take(available)];
-    });
-  }
-
-  void _removeImage(int index) {
-    setState(() {
-      _selectedImages = [..._selectedImages]..removeAt(index);
-    });
   }
 
   void _reorderImages(int oldIndex, int newIndex) {
     setState(() {
       if (newIndex > oldIndex) newIndex -= 1;
-      final reordered = [..._selectedImages];
-      final item = reordered.removeAt(oldIndex);
-      reordered.insert(newIndex, item);
-      _selectedImages = reordered;
+      final item = _selectedImages.removeAt(oldIndex);
+      _selectedImages.insert(newIndex, item);
     });
-  }
-
-  Future<void> _pickFile() async {
-    final s = ref.read(stringsProvider);
-    try {
-      final result = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: const ['txt', 'md', 'pdf'],
-        allowMultiple: true,
-      );
-      if (!mounted || result == null) return;
-      final existing = _files.map((f) => f.path).toSet();
-      setState(() {
-        _files.addAll(
-          result.files.where((f) => f.path != null && existing.add(f.path)),
-        );
-      });
-    } catch (e) {
-      if (mounted) showAppSnackBar(context, message: '${s.fileReadError}: $e');
-    }
   }
 
   @override
@@ -294,7 +295,7 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
         _selectedFolderId != null ||
         (_titleController.text.trim().isNotEmpty &&
             _titleController.text != _automaticTitle);
-    return Scaffold(
+    final composer = Scaffold(
       backgroundColor: dark
           ? theme.scaffoldBackgroundColor
           : const Color(0xfff0f6fd),
@@ -322,14 +323,20 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
             Expanded(
               child: LayoutBuilder(
                 builder: (context, viewportConstraints) {
-                  final minNoteHeight =
-                      MediaQuery.sizeOf(context).height < 700 ? 120.0 : 158.0;
+                  final minNoteHeight = _hasAttachment
+                      ? 84.0
+                      : MediaQuery.sizeOf(context).height < 700
+                      ? 120.0
+                      : 158.0;
                   // Reserve space for scroll padding, URL field, note toolbar,
                   // AI hint row, and collapsed Title/Tags/Folder selector so
                   // the note box stops growing right above the Save button.
                   final maxNoteHeight = math.max(
                     minNoteHeight,
-                    viewportConstraints.maxHeight - 292.0,
+                    viewportConstraints.maxHeight -
+                        292.0 -
+                        (_selectedImages.isEmpty ? 0 : 112) -
+                        _files.length * 56,
                   );
                   return SingleChildScrollView(
                     keyboardDismissBehavior:
@@ -340,298 +347,336 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                      if (_selectedImages.isNotEmpty)
-                        _SelectedImagesPanel(
-                          images: _selectedImages,
-                          onAdd: _pickImages,
-                          onRemove: _removeImage,
-                          onReorder: _reorderImages,
-                        ),
-                      for (final file in _files)
-                        ListTile(
-                          leading: const Icon(Icons.insert_drive_file_outlined),
-                          title: Text(
-                            file.name,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          trailing: IconButton(
-                            tooltip: s.isChinese ? '移除附件' : 'Remove attachment',
-                            onPressed: _saving
-                                ? null
-                                : () => setState(() => _files.remove(file)),
-                            icon: const Icon(Icons.close),
-                          ),
-                        ),
-                      Container(
-                        constraints: const BoxConstraints(minHeight: 62),
-                        decoration: panel,
-                        padding: const EdgeInsets.fromLTRB(14, 5, 9, 5),
-                        alignment: Alignment.center,
-                        child: Theme(
-                          data: theme.copyWith(
-                            iconTheme: IconThemeData(color: ink),
-                            textTheme: theme.textTheme.copyWith(
-                              bodyLarge: hint,
+                          Container(
+                            constraints: const BoxConstraints(minHeight: 62),
+                            decoration: panel,
+                            padding: const EdgeInsets.fromLTRB(14, 5, 9, 5),
+                            alignment: Alignment.center,
+                            child: Theme(
+                              data: theme.copyWith(
+                                iconTheme: IconThemeData(color: ink),
+                                textTheme: theme.textTheme.copyWith(
+                                  bodyLarge: hint,
+                                ),
+                              ),
+                              child: UrlInputField(
+                                controller: _urlController,
+                                onChanged: _onUrlChanged,
+                                detectedPlatform: _detectedPlatform,
+                                onPasteError: () {
+                                  if (mounted) {
+                                    showAppSnackBar(
+                                      context,
+                                      message: s.clipboardReadError,
+                                    );
+                                  }
+                                },
+                              ),
                             ),
                           ),
-                          child: UrlInputField(
-                            controller: _urlController,
-                            onChanged: _onUrlChanged,
-                            detectedPlatform: _detectedPlatform,
-                            onPasteError: () {
-                              if (mounted) {
-                                showAppSnackBar(
-                                  context,
-                                  message: s.clipboardReadError,
-                                );
-                              }
-                            },
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      Container(
-                        decoration: panel,
-                        padding: const EdgeInsets.fromLTRB(9, 18, 9, 3),
-                        child: Column(
-                          children: [
-                            ConstrainedBox(
-                              constraints: BoxConstraints(
-                                minHeight: minNoteHeight,
-                                maxHeight: maxNoteHeight,
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                ),
-                                child: TextField(
-                                  controller: _notesController,
-                                  onChanged: (text) {
-                                    final hasBody = text.trim().isNotEmpty;
-                                    if (hasBody != _hasBody) {
-                                      setState(() => _hasBody = hasBody);
-                                    }
-                                  },
-                                  minLines:
-                                      MediaQuery.sizeOf(context).height < 700
-                                      ? 5
-                                      : 6,
-                                  maxLines: null,
-                                  textAlignVertical: TextAlignVertical.top,
-                                  cursorColor: cyan,
-                                  style: TextStyle(fontSize: 17, color: ink),
-                                  decoration: InputDecoration(
-                                    isCollapsed: true,
-                                    filled: false,
-                                    border: InputBorder.none,
-                                    enabledBorder: InputBorder.none,
-                                    focusedBorder: InputBorder.none,
-                                    errorBorder: InputBorder.none,
-                                    focusedErrorBorder: InputBorder.none,
+                          const SizedBox(height: 14),
+                          Container(
+                            decoration: panel,
+                            padding: const EdgeInsets.fromLTRB(9, 18, 9, 3),
+                            child: Column(
+                              children: [
+                                ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    minHeight: minNoteHeight,
+                                    maxHeight: maxNoteHeight,
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                    ),
+                                    child: TextField(
+                                      controller: _notesController,
+                                      onChanged: (text) {
+                                        final hasBody = text.trim().isNotEmpty;
+                                        if (hasBody != _hasBody) {
+                                          setState(() => _hasBody = hasBody);
+                                        }
+                                      },
+                                      minLines: _hasAttachment
+                                          ? 3
+                                          : MediaQuery.sizeOf(context).height <
+                                                700
+                                          ? 5
+                                          : 6,
+                                      maxLines: null,
+                                      textAlignVertical: TextAlignVertical.top,
+                                      cursorColor: cyan,
+                                      style: TextStyle(
+                                        fontSize: 17,
+                                        color: ink,
+                                      ),
+                                      decoration: InputDecoration(
+                                        isCollapsed: true,
+                                        filled: false,
+                                        border: InputBorder.none,
+                                        enabledBorder: InputBorder.none,
+                                        focusedBorder: InputBorder.none,
+                                        errorBorder: InputBorder.none,
+                                        focusedErrorBorder: InputBorder.none,
 
-                                    hintText: hasUrl || _hasAttachment
-                                        ? (s.isChinese
-                                              ? '写下你想记住的内容（可选）…'
-                                              : 'Add an optional note…')
-                                        : s.isChinese
-                                        ? '写下你想记住的内容…'
-                                        : 'Write what you want to remember…',
-                                    hintStyle: hint.copyWith(fontSize: 17),
+                                        hintText: hasUrl || _hasAttachment
+                                            ? (s.isChinese
+                                                  ? '写下你想记住的内容（可选）…'
+                                                  : 'Add an optional note…')
+                                            : s.isChinese
+                                            ? '写下你想记住的内容…'
+                                            : 'Write what you want to remember…',
+                                        hintStyle: hint.copyWith(fontSize: 17),
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ),
-                            Row(
-                              children: [
-                                IconButton(
-                                  tooltip: s.selectImages,
-                                  onPressed: _saving ? null : _pickImages,
-                                  icon: const Icon(Icons.image_outlined),
-                                  color: ink,
-                                ),
-                                IconButton(
-                                  tooltip: s.importFile,
-                                  onPressed: _saving ? null : _pickFile,
-                                  icon: const Icon(Icons.attach_file_rounded),
-                                  color: ink,
+                                if (_hasAttachment)
+                                  DraftAttachments(
+                                    images: _selectedImages,
+                                    documents: _files,
+                                    onRemove: (file) => setState(() {
+                                      _selectedImages.remove(file);
+                                      _files.remove(file);
+                                    }),
+                                    onReorder: _reorderImages,
+                                  ),
+                                Row(
+                                  children: [
+                                    IconButton(
+                                      tooltip: s.selectImages,
+                                      onPressed:
+                                          _saving ||
+                                              _picking ||
+                                              _selectedImages.length >=
+                                                  maxImagesPerMemory
+                                          ? null
+                                          : () =>
+                                                _pickAttachments(images: true),
+                                      icon: const Icon(Icons.image_outlined),
+                                      color: ink,
+                                    ),
+                                    IconButton(
+                                      tooltip: s.importFile,
+                                      onPressed: _saving || _picking
+                                          ? null
+                                          : () =>
+                                                _pickAttachments(images: false),
+                                      icon: const Icon(
+                                        Icons.attach_file_rounded,
+                                      ),
+                                      color: ink,
+                                    ),
+                                    if (_hasAttachment)
+                                      Expanded(
+                                        child: Text(
+                                          [
+                                            if (_selectedImages.isNotEmpty)
+                                              s.isChinese
+                                                  ? '图片 ${_selectedImages.length}/$maxImagesPerMemory'
+                                                  : 'Photos ${_selectedImages.length}/$maxImagesPerMemory',
+                                            if (_files.isNotEmpty)
+                                              s.isChinese
+                                                  ? '文件 ${_files.length}'
+                                                  : 'Files ${_files.length}',
+                                          ].join(' · '),
+                                          textAlign: TextAlign.end,
+                                          style: theme.textTheme.bodySmall
+                                              ?.copyWith(color: muted),
+                                        ),
+                                      ),
+                                    const SizedBox(width: 8),
+                                  ],
                                 ),
                               ],
                             ),
-                          ],
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(7, 16, 7, 22),
-                        child: Row(
-                          children: [
-                            Icon(
-                              plainNote
-                                  ? Icons.article_outlined
-                                  : Icons.auto_awesome_rounded,
-                              size: 22,
-                              color: cyan,
-                            ),
-                            const SizedBox(width: 11),
-                            Expanded(
-                              child: Text(
-                                s.isChinese
-                                    ? (plainNote
-                                          ? '文字按原样保存。'
-                                          : 'AI 自动总结链接和附件，保留你写的文字。')
-                                    : (plainNote
-                                          ? 'Your text is saved as written.'
-                                          : 'AI summarizes links and files. Your text stays unchanged.'),
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  color: muted,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      DecoratedBox(
-                        decoration: panel,
-                        child: Column(
-                          children: [
-                            Material(
-                              color: Colors.transparent,
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(19),
-                                onTap: () {
-                                  FocusScope.of(context).unfocus();
-                                  setState(() => _expanded = !_expanded);
-                                },
-                                child: Container(
-                                  constraints: const BoxConstraints(
-                                    minHeight: 54,
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 10,
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        Icons.tune_rounded,
-                                        size: 23,
-                                        color: ink,
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(7, 16, 7, 22),
+                            child: Row(
+                              children: [
+                                if (plainNote)
+                                  const Icon(
+                                    Icons.article_outlined,
+                                    size: 22,
+                                    color: cyan,
+                                  )
+                                else
+                                  CustomPaint(
+                                    size: const Size.square(26),
+                                    painter: MemoraWavePainter(
+                                      const AlwaysStoppedAnimation(0),
+                                      theme.colorScheme,
+                                      (_) => const WaveFrame(
+                                        WaveForm.crest,
+                                        WaveForm.crest,
+                                        0,
+                                        0,
                                       ),
-                                      const SizedBox(width: 16),
-                                      Expanded(
-                                        child: Text(
-                                          s.isChinese
-                                              ? '标题、标签与文件夹'
-                                              : 'Title, tags & folder',
-                                          style: TextStyle(
-                                            fontSize: 16,
-                                            fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                SizedBox(width: plainNote ? 11 : 7),
+                                Expanded(
+                                  child: Text(
+                                    s.isChinese
+                                        ? (plainNote
+                                              ? '文字按原样保存。'
+                                              : 'AI 自动总结链接和附件。')
+                                        : (plainNote
+                                              ? 'Your text is saved as written.'
+                                              : 'AI summarizes links and files.'),
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      color: muted,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          DecoratedBox(
+                            decoration: panel,
+                            child: Column(
+                              children: [
+                                Material(
+                                  color: Colors.transparent,
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(19),
+                                    onTap: () {
+                                      FocusScope.of(context).unfocus();
+                                      setState(() => _expanded = !_expanded);
+                                    },
+                                    child: Container(
+                                      constraints: const BoxConstraints(
+                                        minHeight: 54,
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 10,
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Icon(
+                                            Icons.tune_rounded,
+                                            size: 23,
                                             color: ink,
                                           ),
-                                        ),
-                                      ),
-                                      if (!manual && !plainNote)
-                                        AnimatedOpacity(
-                                          duration: detailsDuration,
-                                          opacity: _expanded ? 0 : 1,
-                                          child: Text(
-                                            s.isChinese ? '自动整理' : 'Auto',
-                                            style: TextStyle(
-                                              fontSize: 14,
+                                          const SizedBox(width: 16),
+                                          Expanded(
+                                            child: Text(
+                                              s.isChinese
+                                                  ? '标题、标签与文件夹'
+                                                  : 'Title, tags & folder',
+                                              style: TextStyle(
+                                                fontSize: 16,
+                                                fontWeight: FontWeight.w700,
+                                                color: ink,
+                                              ),
+                                            ),
+                                          ),
+                                          if (!manual && !plainNote)
+                                            AnimatedOpacity(
+                                              duration: detailsDuration,
+                                              opacity: _expanded ? 0 : 1,
+                                              child: Text(
+                                                s.isChinese ? '自动整理' : 'Auto',
+                                                style: TextStyle(
+                                                  fontSize: 14,
+                                                  color: muted,
+                                                ),
+                                              ),
+                                            ),
+                                          const SizedBox(width: 6),
+                                          AnimatedRotation(
+                                            turns: _expanded ? .5 : 0,
+                                            duration: detailsDuration,
+                                            curve: Curves.easeInOutCubic,
+                                            child: Icon(
+                                              Icons.keyboard_arrow_down,
                                               color: muted,
                                             ),
                                           ),
-                                        ),
-                                      const SizedBox(width: 6),
-                                      AnimatedRotation(
-                                        turns: _expanded ? .5 : 0,
-                                        duration: detailsDuration,
-                                        curve: Curves.easeInOutCubic,
-                                        child: Icon(
-                                          Icons.keyboard_arrow_down,
-                                          color: muted,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                            TweenAnimationBuilder<double>(
-                              tween: Tween(end: _expanded ? 1.0 : 0.0),
-                              duration: detailsDuration,
-                              curve: Curves.easeInOutCubic,
-                              builder: (context, value, child) {
-                                if (value == 0 && !_expanded) {
-                                  return const SizedBox.shrink();
-                                }
-                                return ClipRect(
-                                  child: Align(
-                                    alignment: Alignment.topCenter,
-                                    heightFactor: value,
-                                    child: IgnorePointer(
-                                      ignoring: !_expanded,
-                                      child: Opacity(
-                                        opacity: value,
-                                        child: child,
+                                        ],
                                       ),
                                     ),
                                   ),
-                                );
-                              },
-                              child: Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  14,
-                                  8,
-                                  14,
-                                  16,
                                 ),
-                                child: Column(
-                                  children: [
-                                    TextFormField(
-                                      controller: _titleController,
-                                      decoration: InputDecoration(
-                                        labelText: s.title,
-                                        hintText: _fetchingMetadata
-                                            ? s.fetchingTitle
-                                            : s.enterTitle,
+                                TweenAnimationBuilder<double>(
+                                  tween: Tween(end: _expanded ? 1.0 : 0.0),
+                                  duration: detailsDuration,
+                                  curve: Curves.easeInOutCubic,
+                                  builder: (context, value, child) {
+                                    if (value == 0 && !_expanded) {
+                                      return const SizedBox.shrink();
+                                    }
+                                    return ClipRect(
+                                      child: Align(
+                                        alignment: Alignment.topCenter,
+                                        heightFactor: value,
+                                        child: IgnorePointer(
+                                          ignoring: !_expanded,
+                                          child: Opacity(
+                                            opacity: value,
+                                            child: child,
+                                          ),
+                                        ),
                                       ),
+                                    );
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      14,
+                                      8,
+                                      14,
+                                      16,
                                     ),
-                                    const SizedBox(height: 16),
-                                    TagInput(
-                                      controller: _tagController,
-                                      tags: _tags,
-                                      onAdd: (tag) {
-                                        if (!_tags.contains(tag)) {
-                                          setState(
-                                            () => _tags = [..._tags, tag],
-                                          );
-                                        }
-                                      },
-                                      onRemove: (tag) => setState(
-                                        () => _tags = _tags
-                                            .where((t) => t != tag)
-                                            .toList(),
-                                      ),
+                                    child: Column(
+                                      children: [
+                                        TextFormField(
+                                          controller: _titleController,
+                                          decoration: InputDecoration(
+                                            labelText: s.title,
+                                            hintText: _fetchingMetadata
+                                                ? s.fetchingTitle
+                                                : s.enterTitle,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 16),
+                                        TagInput(
+                                          controller: _tagController,
+                                          tags: _tags,
+                                          onAdd: (tag) {
+                                            if (!_tags.contains(tag)) {
+                                              setState(
+                                                () => _tags = [..._tags, tag],
+                                              );
+                                            }
+                                          },
+                                          onRemove: (tag) => setState(
+                                            () => _tags = _tags
+                                                .where((t) => t != tag)
+                                                .toList(),
+                                          ),
+                                        ),
+                                        const SizedBox(height: 16),
+                                        _FolderDropdown(
+                                          autoFile: hasUrl || _hasAttachment,
+                                          selectedFolderId: _selectedFolderId,
+                                          onChanged: (id) => setState(
+                                            () => _selectedFolderId = id,
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                    const SizedBox(height: 16),
-                                    _FolderDropdown(
-                                      selectedFolderId: _selectedFolderId,
-                                      onChanged: (id) => setState(
-                                        () => _selectedFolderId = id,
-                                      ),
-                                    ),
-                                  ],
+                                  ),
                                 ),
-                              ),
+                              ],
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
-                ),
+                    ),
                   );
                 },
               ),
@@ -653,7 +698,7 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
                   swell: !reducedMotion,
                   disabledOpacity: 1,
                   padding: EdgeInsets.zero,
-                  onPressed: _saving ? null : _save,
+                  onPressed: _saving || _picking ? null : _save,
                   child: _SaveFeedback(
                     state: _saveState,
                     onConfirmed: _finishSave,
@@ -664,6 +709,12 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
           ],
         ),
       ),
+    );
+    // Hold the route only during the local write. The user can leave as
+    // soon as the note is safe, independently of any background AI work.
+    return PopScope<void>(
+      canPop: _saveState != _SaveState.saving,
+      child: AbsorbPointer(absorbing: _saving, child: composer),
     );
   }
 }
@@ -683,23 +734,36 @@ class _SaveFeedback extends ConsumerWidget {
       _SaveState.saving => s.saveAnswerSaving,
       _SaveState.saved => s.isChinese ? '已保存' : 'Saved',
     };
+    final still = MediaQuery.disableAnimationsOf(context);
     final content = Semantics(
       liveRegion: state != _SaveState.idle,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16),
+      label: label,
+      excludeSemantics: true,
+      child: AnimatedSwitcher(
+        duration: still ? Duration.zero : const Duration(milliseconds: 160),
+        reverseDuration: still
+            ? Duration.zero
+            : const Duration(milliseconds: 90),
+        switchInCurve: Curves.easeOutCubic,
+        transitionBuilder: (child, animation) => FadeTransition(
+          opacity: animation,
+          child: SlideTransition(
+            position: Tween(
+              begin: const Offset(0, .16),
+              end: Offset.zero,
+            ).animate(animation),
+            child: child,
+          ),
+        ),
         child: Row(
+          key: ValueKey(state),
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             if (state == _SaveState.saving)
-              const SizedBox.square(
-                dimension: 24,
-                child: Padding(
-                  padding: EdgeInsets.all(2),
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Color(0xff081e45),
-                  ),
-                ),
+              const MemoraWave(
+                form: WaveForm.crest,
+                size: 24,
+                ink: Color(0xff081e45),
               )
             else
               Icon(
@@ -722,181 +786,53 @@ class _SaveFeedback extends ConsumerWidget {
         ),
       ),
     );
-    if (!saved || MediaQuery.disableAnimationsOf(context)) return content;
     return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0.0, end: 1.0),
-      duration: const Duration(milliseconds: 200),
-      onEnd: onConfirmed,
-      child: content,
-      builder: (context, progress, child) {
-        final spread = Curves.easeOutCubic.transform(progress);
-        return Stack(
-          fit: StackFit.expand,
-          alignment: Alignment.center,
-          children: [
-            FractionallySizedBox(
-              widthFactor: 0.18 + 0.82 * spread,
-              child: DecoratedBox(
-                decoration: ShapeDecoration(
-                  shape: const StadiumBorder(),
-                  color: Colors.white.withValues(alpha: 0.32 * (1 - progress)),
-                ),
-              ),
-            ),
-            Transform.scale(scale: 0.97 + 0.03 * spread, child: child),
-          ],
-        );
-      },
-    );
-  }
-}
-
-class _SelectedImagesPanel extends ConsumerWidget {
-  final List<PlatformFile> images;
-  final VoidCallback onAdd;
-  final ValueChanged<int> onRemove;
-  final void Function(int oldIndex, int newIndex) onReorder;
-
-  const _SelectedImagesPanel({
-    required this.images,
-    required this.onAdd,
-    required this.onRemove,
-    required this.onReorder,
-  });
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final s = ref.watch(stringsProvider);
-    final theme = Theme.of(context);
-    return GlassCard(
-      borderRadius: 20,
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.photo_library_outlined, size: 20),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '${s.selectImages}  ${images.length}/$maxImagesPerMemory',
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              TextButton.icon(
-                onPressed: images.length >= maxImagesPerMemory ? null : onAdd,
-                icon: const Icon(Icons.add_rounded, size: 18),
-                label: Text(s.add),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          SizedBox(
-            height: 112,
-            child: ReorderableListView.builder(
-              scrollDirection: Axis.horizontal,
-              buildDefaultDragHandles: false,
-              itemCount: images.length,
-              onReorder: onReorder,
-              proxyDecorator: (child, _, animation) => FadeTransition(
-                opacity: animation.drive(Tween(begin: 0.85, end: 1.0)),
-                child: Material(
-                  elevation: 6,
-                  borderRadius: BorderRadius.circular(14),
-                  child: child,
-                ),
-              ),
-              itemBuilder: (context, index) {
-                final image = images[index];
-                return Padding(
-                  key: ValueKey('${image.path}-${image.name}'),
-                  padding: const EdgeInsets.only(right: 10),
-                  child: Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      ReorderableDragStartListener(
-                        index: index,
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(14),
-                          child: Image.file(
-                            File(image.path!),
-                            width: 92,
-                            height: 104,
-                            fit: BoxFit.cover,
-                            cacheWidth: 276,
-                            errorBuilder: (_, _, _) => Container(
-                              width: 92,
-                              height: 104,
-                              color: theme.colorScheme.surfaceContainerHighest,
-                              child: const Icon(Icons.broken_image_outlined),
-                            ),
-                          ),
-                        ),
-                      ),
-                      Positioned(
-                        top: -7,
-                        right: -7,
-                        child: IconButton.filled(
-                          onPressed: () => onRemove(index),
-                          icon: const Icon(Icons.close_rounded, size: 16),
-                          style: IconButton.styleFrom(
-                            minimumSize: const Size(28, 28),
-                            maximumSize: const Size(28, 28),
-                            padding: EdgeInsets.zero,
-                            backgroundColor: theme.colorScheme.error,
-                            foregroundColor: theme.colorScheme.onError,
-                          ),
-                        ),
-                      ),
-                      Positioned(
-                        left: 6,
-                        bottom: 6,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.65),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            '${index + 1}',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              },
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            s.imagePrivacyNotice,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-          ),
-        ],
+      tween: Tween(begin: 0.0, end: saved ? 1.0 : 0.0),
+      duration: still ? Duration.zero : const Duration(milliseconds: 330),
+      onEnd: saved ? onConfirmed : null,
+      child: SizedBox.expand(child: content),
+      builder: (context, progress, child) => ClipRRect(
+        borderRadius: BorderRadius.circular(99),
+        child: CustomPaint(painter: _SaveWave(progress), child: child),
       ),
     );
   }
 }
 
+/// A single, tapering crest passes behind the confirmation on local commit.
+class _SaveWave extends CustomPainter {
+  const _SaveWave(this.progress);
+  final double progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (progress == 0 || progress == 1) return;
+    final x =
+        size.width * (1.55 * Curves.easeOutQuad.transform(progress) - .25);
+    final h = size.height;
+    final path = Path()
+      ..moveTo(0, h)
+      ..lineTo(0, 0)
+      ..lineTo(x + h * .55, 0)
+      ..cubicTo(x, .1 * h, x + .25 * h, h, x - .6 * h, h)
+      ..close();
+    canvas.drawPath(
+      path,
+      Paint()..color = Colors.white.withValues(alpha: .32 * (1 - progress)),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_SaveWave old) => old.progress != progress;
+}
+
 class _FolderDropdown extends ConsumerWidget {
+  final bool autoFile;
   final String? selectedFolderId;
   final ValueChanged<String?> onChanged;
 
   const _FolderDropdown({
+    required this.autoFile,
     required this.selectedFolderId,
     required this.onChanged,
   });
@@ -911,7 +847,9 @@ class _FolderDropdown extends ConsumerWidget {
       error: (_, e) => const SizedBox.shrink(),
       data: (folders) {
         final folderNames = <String?, String>{
-          null: s.noFolder,
+          null: autoFile && folders.isNotEmpty
+              ? (s.isChinese ? '自动归类' : 'Auto-file')
+              : s.noFolder,
           for (final folder in folders) folder.id: folder.name,
         };
         final options = <String?>[null, ...folders.map((f) => f.id)];

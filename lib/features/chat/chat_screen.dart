@@ -286,6 +286,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   String? _selectedUserMessageId;
   ChatMessageRecord? _editingMessage;
   (TextEditingValue, List<ChatAttachmentDraft>)? _preEditDraft;
+  HostedAgentSkillCatalog? _cachedSkillCatalog;
+  HostedAgentService? _cachedSkillCatalogService;
 
   /// Whether the jump-to-bottom button should be visible: true when the
   /// list has content below the viewport, false when already at the bottom.
@@ -2537,16 +2539,42 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       );
       return;
     }
-    final selected = await showModalBottomSheet<HostedAgentSkill>(
-      context: context,
-      useRootNavigator: true,
+    if (!identical(_cachedSkillCatalogService, hostedAgent)) {
+      _cachedSkillCatalog = null;
+      _cachedSkillCatalogService = hostedAgent;
+    }
+    if (_inputFocusNode.hasFocus || MediaQuery.viewInsetsOf(context).bottom > 0) {
+      _dismissInputFocus();
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      if (!mounted) return;
+    }
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final localizations = MaterialLocalizations.of(context);
+    final sheetRoute = ModalBottomSheetRoute<HostedAgentSkill>(
+      capturedThemes: InheritedTheme.capture(
+        from: context,
+        to: navigator.context,
+      ),
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
+      barrierLabel: localizations.scrimLabel,
+      barrierOnTapHint: localizations.scrimOnTapHint(
+        localizations.bottomSheetLabel,
+      ),
       builder: (context) => ChatSkillsSheet(
         s: ref.read(stringsProvider),
-        loadCatalog: hostedAgent.fetchSkillCatalog,
+        initialCatalog: _cachedSkillCatalog,
+        loadCatalog: () async {
+          final catalog = await hostedAgent.fetchSkillCatalog();
+          if (mounted && identical(_cachedSkillCatalogService, hostedAgent)) {
+            _cachedSkillCatalog = catalog;
+          }
+          return catalog;
+        },
       ),
     );
+    final selected = await navigator.push(sheetRoute);
+    await sheetRoute.completed;
     if (!mounted || selected == null) return;
     _controller.value = insertSkillMention(_controller.value, selected.name);
     _inputFocusNode.requestFocus();

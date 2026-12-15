@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../data/services/hosted_agent_service.dart';
@@ -9,11 +12,13 @@ import '../../shared/utils/skill_descriptions.dart';
 class ChatSkillsSheet extends StatefulWidget {
   final LocaleStrings s;
   final Future<HostedAgentSkillCatalog> Function() loadCatalog;
+  final HostedAgentSkillCatalog? initialCatalog;
 
   const ChatSkillsSheet({
     super.key,
     required this.s,
     required this.loadCatalog,
+    this.initialCatalog,
   });
 
   @override
@@ -21,12 +26,43 @@ class ChatSkillsSheet extends StatefulWidget {
 }
 
 class _ChatSkillsSheetState extends State<ChatSkillsSheet> {
-  late Future<HostedAgentSkillCatalog> _catalog;
+  HostedAgentSkillCatalog? _catalog;
+  bool _loading = false;
+  bool _hasError = false;
+  int _loadGeneration = 0;
 
   @override
   void initState() {
     super.initState();
-    _catalog = widget.loadCatalog();
+    _catalog = widget.initialCatalog;
+    unawaited(_loadCatalog());
+  }
+
+  Future<void> _loadCatalog() async {
+    final generation = ++_loadGeneration;
+    if (_catalog == null) {
+      setState(() {
+        _loading = true;
+        _hasError = false;
+      });
+    }
+    try {
+      final result = await widget.loadCatalog();
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        _catalog = result;
+        _loading = false;
+        _hasError = false;
+      });
+    } catch (_) {
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        _loading = false;
+        if (_catalog == null) {
+          _hasError = true;
+        }
+      });
+    }
   }
 
   Future<void> _showSkillDetail(HostedAgentSkill skill) async {
@@ -99,21 +135,120 @@ class _ChatSkillsSheetState extends State<ChatSkillsSheet> {
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
     final zh = widget.s.isChinese;
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final bottomSafe = MediaQuery.viewPaddingOf(context).bottom;
+    final sheetHeight = math.min(screenHeight * 0.68, 560.0 + bottomSafe);
 
-    return ConstrainedBox(
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.sizeOf(context).height * 0.68,
-      ),
+    Widget buildBody() {
+      if (_catalog == null && _loading) {
+        return const Center(
+          key: ValueKey('chat-skills-loading'),
+          child: CircularProgressIndicator.adaptive(),
+        );
+      }
+      if (_catalog == null && _hasError) {
+        return Center(
+          key: const ValueKey('chat-skills-error'),
+          child: TextButton(
+            key: const ValueKey('chat-skills-retry'),
+            onPressed: () => unawaited(_loadCatalog()),
+            child: Text('${widget.s.chatSkillsLoadFailed} · ${widget.s.retry}'),
+          ),
+        );
+      }
+      final skills = (_catalog?.skills ?? const <HostedAgentSkill>[])
+          .where((skill) => isVisibleSkill(skill.name))
+          .toList(growable: false);
+      if (skills.isEmpty) {
+        return Center(
+          key: const ValueKey('chat-skills-empty'),
+          child: Text(widget.s.chatSkillsEmpty),
+        );
+      }
+      return ListView.separated(
+        key: const ValueKey('chat-skills-list'),
+        padding: EdgeInsets.zero,
+        itemCount: skills.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        itemBuilder: (context, index) {
+          final skill = skills[index];
+          final visual = _skillVisual(skill.name, theme.colorScheme);
+          return Material(
+            color: dark
+                ? Colors.white.withValues(alpha: 0.06)
+                : theme.colorScheme.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+              side: BorderSide(
+                color: dark
+                    ? Colors.white.withValues(alpha: 0.10)
+                    : theme.colorScheme.outline.withValues(alpha: 0.22),
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Row(
+              children: [
+                Expanded(
+                  child: InkWell(
+                    key: ValueKey('chat-skill-${skill.name}'),
+                    onTap: () => Navigator.of(context).pop(skill),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 14, 8, 14),
+                      child: Row(
+                        children: [
+                          _SkillIconBadge(
+                            visual: visual,
+                            size: 44,
+                            iconSize: 23,
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Text(
+                              localizedSkillTitle(widget.s, name: skill.name),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  key: ValueKey('chat-skill-info-${skill.name}'),
+                  tooltip: zh ? '查看技能介绍' : 'Skill details',
+                  onPressed: () => _showSkillDetail(skill),
+                  icon: Icon(
+                    Icons.chevron_right_rounded,
+                    size: 24,
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(width: 4),
+              ],
+            ),
+          );
+        },
+      );
+    }
+
+    return SizedBox(
+      height: sheetHeight,
+      width: double.infinity,
       child: Material(
         color: theme.colorScheme.surfaceContainerLow,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
         clipBehavior: Clip.antiAlias,
         child: SafeArea(
           top: false,
+          maintainBottomViewPadding: true,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
             child: Column(
-              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Center(
@@ -136,125 +271,12 @@ class _ChatSkillsSheetState extends State<ChatSkillsSheet> {
                   ),
                 ),
                 const SizedBox(height: 16),
-                Flexible(
-                  child: FutureBuilder<HostedAgentSkillCatalog>(
-                    future: _catalog,
-                    builder: (context, snapshot) {
-                      if (snapshot.connectionState != ConnectionState.done) {
-                        return const Padding(
-                          padding: EdgeInsets.all(24),
-                          child: Center(
-                            child: CircularProgressIndicator.adaptive(),
-                          ),
-                        );
-                      }
-                      if (snapshot.hasError || snapshot.data == null) {
-                        return TextButton(
-                          key: const ValueKey('chat-skills-retry'),
-                          onPressed: () => setState(() {
-                            _catalog = widget.loadCatalog();
-                          }),
-                          child: Text(
-                            '${widget.s.chatSkillsLoadFailed} · ${widget.s.retry}',
-                          ),
-                        );
-                      }
-                      final skills = snapshot.data!.skills
-                          .where((skill) => isVisibleSkill(skill.name))
-                          .toList(growable: false);
-                      if (skills.isEmpty) {
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 16),
-                          child: Text(widget.s.chatSkillsEmpty),
-                        );
-                      }
-                      return ListView.separated(
-                        shrinkWrap: true,
-                        padding: EdgeInsets.zero,
-                        itemCount: skills.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 10),
-                        itemBuilder: (context, index) {
-                          final skill = skills[index];
-                          final visual = _skillVisual(
-                            skill.name,
-                            theme.colorScheme,
-                          );
-                          return Material(
-                            color: dark
-                                ? Colors.white.withValues(alpha: 0.06)
-                                : theme.colorScheme.surface,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(18),
-                              side: BorderSide(
-                                color: dark
-                                    ? Colors.white.withValues(alpha: 0.10)
-                                    : theme.colorScheme.outline.withValues(
-                                        alpha: 0.22,
-                                      ),
-                              ),
-                            ),
-                            clipBehavior: Clip.antiAlias,
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: InkWell(
-                                    key: ValueKey('chat-skill-${skill.name}'),
-                                    onTap: () =>
-                                        Navigator.of(context).pop(skill),
-                                    child: Padding(
-                                      padding: const EdgeInsets.fromLTRB(
-                                        14,
-                                        14,
-                                        8,
-                                        14,
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          _SkillIconBadge(
-                                            visual: visual,
-                                            size: 44,
-                                            iconSize: 23,
-                                          ),
-                                          const SizedBox(width: 14),
-                                          Expanded(
-                                            child: Text(
-                                              localizedSkillTitle(
-                                                widget.s,
-                                                name: skill.name,
-                                              ),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: theme.textTheme.titleMedium
-                                                  ?.copyWith(
-                                                    fontSize: 18,
-                                                    fontWeight: FontWeight.w600,
-                                                  ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                IconButton(
-                                  key: ValueKey(
-                                    'chat-skill-info-${skill.name}',
-                                  ),
-                                  tooltip: zh ? '查看技能介绍' : 'Skill details',
-                                  onPressed: () => _showSkillDetail(skill),
-                                  icon: Icon(
-                                    Icons.chevron_right_rounded,
-                                    size: 24,
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                                const SizedBox(width: 4),
-                              ],
-                            ),
-                          );
-                        },
-                      );
-                    },
+                Expanded(
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 180),
+                    switchInCurve: Curves.easeOut,
+                    switchOutCurve: Curves.easeOut,
+                    child: buildBody(),
                   ),
                 ),
               ],

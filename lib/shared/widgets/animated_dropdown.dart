@@ -398,8 +398,9 @@ class _GlassSelectOverlayState<T> extends State<_GlassSelectOverlay<T>>
   bool _detached = false;
   double _reveal = 0.0;
   double _listOut = 1.0;
-  T? _hoveredOption;
-  T? _pressedOption;
+  // Null is itself a valid option (e.g. automatic folder selection).
+  int? _hoveredIndex;
+  int? _pressedIndex;
 
   @override
   void initState() {
@@ -422,10 +423,10 @@ class _GlassSelectOverlayState<T> extends State<_GlassSelectOverlay<T>>
     }
   }
 
-  void _choose(T option) {
+  void _choose(int index) {
     if (_closing) return;
-    setState(() => _pressedOption = option);
-    widget.onChanged(option);
+    setState(() => _pressedIndex = index);
+    widget.onChanged(widget.options[index]);
     startClosing();
   }
 
@@ -502,7 +503,7 @@ class _GlassSelectOverlayState<T> extends State<_GlassSelectOverlay<T>>
       }
     }
 
-    final dir = _opensDown(context) ? 1.0 : -1.0;
+    final dir = _placement(context).down ? 1.0 : -1.0;
     final hold = _bridge.x.clamp(0.0, 1.0) *
         glassSmoothstep(0.0, 0.55, _open.x.clamp(0.0, 1.0));
     widget.onTriggerSag(dir * _triggerSag * hold);
@@ -514,17 +515,22 @@ class _GlassSelectOverlayState<T> extends State<_GlassSelectOverlay<T>>
     if (mounted) setState(() {});
   }
 
-  double _listHeight() {
-    final raw = widget.options.length * _itemHeight;
-    return math.min(raw, _maxListHeight);
-  }
-
-  double _panelHeight() => _listHeight() + _panelPadding * 2;
-
-  bool _opensDown(BuildContext context) {
+  ({bool down, double height}) _placement(BuildContext context) {
+    // The root overlay extends under the system bars and keyboard.
     final screenH = MediaQuery.sizeOf(context).height;
-    final spaceBelow = screenH - widget.triggerRect.bottom - _sideOffset - 12;
-    return spaceBelow >= _panelHeight() || spaceBelow >= widget.triggerRect.top;
+    final safe = MediaQuery.viewPaddingOf(context);
+    final keyboard = MediaQuery.viewInsetsOf(context);
+    final above = widget.triggerRect.top - math.max(safe.top, keyboard.top) -
+        _sideOffset - 12;
+    final below = screenH - math.max(safe.bottom, keyboard.bottom) -
+        widget.triggerRect.bottom - _sideOffset - 12;
+    final preferred = math.min(
+      widget.options.length * _itemHeight,
+      _maxListHeight,
+    ) + _panelPadding * 2;
+    final down = below >= preferred || below >= above;
+    final available = math.max(_panelPadding * 2 + 1, down ? below : above);
+    return (down: down, height: math.min(preferred, available));
   }
 
   @override
@@ -533,11 +539,12 @@ class _GlassSelectOverlayState<T> extends State<_GlassSelectOverlay<T>>
     final isDark = theme.brightness == Brightness.dark;
     final fg = isDark ? Colors.white : const Color(0xFF171717);
     final screenSize = MediaQuery.sizeOf(context);
-    final openDown = _opensDown(context);
+    final placement = _placement(context);
+    final openDown = placement.down;
     final dir = openDown ? 1.0 : -1.0;
 
     final fullWidth = widget.triggerRect.width;
-    final fullHeight = _panelHeight();
+    final fullHeight = placement.height;
     final fullLeft = widget.triggerRect.left.clamp(
       8.0,
       math.max(8.0, screenSize.width - fullWidth - 8.0),
@@ -679,8 +686,8 @@ class _GlassSelectOverlayState<T> extends State<_GlassSelectOverlay<T>>
                                   final option = widget.options[index];
                                   final isSelected = option == widget.value;
                                   final isHighlighted =
-                                      option == _hoveredOption ||
-                                      option == _pressedOption ||
+                                      index == _hoveredIndex ||
+                                      index == _pressedIndex ||
                                       isSelected;
                                   final itemIn =
                                       ((_reveal - index * _itemsGap) /
@@ -695,28 +702,28 @@ class _GlassSelectOverlayState<T> extends State<_GlassSelectOverlay<T>>
                                       child: MouseRegion(
                                         cursor: SystemMouseCursors.click,
                                         onEnter: (_) => setState(
-                                          () => _hoveredOption = option,
+                                          () => _hoveredIndex = index,
                                         ),
                                         onExit: (_) {
-                                          if (_hoveredOption == option) {
+                                          if (_hoveredIndex == index) {
                                             setState(
-                                              () => _hoveredOption = null,
+                                              () => _hoveredIndex = null,
                                             );
                                           }
                                         },
                                         child: GestureDetector(
                                           behavior: HitTestBehavior.opaque,
                                           onTapDown: (_) => setState(
-                                            () => _pressedOption = option,
+                                            () => _pressedIndex = index,
                                           ),
                                           onTapCancel: () {
-                                            if (_pressedOption == option) {
+                                            if (_pressedIndex == index) {
                                               setState(
-                                                () => _pressedOption = null,
+                                                () => _pressedIndex = null,
                                               );
                                             }
                                           },
-                                          onTap: () => _choose(option),
+                                          onTap: () => _choose(index),
                                           child: AnimatedContainer(
                                             duration: const Duration(
                                               milliseconds: 110,

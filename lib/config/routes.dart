@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import '../data/models/passage.dart';
@@ -6,6 +7,7 @@ import '../features/chat/chat_screen.dart';
 import '../features/home/home_screen.dart';
 import '../features/guide/user_guide_screen.dart';
 import '../features/add_passage/add_passage_screen.dart';
+import '../features/add_passage/add_memory_transition.dart';
 import '../features/inbox/diagnostics_screen.dart';
 import '../features/inbox/inbox_screen.dart';
 import '../features/reader/reader_screen.dart';
@@ -116,7 +118,9 @@ bool _isAuthCallbackUri(Uri uri) {
 
 final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
 
-final appRouter = GoRouter(
+var appRouter = createAppRouter();
+
+GoRouter createAppRouter() => GoRouter(
   navigatorKey: rootNavigatorKey,
   initialLocation: AppRoutes.chat,
   routes: [
@@ -155,6 +159,7 @@ final appRouter = GoRouter(
         StatefulShellBranch(routes: [
           GoRoute(
             path: AppRoutes.inbox,
+            redirect: (_, _) => kDebugMode ? null : AppRoutes.knowledge,
             pageBuilder: (context, state) =>
                 _buildPage(state: state, child: const InboxScreen()),
           ),
@@ -177,12 +182,32 @@ final appRouter = GoRouter(
     ),
     GoRoute(
       path: AppRoutes.addArticle,
-      pageBuilder: (context, state) => _buildPage(
-        state: state,
-        child: AddArticleScreen(
-          initialUrl: state.extra is String ? state.extra as String : null,
-        ),
-      ),
+      pageBuilder: (context, state) {
+        final request = state.extra;
+        if (request is! AddMemoryTransition) {
+          return _buildPage(
+            state: state,
+            child: AddArticleScreen(
+              initialUrl: request is String ? request : null,
+            ),
+          );
+        }
+        final still = MediaQuery.disableAnimationsOf(context);
+        return CustomTransitionPage<void>(
+          key: state.pageKey,
+          transitionDuration: still
+              ? Duration.zero
+              : const Duration(milliseconds: 340),
+          reverseTransitionDuration: still
+              ? Duration.zero
+              : const Duration(milliseconds: 270),
+          transitionsBuilder: request.build,
+          child: AddArticleScreen(
+            initialUrl: request.initialUrl,
+            onSaved: request.onSaved,
+          ),
+        );
+      },
     ),
     GoRoute(
       path: '${AppRoutes.summary}/:id',

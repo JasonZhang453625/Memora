@@ -112,8 +112,8 @@ class _ShareSaveSheetState extends ConsumerState<ShareSaveSheet> {
             const SizedBox(height: 18),
             Text(
               s.isChinese
-                  ? 'AI 自动总结分享的内容，保留你写的文字。'
-                  : 'AI summarizes the shared content and preserves your text.',
+                  ? 'AI 自动总结分享的内容。'
+                  : 'AI summarizes the shared content.',
             ),
             if (widget.imageCount > 0) ...[
               const SizedBox(height: 12),

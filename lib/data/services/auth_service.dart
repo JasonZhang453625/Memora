@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import '../../shared/utils/app_log.dart';
 
@@ -254,6 +255,9 @@ class AuthService {
       'code': trimmed,
     });
     if (response.statusCode == 401) {
+      if (generation != _sessionGeneration) {
+        throw const AuthSessionChangedException();
+      }
       current = await refresh(current);
       generation += 1;
       response = await _authorizedPost('/me/subscription/redeem', current, {
@@ -323,6 +327,11 @@ class AuthService {
 
     final response = await send(current);
     if (response.statusCode == 401) {
+      // An old request can finish after logout or a new OTP login. Do not
+      // start its refresh under the new session's generation.
+      if (generation != _sessionGeneration) {
+        throw const AuthSessionChangedException();
+      }
       final refreshed = await refresh(current);
       generation += 1;
       final retry = await send(refreshed);
@@ -352,6 +361,12 @@ class AuthService {
     // /me request that finishes later observes a stale generation and cannot
     // write its session back to Hive.
     await clearLocalSession();
+    // The old token is captured by the revoke request. The local account
+    // switch need not wait for a possibly offline server.
+    unawaited(_revoke(session));
+  }
+
+  Future<void> _revoke(AuthSession? session) async {
     if (session != null) {
       try {
         await _http
@@ -463,6 +478,10 @@ class AuthService {
           ? AuthDevice.fromJson(Map<String, dynamic>.from(deviceJson))
           : session.device,
     );
+    if (merged.user.id != session.user.id ||
+        merged.device.userId != session.user.id) {
+      throw const AuthApiException('Inconsistent account identity.', statusCode: 401);
+    }
     await _saveSession(merged, expectedGeneration: expectedGeneration);
     return merged;
   }
@@ -572,14 +591,17 @@ class AuthSession {
       throw const FormatException('Invalid auth session tokens.');
     }
 
+    final user = AuthUser.fromJson(Map<String, dynamic>.from(json['user'] as Map));
+    final device = AuthDevice.fromJson(Map<String, dynamic>.from(json['device'] as Map));
+    if (user.id.trim().isEmpty || device.userId != user.id) {
+      throw const FormatException('Inconsistent account identity.');
+    }
     return AuthSession(
       accessToken: _normalizeAccessToken(rawAccessToken),
       refreshToken: rawRefreshToken.trim(),
       refreshTokenExpiresAt: json['refreshTokenExpiresAt'] as String?,
-      user: AuthUser.fromJson(Map<String, dynamic>.from(json['user'] as Map)),
-      device: AuthDevice.fromJson(
-        Map<String, dynamic>.from(json['device'] as Map),
-      ),
+      user: user,
+      device: device,
     );
   }
 

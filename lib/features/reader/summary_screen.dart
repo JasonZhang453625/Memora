@@ -11,6 +11,7 @@ import '../../shared/providers/passage_providers.dart';
 import '../../shared/providers/settings_providers.dart';
 import '../../shared/utils/date_formatter.dart';
 import '../../shared/utils/snackbar_helpers.dart';
+import '../../shared/widgets/memory_activity.dart';
 import 'summary_regeneration_provider.dart';
 import 'reader_screen.dart';
 import 'note_body_session.dart';
@@ -960,79 +961,90 @@ class _SummarySectionState extends ConsumerState<_SummarySection> {
     final summary = widget.article.displayMemoryMarkdown;
     final aiConfigured = ref.watch(summaryAiGatewayProvider) != null;
     final s = ref.watch(stringsProvider);
-    // Regeneration is handed off to the durable processing queue. The
-    // controller's in-memory flag ends once that enqueue succeeds, before the
-    // worker necessarily advances to ProcessingStage.summary, so pending and
-    // all active processing states must continue to render as generating.
-    final pipelineGenerating =
-        widget.article.processingStatus == ProcessingStatus.pending ||
-        widget.article.processingStatus == ProcessingStatus.processing;
-    final regenerating = _isRegenerating() || pipelineGenerating;
-
-    final generated =
-        widget.article.memory?.generation?.generatedAt ??
-        widget.article.lastProcessedAt;
+    final a = widget.article;
+    final scheduling = _isRegenerating();
+    final busy = scheduling || a.processingStatus != ProcessingStatus.completed;
     final zh = s.isChinese;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Icon(
-              Icons.auto_awesome_rounded,
-              size: 19,
-              color: theme.colorScheme.primary,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                zh ? '链接内容总结' : 'Link summary',
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.bold,
+    final generated = a.memory?.generation?.generatedAt ?? a.lastProcessedAt;
+    final activity = MemoryActivity(
+      article: scheduling && a.processingStatus == ProcessingStatus.completed
+          ? a.copyWith(
+              processingStatus: ProcessingStatus.pending,
+              regenerateMemory: a.hasSummary,
+            )
+          : a,
+    );
+    // Swap only the empty placeholder. A published summary remains readable
+    // while classification, a retry or regeneration continues.
+    return AnimatedSwitcher(
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 220),
+      layoutBuilder: (current, previous) => Stack(
+        alignment: AlignmentDirectional.topStart,
+        children: [...previous, ?current],
+      ),
+      child: busy && summary.isEmpty
+          ? activity
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minHeight: summary.isEmpty ? 0 : 48,
+                  ),
+                  child: busy
+                      ? Center(child: activity)
+                      : Row(
+                          children: [
+                            Icon(
+                              Icons.auto_awesome_rounded,
+                              size: 19,
+                              color: theme.colorScheme.primary,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                a.hasSourceLink
+                                    ? (zh ? '链接内容总结' : 'Link summary')
+                                    : (zh ? '内容摘要' : 'Summary'),
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                            if (summary.isNotEmpty &&
+                                aiConfigured &&
+                                a.hasSummarySource)
+                              IconButton(
+                                tooltip: zh ? '重新生成总结' : 'Regenerate summary',
+                                onPressed: _regenerate,
+                                icon: const Icon(Icons.refresh_rounded),
+                              ),
+                          ],
+                        ),
                 ),
-              ),
-            ),
-            if (summary.isNotEmpty && regenerating)
-              const SizedBox.square(
-                dimension: 18,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            else if (summary.isNotEmpty &&
-                aiConfigured &&
-                widget.article.hasSummarySource)
-              IconButton(
-                tooltip: zh ? '重新生成总结' : 'Regenerate summary',
-                onPressed: _regenerate,
-                icon: const Icon(Icons.refresh_rounded),
-              ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        if (summary.isNotEmpty) ...[
-          _ReadingText(summary),
-          if (generated != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 12),
-              child: Text(
-                '${s.aiMemoryGeneratedAt} · ${formatDateTime(generated.toLocal())}',
-                style: theme.textTheme.bodySmall,
-              ),
-            ),
-        ] else if (regenerating ||
-            aiConfigured && widget.article.hasSummarySource)
-          OutlinedButton.icon(
-            onPressed: regenerating ? null : _regenerate,
-            icon: regenerating
-                ? const SizedBox.square(
-                    dimension: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
+                const SizedBox(height: 8),
+                if (summary.isNotEmpty) ...[
+                  _ReadingText(summary),
+                  if (generated != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: Text(
+                        '${s.aiMemoryGeneratedAt} · ${formatDateTime(generated.toLocal())}',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                ] else if (aiConfigured && a.hasSummarySource)
+                  OutlinedButton.icon(
+                    onPressed: _regenerate,
+                    icon: const Icon(Icons.auto_awesome_rounded),
+                    label: Text(s.generateSummary),
                   )
-                : const Icon(Icons.auto_awesome_rounded),
-            label: Text(regenerating ? s.generatingSummary : s.generateSummary),
-          )
-        else
-          Text(s.aiSummaryNotAvailable),
-      ],
+                else
+                  Text(s.aiSummaryNotAvailable),
+              ],
+            ),
     );
   }
 }

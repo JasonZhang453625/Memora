@@ -323,50 +323,50 @@ void main() {
     },
   );
 
-  testWidgets('queued summary shows the generating state on its detail page', (
-    tester,
-  ) async {
-    final article = Article(
-      id: 'queued-summary',
-      url: 'https://example.com/queued-summary',
-      title: 'Queued summary',
-      source: SourcePlatform.web,
-      processingStatus: ProcessingStatus.pending,
-    );
-    final repositoryGate = Completer<ArticleRepository>();
+  testWidgets(
+    'queued summary waits without showing an active spinner or action',
+    (tester) async {
+      final article = Article(
+        id: 'queued-summary',
+        url: 'https://example.com/queued-summary',
+        title: 'Queued summary',
+        source: SourcePlatform.web,
+        processingStatus: ProcessingStatus.pending,
+      );
+      final repositoryGate = Completer<ArticleRepository>();
 
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          languageIndexProvider.overrideWithValue(1),
-          articleRepositoryProvider.overrideWith(
-            (ref) => repositoryGate.future,
-          ),
-          articlesProvider.overrideWith(
-            (ref) => _TestArticlesNotifier(ref, article),
-          ),
-          summaryAiGatewayProvider.overrideWithValue(
-            HostedAiService(
-              getSession: () => null,
-              refreshSession: () async => null,
-              model: 'deepseek-v4-pro',
-              purpose: HostedAiPurpose.summary,
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            languageIndexProvider.overrideWithValue(1),
+            articleRepositoryProvider.overrideWith(
+              (ref) => repositoryGate.future,
             ),
+            articlesProvider.overrideWith(
+              (ref) => _TestArticlesNotifier(ref, article),
+            ),
+            summaryAiGatewayProvider.overrideWithValue(
+              HostedAiService(
+                getSession: () => null,
+                refreshSession: () async => null,
+                model: 'deepseek-v4-pro',
+                purpose: HostedAiPurpose.summary,
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            home: Scaffold(body: SummaryContent(article: article)),
           ),
-        ],
-        child: MaterialApp(
-          home: Scaffold(body: SummaryContent(article: article)),
         ),
-      ),
-    );
-    await tester.pump();
+      );
+      await tester.pump();
 
-    expect(find.text('正在生成摘要…'), findsOneWidget);
-    expect(find.text('生成摘要'), findsNothing);
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
-    final button = tester.widget<OutlinedButton>(find.byType(OutlinedButton));
-    expect(button.onPressed, isNull);
-  });
+      expect(find.text('等待处理'), findsOneWidget);
+      expect(find.text('生成摘要'), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.byType(OutlinedButton), findsNothing);
+    },
+  );
 }
 
 class _TestArticlesNotifier extends ArticlesNotifier {

@@ -66,6 +66,12 @@ float bevelHeight(vec2 p, float bevel, vec2 halfD, float radD, vec4 dropD) {
 vec3 sampleScene(vec2 canvasDp) {
   vec2 scenePos = uSceneMap.xy + canvasDp.x * uSceneAxis.xy + canvasDp.y * uSceneAxis.zw;
   vec2 uv = clamp(scenePos / max(uSceneMap.zw, vec2(1.0)), vec2(0.001), vec2(0.999));
+#ifdef IMPELLER_TARGET_OPENGLES
+  // Impeller OpenGL ES stores RenderToTexture snapshots (toImageSync / offscreen
+  // FBOs) with a bottom-left origin (y_coord_scale = -1), whereas runtime
+  // effects bind raw textures without flipping UVs.
+  uv.y = 1.0 - uv.y;
+#endif
   vec4 c = texture(uBackdrop, uv);
   return c.rgb + (1.0 - c.a) * uSurface.rgb;
 }

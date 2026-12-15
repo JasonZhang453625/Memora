@@ -2,6 +2,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:memora/data/models/settings.dart';
 
 void main() {
+  test('auto sync is a local choice for each account and device', () {
+    final settings = AppSettings(cloudSyncEnabled: true);
+    expect(settings.toSyncJson().containsKey('cloudSyncEnabled'), isFalse);
+    expect(settings.toJson()['cloudSyncEnabled'], isTrue);
+    expect(AppSettings().cloudSyncEnabled, isFalse);
+  });
+
   test(
     'settings JSON, sync JSON, and backup JSON emit only backend model selections',
     () {
@@ -57,5 +64,10 @@ void main() {
     expect(settings.hostedAiModel, AppSettings.defaultHostedTextModel);
     expect(settings.hostedChatModel, AppSettings.defaultHostedTextModel);
     expect(settings.hostedVisionModel, AppSettings.defaultHostedVisionModel);
+  });
+
+  test('default fontSize is 12.0 for new and missing settings', () {
+    expect(AppSettings().fontSize, 12.0);
+    expect(AppSettings.fromJson(const {}).fontSize, 12.0);
   });
 }

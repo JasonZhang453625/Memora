@@ -1,18 +1,40 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
 
 import '../models/chat_attachment.dart';
+import 'account_vault.dart';
 
 /// App-owned storage for imported local files (images, etc.).
 class AttachmentStore {
+  final _vault = AccountVault.current;
   static const rootFolderName = 'attachments';
   static const chatFolderName = 'chat';
 
-  Future<Directory> _root() async {
+  Future<String> _base() async {
     final support = await getApplicationSupportDirectory();
-    final dir = Directory(p.join(support.path, rootFolderName));
+    return _vault.directory.isEmpty
+        ? support.path
+        : p.join(support.path, 'vaults', _vault.directory);
+  }
+
+  static void _checkArticleId(String id) {
+    if (id.isEmpty ||
+        id == '.' ||
+        id == '..' ||
+        id == chatFolderName ||
+        id.contains('/') ||
+        id.contains('\\') ||
+        id.contains(':')) {
+      throw ArgumentError('Invalid article directory');
+    }
+  }
+
+  Future<Directory> _root() async {
+    final dir = Directory(p.join(await _base(), rootFolderName));
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
@@ -27,6 +49,7 @@ class AttachmentStore {
     required String sourcePath,
     String? preferredName,
   }) async {
+    _checkArticleId(articleId);
     final root = await _root();
     final articleDir = Directory(p.join(root.path, articleId));
     if (!await articleDir.exists()) {
@@ -39,10 +62,16 @@ class AttachmentStore {
     }
 
     final baseName = preferredName ?? p.basename(sourcePath);
-    final safeName = baseName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
-    final dest = File(p.join(articleDir.path, safeName));
+    final safeName = _safeFileName(baseName);
+    // Android limits a filename component to 255 bytes, including our
+    // ordering prefix. ArticleAttachment keeps the original display name.
+    final extension = p.extension(safeName);
+    final storedName = utf8.encode(safeName).length > 255
+        ? '${const Uuid().v4()}${extension.length <= 10 ? extension : ''}'
+        : safeName;
+    final dest = File(p.join(articleDir.path, storedName));
     await source.copy(dest.path);
-    return p.join(rootFolderName, articleId, safeName);
+    return p.join(rootFolderName, articleId, storedName);
   }
 
   /// Metadata from another device is not permission to read an arbitrary
@@ -62,13 +91,12 @@ class AttachmentStore {
 
   Future<File?> resolve(String? relativePath) async {
     if (relativePath == null || relativePath.trim().isEmpty) return null;
-    final support = await getApplicationSupportDirectory();
-    final file = File(p.join(support.path, relativePath));
-    if (await file.exists()) return file;
-    // Also accept absolute paths written by older builds.
-    final abs = File(relativePath);
-    if (await abs.exists()) return abs;
-    return null;
+    final base = await _base();
+    final root = p.join(base, rootFolderName);
+    final candidate = p.normalize(p.join(base, relativePath));
+    if (!p.isWithin(root, candidate)) return null;
+    final file = File(candidate);
+    return await file.exists() ? file : null;
   }
 
   Future<String?> resolveAbsolutePath(String? relativePath) async {
@@ -77,6 +105,7 @@ class AttachmentStore {
   }
 
   Future<void> deleteForArticle(String articleId) async {
+    _checkArticleId(articleId);
     final root = await _root();
     final dir = Directory(p.join(root.path, articleId));
     if (await dir.exists()) {
@@ -122,14 +151,12 @@ class AttachmentStore {
     if (!isValidChatAttachmentId(attachmentId) || relativePath.trim().isEmpty) {
       return null;
     }
-    final support = await getApplicationSupportDirectory();
+    final base = await _base();
     final attachmentDir = p.normalize(
-      p.join(support.path, rootFolderName, chatFolderName, attachmentId),
+      p.join(base, rootFolderName, chatFolderName, attachmentId),
     );
     final candidate = p.normalize(
-      p.isAbsolute(relativePath)
-          ? relativePath
-          : p.join(support.path, relativePath),
+      p.isAbsolute(relativePath) ? relativePath : p.join(base, relativePath),
     );
     if (!p.isWithin(attachmentDir, candidate)) return null;
     final file = File(candidate);
@@ -153,6 +180,7 @@ class AttachmentStore {
     required String fileName,
     required List<int> bytes,
   }) async {
+    _checkArticleId(articleId);
     final root = await _root();
     final articleDir = Directory(p.join(root.path, articleId));
     if (!await articleDir.exists()) {

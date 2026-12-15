@@ -1,3 +1,4 @@
+import '../../data/services/account_vault.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:uuid/uuid.dart';
@@ -15,6 +16,7 @@ final filterGroupsProvider =
 
 class FilterGroupsNotifier
     extends StateNotifier<AsyncValue<List<FilterGroup>>> {
+  final _vault = AccountVault.current;
   static const String _boxName = 'filter_groups';
 
   final Ref _ref;
@@ -27,7 +29,7 @@ class FilterGroupsNotifier
   Future<void> _load() async {
     try {
       await _ref.read(hiveInitProvider.future);
-      _box ??= await Hive.openBox<FilterGroup>(_boxName);
+      _box ??= await _vault.openBox<FilterGroup>(_boxName);
       state = AsyncValue.data(_box!.values.toList());
     } catch (e, st) {
       state = AsyncValue.error(e, st);
@@ -36,7 +38,7 @@ class FilterGroupsNotifier
 
   Future<Box<FilterGroup>> _ensureBox() async {
     await _ref.read(hiveInitProvider.future);
-    return _box ??= await Hive.openBox<FilterGroup>(_boxName);
+    return _box ??= await _vault.openBox<FilterGroup>(_boxName);
   }
 
   Future<void> add(FilterGroup group) async {

@@ -1,3 +1,4 @@
+import '../../data/services/account_vault.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
@@ -5,6 +6,7 @@ import '../../data/models/settings.dart';
 import '../../data/models/source_platform.dart';
 import '../../data/services/hosted_ai_capabilities.dart';
 import '../../data/services/sync_outbox_service.dart';
+import '../utils/app_log.dart';
 import 'article_providers.dart';
 import 'auth_provider.dart';
 import 'sync_providers.dart';
@@ -15,19 +17,25 @@ final settingsProvider =
     });
 
 class SettingsNotifier extends StateNotifier<AsyncValue<AppSettings>> {
+  final _vault = AccountVault.current;
   static const String _boxName = 'app_settings';
   static const String _key = 'settings';
 
   final Ref _ref;
   Box<AppSettings>? _box;
 
+  late final Future<void> ready;
+
   SettingsNotifier(this._ref) : super(const AsyncValue.loading()) {
-    _load();
+    ready = _load().catchError((Object error, StackTrace stack) {
+      AppLog.warn('settings.load', error, stack);
+      if (mounted) state = AsyncValue.error(error, stack);
+    });
   }
 
   Future<void> _load() async {
     await _ref.read(hiveInitProvider.future);
-    _box ??= await Hive.openBox<AppSettings>(_boxName);
+    _box ??= await _vault.openBox<AppSettings>(_boxName);
     var settings = _box!.get(_key) ?? AppSettings();
     final migrateProviders = settings.hasLegacyProviderFields;
     if (settings.firstLaunchMs == null || migrateProviders) {
@@ -43,7 +51,7 @@ class SettingsNotifier extends StateNotifier<AsyncValue<AppSettings>> {
   }
 
   Future<void> _save(AppSettings settings) async {
-    _box ??= await Hive.openBox<AppSettings>(_boxName);
+    _box ??= await _vault.openBox<AppSettings>(_boxName);
     await _box!.put(_key, settings);
     await _ref
         .read(syncMutationProvider)
@@ -73,7 +81,10 @@ class SettingsNotifier extends StateNotifier<AsyncValue<AppSettings>> {
 
   /// Replaces all settings at once (used when importing a backup).
   Future<void> replaceWith(AppSettings settings) async {
-    await _save(settings);
+    await ready;
+    await _save(settings.copyWith(
+      cloudSyncEnabled: state.valueOrNull?.cloudSyncEnabled ?? false,
+    ));
   }
 
   Future<void> setClipboardDetectionEnabled(bool enabled) async {
@@ -178,8 +189,12 @@ class SettingsNotifier extends StateNotifier<AsyncValue<AppSettings>> {
   }
 
   Future<void> setCloudSyncEnabled(bool enabled) async {
+    await ready;
     final current = state.valueOrNull ?? AppSettings();
-    await _save(current.copyWith(cloudSyncEnabled: enabled));
+    final next = current.copyWith(cloudSyncEnabled: enabled);
+    _box ??= await _vault.openBox<AppSettings>(_boxName);
+    await _box!.put(_key, next);
+    if (mounted) state = AsyncValue.data(next);
   }
 
   Future<void> setAvatarId(String avatarId) async {
@@ -254,13 +269,13 @@ class SettingsNotifier extends StateNotifier<AsyncValue<AppSettings>> {
 final themeModeProvider = Provider<ThemeMode>((ref) {
   return ref
       .watch(settingsProvider)
-      .maybeWhen(data: (s) => s.themeMode, orElse: () => ThemeMode.light);
+      .maybeWhen(data: (s) => s.themeMode, orElse: () => ThemeMode.system);
 });
 
 final fontSizeProvider = Provider<double>((ref) {
   return ref
       .watch(settingsProvider)
-      .maybeWhen(data: (s) => s.fontSize, orElse: () => 14.0);
+      .maybeWhen(data: (s) => s.fontSize, orElse: () => 12.0);
 });
 
 final webZoomProvider = Provider<int>((ref) {

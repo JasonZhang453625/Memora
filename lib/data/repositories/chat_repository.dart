@@ -1,6 +1,8 @@
+import '../services/account_vault.dart';
 import 'package:hive/hive.dart';
 
 import '../services/note_editor.dart';
+import '../services/chat_sync.dart';
 import '../services/agent_client_tool_store.dart';
 import '../models/chat_attachment.dart';
 import '../models/chat_message_record.dart';
@@ -175,6 +177,11 @@ abstract interface class ClientToolChatRepository {
 }
 
 class HiveChatRepository implements ChatRepository, ClientToolChatRepository {
+  final AccountVault _vault;
+  final ChatSync? sync;
+  HiveChatRepository({this.sync, AccountVault? vault})
+    : _vault = vault ?? AccountVault.current;
+
   static const String threadsBoxName = 'chat_threads';
   static const String messagesBoxName = 'chat_messages';
   static const String deletionsBoxName = 'chat_thread_deletions';
@@ -186,9 +193,9 @@ class HiveChatRepository implements ChatRepository, ClientToolChatRepository {
 
   @override
   Future<void> init() async {
-    _threads ??= await Hive.openBox<ChatThread>(threadsBoxName);
-    _messages ??= await Hive.openBox<ChatMessageRecord>(messagesBoxName);
-    _deletions ??= await Hive.openBox<Map>(deletionsBoxName);
+    _threads ??= await _vault.openBox<ChatThread>(threadsBoxName);
+    _messages ??= await _vault.openBox<ChatMessageRecord>(messagesBoxName);
+    _deletions ??= await _vault.openBox<Map>(deletionsBoxName);
     await _resumePendingDataDeletions();
   }
 
@@ -270,6 +277,7 @@ class HiveChatRepository implements ChatRepository, ClientToolChatRepository {
         throw StateError('Cannot recreate a chat thread pending deletion.');
       }
       await _requireThreads().put(thread.id, thread);
+      await sync?.thread(thread);
     });
   }
 
@@ -295,6 +303,7 @@ class HiveChatRepository implements ChatRepository, ClientToolChatRepository {
         );
       }
       await threads.put(id, updated);
+      await sync?.thread(updated);
       return updated;
     });
   }
@@ -319,6 +328,7 @@ class HiveChatRepository implements ChatRepository, ClientToolChatRepository {
           'Chat thread was deleted while persisting its message.',
         );
       }
+      await sync?.message(message);
     });
   }
 
@@ -596,18 +606,25 @@ class HiveChatRepository implements ChatRepository, ClientToolChatRepository {
             ownerDeviceId: record.aiRunOwnerDeviceId!,
             runId: record.aiRunId!,
           ),
+          vault: _vault,
         );
         if (editor.belongsToThread(record.threadId)) await editor.forgetRun();
       }
       await messages.delete(id);
+      if (record != null && ChatSync.messageData(record) != null) {
+        await sync?.deleteMessage(id);
+      }
     });
   }
 
   @override
   Future<PendingChatThreadDeletion> deleteThread(String id) {
-    return _serializeThreadMutation<PendingChatThreadDeletion>(
-      () => _deleteThreadDataSafely(id),
-    );
+    return _serializeThreadMutation<PendingChatThreadDeletion>(() async {
+      final messages = getMessages(id);
+      final deletion = await _deleteThreadDataSafely(id);
+      await sync?.deleteThread(id, messages);
+      return deletion;
+    });
   }
 
   @override
@@ -922,7 +939,7 @@ class HiveChatRepository implements ChatRepository, ClientToolChatRepository {
     capture(messages.values.where((message) => message.threadId == id));
     await store(dataDeleted: false);
     await threads.delete(id);
-    await NoteEditor.forgetThread(id);
+    await NoteEditor.forgetThread(id, vault: _vault);
     final messageEntries = messages
         .toMap()
         .entries
@@ -1023,7 +1040,7 @@ class HiveChatRepository implements ChatRepository, ClientToolChatRepository {
       ),
     );
     await threads.delete(id);
-    await NoteEditor.forgetThread(id);
+    await NoteEditor.forgetThread(id, vault: _vault);
 
     // Re-scan after the thread is gone. A message write that began before the
     // tombstone may have completed while its thread still existed; after this

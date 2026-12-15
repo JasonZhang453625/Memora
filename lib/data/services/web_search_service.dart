@@ -1,3 +1,4 @@
+import 'account_vault.dart';
 import 'dart:convert';
 import 'dart:developer' as developer;
 import 'package:hive_flutter/hive_flutter.dart';
@@ -155,6 +156,7 @@ String normalizeWebSearchQuery(String query, {int maxCharacters = 400}) {
 /// eventually refresh. Also serves as an offline fallback when the network
 /// call fails.
 class WebSearchCache {
+  final _vault = AccountVault.current;
   static const String boxName = 'web_search_cache';
   static const Duration defaultTtl = Duration(hours: 24);
   static const String _namespaceMigrationKey =
@@ -169,7 +171,7 @@ class WebSearchCache {
   Future<Box<Map>> _openBox() async {
     final existing = _box;
     if (existing != null) return existing;
-    final box = await Hive.openBox<Map>(boxName);
+    final box = await _vault.openBox<Map>(boxName);
     final migration = box.get(_namespaceMigrationKey);
     if (migration?['complete'] != true) {
       // Legacy entries used only the normalized query as their key, so their

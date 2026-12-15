@@ -16,6 +16,7 @@ class SyncResult {
   final int pushed;
   final int pulled;
   final int applied;
+  final Set<String> appliedCollections;
   final int skippedConflicts;
   final int conflicts;
   final int cursor;
@@ -25,6 +26,7 @@ class SyncResult {
     required this.pushed,
     required this.pulled,
     this.applied = 0,
+    this.appliedCollections = const {},
     this.skippedConflicts = 0,
     this.conflicts = 0,
     this.processed = 0,
@@ -36,6 +38,7 @@ class SyncResult {
       pushed: pushed + other.pushed,
       pulled: pulled + other.pulled,
       applied: applied + other.applied,
+      appliedCollections: {...appliedCollections, ...other.appliedCollections},
       skippedConflicts: skippedConflicts + other.skippedConflicts,
       conflicts: conflicts + other.conflicts,
       processed: processed + other.processed,
@@ -53,6 +56,8 @@ class SyncService {
   final http.Client _client;
 
   Future<SyncResult>? _activeSync;
+  bool get chatSupported => _chatSupported;
+  bool _chatSupported = true;
 
   SyncService({
     required this.outbox,
@@ -185,6 +190,7 @@ class SyncService {
           _intValue(decoded['accepted']) == records.length;
       var pushed = 0;
       var conflictCount = 0;
+      final mergedCollections = <String>{};
       var processed = 0;
       for (final record in records) {
         final result =
@@ -198,7 +204,6 @@ class SyncService {
             status == 'duplicate' ||
             status == 'accepted') {
           await _acknowledgePush(session, record, result);
-          await outbox.removeAll([record.id]);
           pushed++;
           processed++;
         } else if (status == 'conflict') {
@@ -207,7 +212,11 @@ class SyncService {
             record,
             result,
           );
-          if (!resolvedAutomatically) conflictCount++;
+          if (resolvedAutomatically) {
+            mergedCollections.add(record.collection);
+          } else {
+            conflictCount++;
+          }
           processed++;
         } else {
           throw SyncApiException(
@@ -220,6 +229,7 @@ class SyncService {
         pushed: pushed,
         pulled: 0,
         conflicts: conflictCount,
+        appliedCollections: mergedCollections,
         processed: processed,
         cursor: await state.cursor(accountId),
       );
@@ -251,6 +261,7 @@ class SyncService {
         deviceId: session.device.id,
       ),
     );
+    await outbox.acknowledge(record, session.user.id, revision);
   }
 
   Future<bool> _handlePushConflict(
@@ -420,6 +431,7 @@ class SyncService {
       pushed: 0,
       pulled: events.length,
       applied: applyResult.applied,
+      appliedCollections: applyResult.appliedCollections,
       skippedConflicts: applyResult.skippedConflicts,
       conflicts: applyResult.conflicts,
       cursor: nextCursor,
@@ -429,9 +441,11 @@ class SyncService {
   Future<Map<String, dynamic>> bootstrap(
     AuthSession session, {
     String? cursor,
+    bool chatOnly = false,
     int limit = 500,
   }) async {
     final query = <String, String>{'limit': limit.toString()};
+    if (chatOnly) query['scope'] = 'chat';
     if (cursor != null && cursor.isNotEmpty) query['cursor'] = cursor;
     final response = await _client
         .get(
@@ -443,7 +457,10 @@ class SyncService {
     return _decodeObject(response);
   }
 
-  Future<SyncResult> bootstrapAndApply(AuthSession session) async {
+  Future<SyncResult> bootstrapAndApply(
+    AuthSession session, {
+    bool chatOnly = false,
+  }) async {
     final accountId = session.user.id;
     var result = SyncResult(
       pushed: 0,
@@ -454,8 +471,23 @@ class SyncService {
     var snapshotCursor = await state.cursor(accountId);
 
     while (true) {
-      final decoded = await bootstrap(session, cursor: cursor);
-      final events = _extractEvents(decoded);
+      final decoded = await bootstrap(
+        session,
+        cursor: cursor,
+        chatOnly: chatOnly,
+      );
+      _chatSupported = decoded['chatHistoryVersion'] == 1;
+      outbox.setChatSupported(_chatSupported);
+      if (chatOnly && !_chatSupported) break;
+      final events = _extractEvents(decoded)
+          .where(
+            (event) =>
+                !chatOnly ||
+                event is Map &&
+                    (event['collection'] == SyncCollections.chatThreads ||
+                        event['collection'] == SyncCollections.chatMessages),
+          )
+          .toList();
       final applyResult = await applier.applyEvents(
         events,
         localDeviceId: session.device.id,
@@ -468,6 +500,7 @@ class SyncService {
           pushed: 0,
           pulled: events.length,
           applied: applyResult.applied,
+          appliedCollections: applyResult.appliedCollections,
           skippedConflicts: applyResult.skippedConflicts,
           conflicts: applyResult.conflicts,
           cursor: snapshotCursor,
@@ -480,7 +513,8 @@ class SyncService {
       cursor = next;
     }
 
-    await state.setCursor(accountId, snapshotCursor);
+    // An upgrade scan must not skip unrelated incremental changes.
+    if (!chatOnly) await state.setCursor(accountId, snapshotCursor);
     return result;
   }
 

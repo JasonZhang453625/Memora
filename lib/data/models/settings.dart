@@ -111,9 +111,9 @@ class AppSettings {
   String localDisplayName;
 
   AppSettings({
-    this.fontSize = 14.0,
+    this.fontSize = 12.0,
     this.webZoomPercent = 100,
-    this.themeModeIndex = 1,
+    this.themeModeIndex = 0,
     this.clipboardDetectionEnabled = true,
     this.hostedAiModel = defaultHostedTextModel,
     this.hostedChatModel = defaultHostedTextModel,
@@ -339,16 +339,17 @@ class AppSettings {
 
   /// Serializes cross-device configuration for account sync.
   Map<String, dynamic> toSyncJson() {
-    return {'schemaVersion': 2, ...toJson()};
+    // Automatic uploads require a separate choice on each device.
+    return {'schemaVersion': 2, ...toJson()}..remove('cloudSyncEnabled');
   }
 
   /// Parses settings JSON while safely ignoring legacy BYOK fields from older
   /// backups or sync payloads.
   factory AppSettings.fromJson(Map<String, dynamic> json) {
     return AppSettings(
-      fontSize: (json['fontSize'] as num?)?.toDouble() ?? 14.0,
+      fontSize: (json['fontSize'] as num?)?.toDouble() ?? 12.0,
       webZoomPercent: (json['webZoomPercent'] as num?)?.toInt() ?? 100,
-      themeModeIndex: (json['themeModeIndex'] as num?)?.toInt() ?? 1,
+      themeModeIndex: (json['themeModeIndex'] as num?)?.toInt() ?? 0,
       clipboardDetectionEnabled: json['clipboardDetectionEnabled'] is bool
           ? json['clipboardDetectionEnabled'] as bool
           : true,
@@ -424,9 +425,9 @@ class AppSettingsAdapter extends TypeAdapter<AppSettings> {
       fields[reader.readByte()] = reader.read();
     }
     return AppSettings(
-        fontSize: (fields[0] as num?)?.toDouble() ?? 14.0,
+        fontSize: (fields[0] as num?)?.toDouble() ?? 12.0,
         webZoomPercent: (fields[1] as num?)?.toInt() ?? 100,
-        themeModeIndex: (fields[2] as num?)?.toInt() ?? 1,
+        themeModeIndex: (fields[2] as num?)?.toInt() ?? 0,
         sourcePlatformOrder: (fields[3] as List?)?.cast<String>(),
         hiddenSourcePlatforms: (fields[4] as List?)?.cast<String>(),
         clipboardDetectionEnabled: (fields[5] as bool?) ?? true,

@@ -1,10 +1,11 @@
+import '../../data/services/account_vault.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:hive_flutter/hive_flutter.dart';
 
 import '../../data/models/filter_group.dart';
 import '../../data/models/folder.dart';
 import '../../data/models/settings.dart';
 import '../../data/services/auth_service.dart';
+import '../../data/services/chat_sync.dart';
 import '../../data/services/sync_apply_service.dart';
 import '../../data/services/sync_conflict_service.dart';
 import '../../data/services/sync_conflict_resolver.dart';
@@ -17,6 +18,7 @@ import '../../data/services/sync_shadow_service.dart';
 import '../../data/services/sync_state_service.dart';
 import 'article_providers.dart';
 import 'auth_provider.dart';
+import 'chat_providers.dart';
 import 'filter_providers.dart';
 import 'folder_providers.dart';
 import 'settings_providers.dart';
@@ -76,7 +78,17 @@ final _syncCoordinatorProvider = Provider<_SyncCoordinator>((ref) {
 });
 
 final syncNowProvider = FutureProvider.autoDispose<SyncResult?>((ref) async {
-  final session = ref.watch(currentSessionProvider);
+  // Manual and automatic callers read the future without subscribing.
+  final keepAlive = ref.keepAlive();
+  try {
+    return await _syncNow(ref);
+  } finally {
+    keepAlive.close();
+  }
+});
+
+Future<SyncResult?> _syncNow(Ref ref) async {
+  final session = ref.read(currentSessionProvider);
   if (session == null) return null;
   final coordinator = ref.watch(_syncCoordinatorProvider);
 
@@ -93,15 +105,31 @@ final syncNowProvider = FutureProvider.autoDispose<SyncResult?>((ref) async {
     if (refreshed == null) rethrow;
     result = await run(refreshed);
   }
-  if (result.applied > 0) {
-    ref.invalidate(articleRepositoryProvider);
-    ref.invalidate(articlesProvider);
-    ref.invalidate(foldersProvider);
-    ref.invalidate(filterGroupsProvider);
-    ref.invalidate(settingsProvider);
+  final changed = result.appliedCollections;
+  if (changed.isNotEmpty) {
+    // Hive already contains the changes. Preserve the notifier used by
+    // in-flight processing and its serialized local writes.
+    if (changed.contains(SyncCollections.articles) &&
+        ref.exists(articlesProvider)) {
+      ref.read(articlesProvider.notifier).refresh();
+    }
+    if ((changed.contains(SyncCollections.chatThreads) ||
+            changed.contains(SyncCollections.chatMessages)) &&
+        ref.exists(chatSessionsProvider)) {
+      await ref.read(chatSessionsProvider.notifier).refreshAfterSync();
+    }
+    if (changed.contains(SyncCollections.folders)) {
+      ref.invalidate(foldersProvider);
+    }
+    if (changed.contains(SyncCollections.filterGroups)) {
+      ref.invalidate(filterGroupsProvider);
+    }
+    if (changed.contains(SyncCollections.appSettings)) {
+      ref.invalidate(settingsProvider);
+    }
   }
   return result;
-});
+}
 
 final syncOutboxCountProvider = StreamProvider<int>((ref) async* {
   final accountId = ref.watch(currentSessionProvider)?.user.id;
@@ -109,7 +137,10 @@ final syncOutboxCountProvider = StreamProvider<int>((ref) async* {
     yield 0;
     return;
   }
-  yield* ref.watch(syncOutboxProvider).watchCount(accountId: accountId);
+  yield* ref
+      .watch(syncOutboxProvider)
+      .watchCount(accountId: accountId, readyOnly: true)
+      .distinct();
 });
 
 final syncConflictCountProvider = StreamProvider<int>((ref) async* {
@@ -149,18 +180,28 @@ Future<SyncResult> _runAccountSync(Ref ref, AuthSession session) async {
   final state = ref.read(syncStateProvider);
   final service = ref.read(syncServiceProvider);
   await state.ensureVaultOwner(accountId);
-  if (await state.isInitialized(
+  final initialized = await state.isInitialized(
     accountId,
     protocolVersion: SyncProtocol.protocolVersion,
-  )) {
+  );
+  if (initialized && await state.chatInitialized(accountId)) {
     return service.sync(session);
   }
 
   // Bootstrap first so the server snapshot becomes the three-way merge base.
   // Local records are then enqueued as mutations; equal IDs are either merged
   // safely or surfaced in the conflict inbox instead of being overwritten.
-  final bootstrap = await service.bootstrapAndApply(session);
-  await _enqueueLocalSnapshot(ref, accountId, includeSettings: true);
+  final bootstrap = await service.bootstrapAndApply(
+    session,
+    chatOnly: initialized,
+  );
+  if (!initialized) {
+    await _enqueueLocalSnapshot(ref, accountId, includeSettings: true);
+  }
+  if (service.chatSupported) {
+    await _enqueueChatHistory(ref, accountId);
+    await state.markChatInitialized(accountId);
+  }
   final incremental = await service.sync(session);
   await state.setInitialized(
     accountId,
@@ -170,11 +211,43 @@ Future<SyncResult> _runAccountSync(Ref ref, AuthSession session) async {
   return bootstrap.combine(incremental);
 }
 
+Future<void> _enqueueChatHistory(Ref ref, String accountId) async {
+  final chats = await ref.read(chatRepositoryProvider.future);
+  for (final thread in chats.getThreads()) {
+    final messages = chats.getMessages(thread.id);
+    // Never import either side of another account's hosted conversation.
+    if (messages.any(
+      (m) => m.aiRunOwnerUserId != null && m.aiRunOwnerUserId != accountId,
+    )) {
+      continue;
+    }
+    await _enqueueSnapshotMutation(
+      ref,
+      accountId: accountId,
+      collection: SyncCollections.chatThreads,
+      itemId: thread.id,
+      payload: ChatSync.threadData(thread),
+    );
+    for (final message in messages) {
+      final data = ChatSync.messageData(message);
+      if (data == null) continue;
+      await _enqueueSnapshotMutation(
+        ref,
+        accountId: accountId,
+        collection: SyncCollections.chatMessages,
+        itemId: message.id,
+        payload: data,
+      );
+    }
+  }
+}
+
 Future<void> _enqueueLocalSnapshot(
   Ref ref,
   String accountId, {
   required bool includeSettings,
 }) async {
+  final vault = AccountVault.current;
   await ref.read(hiveInitProvider.future);
   final repository = await ref.read(articleRepositoryProvider.future);
 
@@ -188,7 +261,7 @@ Future<void> _enqueueLocalSnapshot(
     );
   }
 
-  final folders = await Hive.openBox<Folder>('folders');
+  final folders = await vault.openBox<Folder>('folders');
   for (final folder in folders.values) {
     await _enqueueSnapshotMutation(
       ref,
@@ -199,7 +272,7 @@ Future<void> _enqueueLocalSnapshot(
     );
   }
 
-  final filterGroups = await Hive.openBox<FilterGroup>('filter_groups');
+  final filterGroups = await vault.openBox<FilterGroup>('filter_groups');
   for (final group in filterGroups.values) {
     await _enqueueSnapshotMutation(
       ref,
@@ -211,7 +284,7 @@ Future<void> _enqueueLocalSnapshot(
   }
 
   if (!includeSettings) return;
-  final settings = await Hive.openBox<AppSettings>('app_settings');
+  final settings = await vault.openBox<AppSettings>('app_settings');
   final current = settings.get('settings');
   if (current == null) return;
   await _enqueueSnapshotMutation(
@@ -242,7 +315,7 @@ Future<void> _enqueueSnapshotMutation(
   if (base != null && !base.deleted && changedPaths.isEmpty) return;
   await ref
       .read(syncOutboxProvider)
-      .enqueue(
+      .enqueueSnapshot(
         SyncOutboxRecord.create(
           accountId: accountId,
           collection: collection,

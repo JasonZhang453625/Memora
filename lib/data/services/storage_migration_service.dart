@@ -1,3 +1,4 @@
+import 'account_vault.dart';
 import 'package:hive/hive.dart';
 
 import '../models/memory_document.dart';
@@ -20,12 +21,15 @@ class StorageMigrationResult {
 /// A version is recorded only after all writes finish. If the app closes during
 /// migration, the next startup safely retries the remaining legacy records.
 class StorageMigrationService {
+  final AccountVault _vault;
+  StorageMigrationService({AccountVault? vault})
+    : _vault = vault ?? AccountVault.current;
   static const int currentVersion = 2;
   static const String stateBoxName = 'data_migrations';
   static const String _versionKey = 'article_storage_version';
 
   Future<StorageMigrationResult> migrate(Box<Article> articles) async {
-    final state = await Hive.openBox<dynamic>(stateBoxName);
+    final state = await _vault.openBox<dynamic>(stateBoxName);
     final storedVersion = state.get(_versionKey);
     final fromVersion = storedVersion is int ? storedVersion : 0;
     if (fromVersion >= currentVersion) {

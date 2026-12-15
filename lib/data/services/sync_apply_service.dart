@@ -1,6 +1,11 @@
+import 'account_vault.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
 import '../models/filter_group.dart';
+import '../models/chat_message_record.dart';
+import '../models/chat_thread.dart';
+import '../repositories/chat_repository.dart';
+import 'chat_sync.dart';
 import '../models/folder.dart';
 import '../models/passage.dart';
 import '../models/settings.dart';
@@ -14,6 +19,7 @@ import 'sync_shadow_service.dart';
 
 class SyncApplyResult {
   final int applied;
+  final Set<String> appliedCollections;
   final int skippedSelf;
   final int skippedConflicts;
   final int conflicts;
@@ -21,6 +27,7 @@ class SyncApplyResult {
 
   const SyncApplyResult({
     required this.applied,
+    this.appliedCollections = const {},
     required this.skippedSelf,
     required this.skippedConflicts,
     this.conflicts = 0,
@@ -29,6 +36,7 @@ class SyncApplyResult {
 }
 
 class SyncApplyService {
+  final _vault = AccountVault.current;
   static const String _foldersBoxName = 'folders';
   static const String _filterGroupsBoxName = 'filter_groups';
   static const String _settingsBoxName = 'app_settings';
@@ -51,9 +59,13 @@ class SyncApplyService {
     String? localDeviceId,
     String? accountId,
   }) async {
+    if (accountId != null && !_vault.permits(accountId)) {
+      throw const SyncApplyException('Account changed during sync.');
+    }
     await _ensureHive();
 
     var applied = 0;
+    final appliedCollections = <String>{};
     var skippedSelf = 0;
     var skippedConflicts = 0;
     var conflicts = 0;
@@ -116,6 +128,17 @@ class SyncApplyService {
         continue;
       }
 
+      // Push precedes pull. Older remote checkpoints must not overwrite
+      // an acknowledged local result whose own event is skipped above.
+      if (accountId != null && hasExplicitEntityRevision) {
+        final known = await shadow.get(
+          accountId: accountId,
+          collection: collection,
+          itemId: itemId,
+        );
+        if (known != null && entityRevision <= known.entityRevision) continue;
+      }
+
       final localRecords = await outbox.forEntity(
         accountId: accountId ?? '',
         collection: collection,
@@ -146,6 +169,7 @@ class SyncApplyService {
             localMutation: localMutation,
           );
           if (resolved) {
+            appliedCollections.add(collection);
             applied++;
           } else {
             skippedConflicts++;
@@ -188,11 +212,13 @@ class SyncApplyService {
         deleted: op == SyncOperation.delete.name,
         deviceId: deviceId,
       );
+      appliedCollections.add(collection);
       applied++;
     }
 
     return SyncApplyResult(
       applied: applied,
+      appliedCollections: appliedCollections,
       skippedSelf: skippedSelf,
       skippedConflicts: skippedConflicts,
       conflicts: conflicts,
@@ -391,6 +417,12 @@ class SyncApplyService {
     } catch (_) {
       // Hive may already be initialized by the app or a test harness.
     }
+    if (!Hive.isAdapterRegistered(ChatThread.typeId)) {
+      Hive.registerAdapter(ChatThreadAdapter());
+    }
+    if (!Hive.isAdapterRegistered(ChatMessageRecord.typeId)) {
+      Hive.registerAdapter(ChatMessageRecordAdapter());
+    }
     if (!Hive.isAdapterRegistered(Article.typeId)) {
       Hive.registerAdapter(ArticleAdapter());
     }
@@ -413,6 +445,8 @@ class SyncApplyService {
 
   bool _isSupportedCollection(String collection) {
     return collection == SyncCollections.articles ||
+        collection == SyncCollections.chatThreads ||
+        collection == SyncCollections.chatMessages ||
         collection == SyncCollections.folders ||
         collection == SyncCollections.filterGroups ||
         collection == SyncCollections.appSettings;
@@ -445,12 +479,32 @@ class SyncApplyService {
     Map<String, dynamic> payload,
   ) async {
     switch (collection) {
+      case SyncCollections.chatThreads:
+      case SyncCollections.chatMessages:
+        if (payload['id'] != itemId || payload['schemaVersion'] != 1) {
+          throw const SyncApplyException('Invalid chat sync identity.');
+        }
+        if (collection == SyncCollections.chatThreads) {
+          final threads = await _vault.openBox<ChatThread>(
+            HiveChatRepository.threadsBoxName,
+          );
+          await threads.put(itemId, ChatSync.readThread(payload));
+        } else {
+          // Bootstrap is ordered by last edit, so messages can precede their thread.
+          final messages = await _vault.openBox<ChatMessageRecord>(
+            HiveChatRepository.messagesBoxName,
+          );
+          final current = messages.get(itemId);
+          if (current?.status == ChatMessageStatus.sending) return;
+          await messages.put(itemId, ChatSync.readMessage(payload, current));
+        }
+        return;
       case SyncCollections.articles:
         final article = Article.fromJson(payload);
         if (article.id != itemId) {
           throw const SyncApplyException('Article sync item id mismatch.');
         }
-        final box = await Hive.openBox<Article>(HiveArticleRepository.boxName);
+        final box = await _vault.openBox<Article>(HiveArticleRepository.boxName);
         await box.put(article.id, article);
         return;
       case SyncCollections.folders:
@@ -458,7 +512,7 @@ class SyncApplyService {
         if (folder.id != itemId) {
           throw const SyncApplyException('Folder sync item id mismatch.');
         }
-        final box = await Hive.openBox<Folder>(_foldersBoxName);
+        final box = await _vault.openBox<Folder>(_foldersBoxName);
         await box.put(folder.id, folder);
         return;
       case SyncCollections.filterGroups:
@@ -466,12 +520,14 @@ class SyncApplyService {
         if (group.id != itemId) {
           throw const SyncApplyException('Filter group sync item id mismatch.');
         }
-        final box = await Hive.openBox<FilterGroup>(_filterGroupsBoxName);
+        final box = await _vault.openBox<FilterGroup>(_filterGroupsBoxName);
         await box.put(group.id, group);
         return;
       case SyncCollections.appSettings:
-        final incoming = AppSettings.fromJson(payload);
-        final box = await Hive.openBox<AppSettings>(_settingsBoxName);
+        final box = await _vault.openBox<AppSettings>(_settingsBoxName);
+        final incoming = AppSettings.fromJson(payload).copyWith(
+          cloudSyncEnabled: box.get(_settingsKey)?.cloudSyncEnabled ?? false,
+        );
         await box.put(_settingsKey, incoming);
         return;
       default:
@@ -481,20 +537,37 @@ class SyncApplyService {
 
   Future<void> _applyDelete(String collection, String itemId) async {
     switch (collection) {
+      case SyncCollections.chatThreads:
+      case SyncCollections.chatMessages:
+        // Use the existing cleanup journal without echoing remote deletes.
+        if (collection == SyncCollections.chatMessages) {
+          final messages = await _vault.openBox<ChatMessageRecord>(
+            HiveChatRepository.messagesBoxName,
+          );
+          if (!messages.containsKey(itemId)) return;
+        }
+        final chats = HiveChatRepository(vault: _vault);
+        await chats.init();
+        if (collection == SyncCollections.chatThreads) {
+          await chats.deleteThread(itemId);
+        } else {
+          await chats.deleteMessage(itemId);
+        }
+        return;
       case SyncCollections.articles:
-        final articles = await Hive.openBox<Article>(
+        final articles = await _vault.openBox<Article>(
           HiveArticleRepository.boxName,
         );
         await articles.delete(itemId);
-        final index = await Hive.openBox<IndexRecord>(_vectorIndexBoxName);
+        final index = await _vault.openBox<IndexRecord>(_vectorIndexBoxName);
         await index.delete(itemId);
         return;
       case SyncCollections.folders:
-        final box = await Hive.openBox<Folder>(_foldersBoxName);
+        final box = await _vault.openBox<Folder>(_foldersBoxName);
         await box.delete(itemId);
         return;
       case SyncCollections.filterGroups:
-        final box = await Hive.openBox<FilterGroup>(_filterGroupsBoxName);
+        final box = await _vault.openBox<FilterGroup>(_filterGroupsBoxName);
         await box.delete(itemId);
         return;
       case SyncCollections.appSettings:

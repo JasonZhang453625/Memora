@@ -1,3 +1,4 @@
+import '../../data/services/account_vault.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import '../../data/models/folder.dart';
@@ -11,6 +12,7 @@ final foldersProvider =
     });
 
 class FoldersNotifier extends StateNotifier<AsyncValue<List<Folder>>> {
+  final _vault = AccountVault.current;
   final Ref _ref;
   static const String _boxName = 'folders';
 
@@ -22,7 +24,7 @@ class FoldersNotifier extends StateNotifier<AsyncValue<List<Folder>>> {
 
   Future<Box<Folder>> _openBox() async {
     await _ref.read(hiveInitProvider.future);
-    return Hive.openBox<Folder>(_boxName);
+    return _vault.openBox<Folder>(_boxName);
   }
 
   Future<void> _load() async {

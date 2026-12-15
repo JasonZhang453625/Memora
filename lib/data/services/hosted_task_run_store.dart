@@ -1,3 +1,4 @@
+import 'account_vault.dart';
 import 'dart:async';
 
 import 'package:hive/hive.dart';
@@ -170,6 +171,7 @@ abstract interface class HostedTaskRunStore {
 /// input SHA-256 is enough to decide whether an ambiguous create can be safely
 /// replayed with the same idempotency key.
 class HiveHostedTaskRunStore implements HostedTaskRunStore {
+  final _vault = AccountVault.current;
   static const String boxName = 'hosted_pi_task_runs_v1';
 
   final Future<void>? _initialization;
@@ -188,7 +190,7 @@ class HiveHostedTaskRunStore implements HostedTaskRunStore {
     final future = (() async {
       try {
         await _initialization;
-        final box = await Hive.openBox<Map>(boxName);
+        final box = await _vault.openBox<Map>(boxName);
         _box = box;
         _opening = null;
         return box;

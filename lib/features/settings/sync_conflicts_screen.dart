@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/services/sync_conflict_service.dart';
 import '../../shared/providers/article_providers.dart';
+import '../../shared/providers/chat_providers.dart';
 import '../../shared/providers/filter_providers.dart';
 import '../../shared/providers/folder_providers.dart';
 import '../../shared/providers/settings_providers.dart';
@@ -43,6 +44,10 @@ class SyncConflictsScreen extends ConsumerWidget {
     ref.invalidate(syncConflictsProvider);
     ref.invalidate(syncConflictCountProvider);
     switch (conflict.collection) {
+      case 'chat_threads':
+      case 'chat_messages':
+        ref.read(chatSessionsProvider.notifier).refreshAfterSync();
+        return;
       case 'articles':
         ref.invalidate(articlesProvider);
         ref.invalidate(articleRepositoryProvider);

@@ -14,6 +14,7 @@ import 'package:memora/data/models/settings.dart';
 import 'package:memora/data/models/source_platform.dart';
 import 'package:memora/data/repositories/passage_repository.dart';
 import 'package:memora/data/services/attachment_store.dart';
+import 'package:memora/data/services/auth_service.dart';
 import 'package:memora/data/services/backup_data.dart';
 import 'package:memora/data/services/embedding_service.dart';
 import 'package:memora/data/services/hosted_ai_service.dart';
@@ -28,15 +29,24 @@ import 'package:memora/data/services/processing_pipeline.dart';
 import 'package:memora/data/services/processing_queue.dart';
 import 'package:memora/data/services/retrieval_service.dart';
 import 'package:memora/data/services/sync_outbox_service.dart';
+import 'package:memora/shared/providers/auth_provider.dart';
 import 'package:memora/shared/providers/passage_providers.dart';
+import 'package:memora/shared/providers/pipeline_provider.dart';
 import 'package:memora/shared/providers/settings_providers.dart';
 import 'package:memora/shared/providers/sync_providers.dart';
 import 'package:memora/shared/utils/url_helpers.dart';
+
+class _LocalAuth extends AuthService {
+  @override
+  Future<AuthSession?> loadSession() async => null;
+}
 
 class _PausedHostedTaskGateway implements HostedTaskGateway {
   final start = Completer<void>();
   int classificationCalls = 0;
   final finish = Completer<void>();
+  final filingStarted = Completer<void>();
+  Completer<void>? pauseFiling;
 
   @override
   Future<HostedTaskRunResult> run({
@@ -86,6 +96,8 @@ class _PausedHostedTaskGateway implements HostedTaskGateway {
         );
       case HostedTaskProfile.memoryFolder:
         classificationCalls++;
+        if (!filingStarted.isCompleted) filingStarted.complete();
+        await pauseFiling?.future;
         return HostedTaskRunResult(
           runId: 'run-folder',
           profile: profile,
@@ -142,6 +154,7 @@ void main() {
     Hive.registerAdapter(ArticleAdapter());
     Hive.registerAdapter(SourcePlatformAdapter());
     Hive.registerAdapter(FolderAdapter());
+    Hive.registerAdapter(AppSettingsAdapter());
   });
   setUp(() async {
     tmp = await Directory.systemTemp.createTemp('memora-lifecycle-');
@@ -189,6 +202,34 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
   });
+  test(
+    'sync only claims the final classified memory with concurrent edits',
+    () async {
+      final a = sample('delayed');
+      ai.pauseFiling = Completer<void>();
+      await articles.add(a);
+      expect(await outbox.claimPending(accountId: 'offline'), isEmpty);
+      final job = pipeline.processFile(a, 'sample body');
+      await ai.start.future;
+      await articles.update(repo.getById(a.id)!.copyWith(notes: 'my edit'));
+      expect(await outbox.claimPending(accountId: 'offline'), isEmpty);
+      ai.finish.complete();
+      await ai.filingStarted.future;
+      expect(repo.getById(a.id)!.hasSummary, isTrue);
+      expect(await outbox.claimPending(accountId: 'offline'), isEmpty);
+      expect((await mutations(a.id)).single.attempts, 0);
+      ai.pauseFiling!.complete();
+      await job;
+      final event = (await outbox.claimPending(accountId: 'offline')).single;
+      final sent = Article.fromJson(event.payload!);
+      expect(sent.processingStatus, ProcessingStatus.completed);
+      expect(sent.hasSummary, isTrue);
+      expect(sent.notes, 'my edit');
+      expect(sent.folderId, 'automatic');
+      expect(sent.tags, contains('generated'));
+    },
+  );
+
   test('deletion during AI processing remains durable after refresh', () async {
     final a = sample('race-delete');
     await articles.add(a);
@@ -200,6 +241,7 @@ void main() {
     ai.finish.complete();
     await processing;
     expect(ai.classificationCalls, 0);
+    expect(c.read(summaryReadyProvider), isNull);
     expect(c.read(articlesProvider).requireValue, isEmpty);
     expect(repo.getById(a.id), isNull);
     expect((await mutations(a.id)).single.operation, SyncOperation.delete);
@@ -207,6 +249,127 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(c.read(articlesProvider).requireValue, isEmpty);
   });
+  test(
+    'publish once when the summary first becomes readable, before classification finishes',
+    () async {
+      final a = sample('receipt');
+      final steps = <ProcessingStage?>[];
+      c.listen(summaryReadyProvider, (_, next) {
+        if (next == null) return;
+        final saved = repo.getById(next.articleId)!;
+        expect(saved.hasPublishedMemory, isTrue);
+        expect(saved.hasSummary, isTrue);
+        steps.add(saved.processingStage);
+      });
+      await articles.add(a);
+      final job = pipeline.processFile(a, 'sample body');
+      await ai.start.future;
+      expect(steps, isEmpty);
+      ai.finish.complete();
+      await job;
+      expect(steps, [ProcessingStage.tags]);
+      final completed = repo.getById(a.id)!;
+      expect(completed.processingStatus, ProcessingStatus.completed);
+      await articles.saveQueueState(
+        completed.copyWith(
+          processingStatus: ProcessingStatus.pending,
+          processingStage: ProcessingStage.folderSuggestion,
+        ),
+      );
+      await pipeline.resume(repo.getById(a.id)!);
+      articles.refresh();
+      await Future<void>.delayed(Duration.zero);
+      expect(steps, [ProcessingStage.tags]);
+      await articles.saveQueueState(
+        completed.copyWith(
+          processingStatus: ProcessingStatus.pending,
+          regenerateMemory: true,
+        ),
+      );
+      await pipeline.processFile(repo.getById(a.id)!, 'replacement body');
+      expect(steps, [ProcessingStage.tags, ProcessingStage.tags]);
+    },
+  );
+
+  test(
+    'auto-filing persists the chosen folder in Hive and the sync outbox',
+    () async {
+      final folders = c.read(foldersProvider.notifier);
+      await folders.add(Folder(id: 'automatic', name: 'Reading'));
+      final a = sample('automatic-folder').copyWith(suggestedFolderId: 'stale');
+      await articles.add(a);
+      ai.finish.complete();
+      await pipeline.processFile(a, 'article body');
+      final saved = repo.getById(a.id)!;
+      expect(saved.folderId, 'automatic');
+      expect(saved.suggestedFolderId, isNull);
+      expect(ai.classificationCalls, 1);
+      expect(
+        (await mutations(a.id)).single.payload!['userState']['folderId'],
+        'automatic',
+      );
+      articles.refresh();
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        c.read(articlesProvider).requireValue.single.folderId,
+        'automatic',
+      );
+      await folders.delete('automatic');
+      expect(repo.getById(a.id)!.folderId, isNull);
+      expect(
+        (await mutations(a.id)).single.payload!['userState']['folderId'],
+        isNull,
+      );
+    },
+  );
+  test('cold queue waits for the folder list before classifying', () async {
+    final box = await Hive.openBox<Folder>('folders');
+    await box.put('automatic', Folder(id: 'automatic', name: 'Reading'));
+    await box.close();
+    final a = sample('cold-auto').copyWith(
+      url: '',
+      source: SourcePlatform.local,
+      originalText: 'Source snapshot',
+    );
+    await articles.add(a);
+    final gate = Completer<void>();
+    final cold = ProviderContainer(
+      overrides: [
+        hiveInitProvider.overrideWith((_) => gate.future),
+        articleRepositoryProvider.overrideWith((_) async => repo),
+        authServiceProvider.overrideWith((_) => _LocalAuth()),
+        summaryAiGatewayProvider.overrideWithValue(hostedAi),
+        processingPipelineProvider.overrideWith((ref) {
+          final p = ProcessingPipeline(
+            articles: ref.read(articlesProvider.notifier),
+            getSettings: () => AppSettings(),
+            getFolders: () => ref.read(foldersProvider).valueOrNull ?? const [],
+            aiGateway: hostedAi,
+          );
+          ref.onDispose(p.dispose);
+          return p;
+        }),
+      ],
+    );
+    try {
+      final queue = cold.read(processingQueueProvider);
+      await cold.read(articleRepositoryProvider.future);
+      await Future<void>.delayed(Duration.zero);
+      expect(cold.read(foldersProvider).isLoading, isTrue);
+      expect(ai.start.isCompleted, isFalse);
+      gate.complete();
+      ai.finish.complete();
+      await queue.whenIdle;
+      final saved = repo.getById(a.id)!;
+      expect(saved.hasSummary, isTrue);
+      expect(saved.folderId, 'automatic');
+      expect(saved.suggestedFolderId, isNull);
+      expect(ai.classificationCalls, 1);
+    } finally {
+      cold.dispose();
+    }
+  });
+
   test('manual edits survive delayed AI results', () async {
     final a = sample('race-edit').copyWith(notes: 'first', tags: ['remove-me']);
     await articles.add(a);
@@ -346,6 +509,26 @@ void main() {
       expect(restored.attachments.last.mimeType, 'application/pdf');
     },
   );
+  test('long display names survive storage prefixes and re-opening', () async {
+    final source = await File('${tmp.path}/source.txt').writeAsString('正文');
+    final name = '${'海' * 83}.txt';
+    final note = await NoteImporter().prepare(
+      link: '',
+      text: '',
+      title: '',
+      customTitle: false,
+      tags: [],
+      documents: [(name: name, path: source.path)],
+    );
+    await articles.add(note);
+    final restored = Article.fromJson(
+      (await mutations(note.id)).single.payload!,
+    );
+    expect(restored.attachments.single.originalFileName, name);
+    expect(restored.localFilePath, endsWith('.txt'));
+    expect(restored.localFilePath, isNot(contains(name)));
+    expect(await LocalFileImporter().reExtract(restored), '正文');
+  });
   test(
     'a Markdown note derives its title and preserves code for summarization',
     () async {
@@ -413,7 +596,8 @@ void main() {
       final stored = repo.getById(a.id)!;
       expect(stored.tags, ['my-tag', 'generated']);
       expect(stored.folderId, 'manual');
-      expect(stored.suggestedFolderId, 'automatic');
+      expect(stored.suggestedFolderId, isNull);
+      expect(ai.classificationCalls, 0);
       p.dispose();
     },
   );

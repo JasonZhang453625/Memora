@@ -1,17 +1,19 @@
+import '../services/account_vault.dart';
 import 'package:hive/hive.dart';
 import '../models/passage.dart';
 import '../services/storage_migration_service.dart';
 import 'article_repository.dart';
 
 class HiveArticleRepository implements ArticleRepository {
+  final _vault = AccountVault.current;
   static const String boxName = 'passages';
   late Box<Article> _box;
 
   @override
   Future<void> init() async {
-    _box = await Hive.openBox<Article>(boxName);
+    _box = await _vault.openBox<Article>(boxName);
     try {
-      await StorageMigrationService().migrate(_box);
+      await StorageMigrationService(vault: _vault).migrate(_box);
     } catch (_) {
       // Migration is best-effort. Legacy summary remains readable, and the
       // migration will be retried on a later startup because no version was

@@ -9,13 +9,20 @@ import '../../data/models/chat_attachment.dart';
 import '../../data/models/chat_thread.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../data/services/hosted_agent_service.dart';
+import '../../data/services/chat_sync.dart';
+import 'sync_providers.dart';
 import 'attachment_providers.dart';
 import 'article_providers.dart';
 import 'auth_provider.dart';
 
 final chatRepositoryProvider = FutureProvider<ChatRepository>((ref) async {
   await ref.watch(hiveInitProvider.future);
-  final repository = HiveChatRepository();
+  final repository = HiveChatRepository(
+    sync: ChatSync(
+      ref.read(syncMutationProvider),
+      () => readInitializedSyncAccountId(ref),
+    ),
+  );
   await repository.init();
   return repository;
 });
@@ -1373,6 +1380,29 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
       // The visible state already contains the in-memory recovery. A future
       // select/load retries the best-effort persistence.
     }
+  }
+
+  Future<void> refreshAfterSync() async {
+    await _ensureLoaded();
+    if (!mounted) return;
+    final threads = _repo.getThreads();
+    final previous = _current.activeThreadId;
+    final active = previous != null && _repo.getThread(previous) == null
+        ? threads.firstOrNull?.id
+        : previous;
+    if (active != previous) _navigationRevision++;
+    state = AsyncValue.data(
+      ChatSessionState(
+        threads: List.unmodifiable(threads),
+        activeThreadId: active,
+        messages: active == null
+            ? const []
+            : List.unmodifiable(
+                _recoverMessagesInMemory(_repo.getMessages(active)),
+              ),
+      ),
+    );
+    unawaited(_cleanupPendingThreadDeletions(_repo));
   }
 
   Future<void> _ensureLoaded() async {

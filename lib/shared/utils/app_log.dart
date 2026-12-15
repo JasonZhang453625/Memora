@@ -6,6 +6,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
+import '../../data/services/account_vault.dart';
 
 /// Lightweight app-wide diagnostics log.
 ///
@@ -42,7 +43,7 @@ class AppLog {
       final base = directory ?? await getApplicationSupportDirectory();
       final logDir = directory != null
           ? base
-          : Directory('${base.path}${Platform.pathSeparator}logs');
+          : Directory('${base.path}${Platform.pathSeparator}${AccountVault.current.name("logs")}');
       await logDir.create(recursive: true);
       final file = File('${logDir.path}${Platform.pathSeparator}app.log');
       var size = await file.exists() ? await file.length() : 0;
@@ -123,7 +124,9 @@ class AppLog {
   }
 
   @visibleForTesting
-  static Future<void> resetForTest() async {
+  static Future<void> resetForTest() => closeVault();
+
+  static Future<void> closeVault() async {
     await _writeChain;
     _recent.clear();
     _file = null;

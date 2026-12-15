@@ -13,14 +13,20 @@ final authControllerProvider =
 
 class AuthController extends StateNotifier<AsyncValue<AuthSession?>> {
   final AuthService _auth;
+  final Future<void> Function(AuthSession? session)? _switchVault;
   final Completer<void> _initialLoad = Completer<void>();
   Future<AuthSession?>? _refreshInFlight;
   String? _refreshTokenInFlight;
   int? _refreshGenerationInFlight;
   int _sessionGeneration = 0;
 
-  AuthController(this._auth) : super(const AsyncValue.loading()) {
-    _load();
+  AuthController(
+    this._auth, {
+    Future<void> Function(AuthSession? session)? switchVault,
+    AuthSession? initialSession,
+  }) : _switchVault = switchVault,
+       super(const AsyncValue.loading()) {
+    _load(initialSession);
   }
 
   /// Completes after the persisted session has been loaded and validated.
@@ -28,10 +34,12 @@ class AuthController extends StateNotifier<AsyncValue<AuthSession?>> {
   /// the first refresh after an app update.
   Future<void> get initialLoad => _initialLoad.future;
 
-  Future<void> _load() async {
+  Future<void> _load(AuthSession? initialSession) async {
     final generation = _sessionGeneration;
     try {
-      final session = await _auth.loadSession();
+      final session = _switchVault == null
+          ? await _auth.loadSession()
+          : initialSession;
       if (!mounted || generation != _sessionGeneration) return;
       if (session == null) {
         state = const AsyncValue.data(null);
@@ -56,7 +64,13 @@ class AuthController extends StateNotifier<AsyncValue<AuthSession?>> {
     try {
       final session = await _auth.verifyOtp(email, token);
       if (mounted && generation == _sessionGeneration) {
-        state = AsyncValue.data(session);
+        // Never publish the new credentials to the old container, even for
+        // a single frame. Its queue and tool requests own the previous data.
+        if (_switchVault != null) {
+          await _switchVault(session);
+        } else {
+          state = AsyncValue.data(session);
+        }
       }
     } catch (e, st) {
       if (mounted && generation == _sessionGeneration) {
@@ -71,6 +85,7 @@ class AuthController extends StateNotifier<AsyncValue<AuthSession?>> {
     _beginSessionChange();
     state = const AsyncValue.data(null);
     await _auth.signOut(session);
+    if (mounted) await _switchVault?.call(null);
   }
 
   /// Updates the signed-in user's account display name on the backend.
@@ -209,6 +224,7 @@ class AuthController extends StateNotifier<AsyncValue<AuthSession?>> {
     _beginSessionChange();
     state = const AsyncValue.data(null);
     await _auth.clearLocalSession();
+    if (mounted) await _switchVault?.call(null);
   }
 }
 

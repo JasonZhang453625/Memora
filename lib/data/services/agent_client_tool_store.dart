@@ -1,3 +1,4 @@
+import 'account_vault.dart';
 import 'dart:convert';
 import 'dart:math';
 
@@ -116,6 +117,7 @@ const Object _notSet = Object();
 /// records never enter backup/sync or UI history, and are always checked
 /// against account + device + run before use.
 class AgentClientToolStore {
+  final _vault = AccountVault.current;
   static const String articleRefsBoxName = 'agent_article_refs_v1';
   static const String receiptsBoxName = 'agent_client_tool_receipts_v1';
   static const Duration defaultTtl = Duration(days: 7);
@@ -131,8 +133,8 @@ class AgentClientToolStore {
       _now = now ?? DateTime.now;
 
   Future<void> init() async {
-    _articleRefs ??= await Hive.openBox<Map>(articleRefsBoxName);
-    _receipts ??= await Hive.openBox<Map>(receiptsBoxName);
+    _articleRefs ??= await _vault.openBox<Map>(articleRefsBoxName);
+    _receipts ??= await _vault.openBox<Map>(receiptsBoxName);
     await cleanupExpired();
   }
 

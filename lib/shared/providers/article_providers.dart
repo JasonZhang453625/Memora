@@ -1,3 +1,4 @@
+import '../../data/services/account_vault.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import '../../data/services/user_guide_store.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -30,8 +31,8 @@ final hiveInitProvider = FutureProvider<void>((ref) async {
   // Check before settings/repository providers create their boxes.
   await UserGuideStore.initialize(
     isNewInstall:
-        !await Hive.boxExists('app_settings') &&
-        !await Hive.boxExists(HiveArticleRepository.boxName),
+        !await AccountVault.current.boxExists('app_settings') &&
+        !await AccountVault.current.boxExists(HiveArticleRepository.boxName),
   );
   if (!Hive.isAdapterRegistered(Article.typeId)) {
     Hive.registerAdapter(ArticleAdapter());
@@ -73,6 +74,16 @@ final articlesProvider =
       return ArticlesNotifier(ref);
     });
 
+/// One event per local publication. No content is retained or replayed from
+/// Hive/sync, and a folder-only retry cannot re-announce an existing summary.
+class SummaryReady {
+  SummaryReady(this.articleId, this.createdAt);
+  final String articleId;
+  final DateTime createdAt;
+}
+
+final summaryReadyProvider = StateProvider<SummaryReady?>((ref) => null);
+
 /// A null version means the original record no longer exists.
 class NoteTextConflict implements Exception {
   const NoteTextConflict(this.latest);
@@ -85,6 +96,7 @@ class NoteTextQueueFailure implements Exception {
 }
 
 class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
+  final _attachments = AttachmentStore();
   final Ref _ref;
   List<Article> _cached = [];
   Future<void> _writes = Future.value();
@@ -386,9 +398,9 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
   /// Progress writes never replace a user edit or recreate a deleted entry.
   /// Keep a successful summary as a recovery checkpoint on first generation.
   /// For regeneration the previous memory remains authoritative until success.
-  Future<Article?> saveProgress(Article next, {Article? started}) => _change(
-    next.id,
-    (current) {
+  Future<Article?> saveProgress(Article next, {Article? started}) async {
+    var publishing = false;
+    final saved = await _change(next.id, (current) {
       if (current.url != next.url ||
           current.createdAt.millisecondsSinceEpoch !=
               next.createdAt.millisecondsSinceEpoch ||
@@ -415,7 +427,11 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
               : current.summary,
         );
       }
-      final assignedFolder = current.folderId == started.folderId
+      publishing = current.regenerateMemory || !current.hasSummary;
+      // Auto-filing can fill an empty slot only. In particular a manual move
+      // (or removal) while the hosted task is running wins at commit time.
+      final assignedFolder =
+          current.folderId == null && started.folderId == null
           ? next.folderId
           : current.folderId;
       return next.copyWith(
@@ -435,8 +451,19 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
             : current.summaryFeedback,
         regenerateMemory: false,
       );
-    },
-  );
+    });
+    if (mounted &&
+        publishing &&
+        saved != null &&
+        saved.hasSummary &&
+        saved.hasPublishedMemory) {
+      _ref.read(summaryReadyProvider.notifier).state = SummaryReady(
+        saved.id,
+        saved.createdAt,
+      );
+    }
+    return saved;
+  }
 
   Future<void> putCurrentIndex(IndexService index, IndexRecord record) =>
       _write(() async {
@@ -516,7 +543,7 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
   Future<void> delete(String id) => _write(() async {
     final repo = await _ref.read(articleRepositoryProvider.future);
     await repo.delete(id);
-    await AttachmentStore().deleteForArticle(id);
+    await _attachments.deleteForArticle(id);
     await _ref
         .read(syncMutationProvider)
         .delete(
@@ -619,6 +646,7 @@ final homeHeaderVisibilityProvider =
     });
 
 class HomeHeaderVisibilityNotifier extends StateNotifier<AsyncValue<bool>> {
+  final _vault = AccountVault.current;
   static const String _boxName = 'ui_preferences';
   static const String _key = 'show_home_header';
 
@@ -631,13 +659,13 @@ class HomeHeaderVisibilityNotifier extends StateNotifier<AsyncValue<bool>> {
 
   Future<void> _load() async {
     await _ref.read(hiveInitProvider.future);
-    _box ??= await Hive.openBox(_boxName);
+    _box ??= await _vault.openBox(_boxName);
     final isVisible = _box!.get(_key, defaultValue: true) as bool;
     state = AsyncValue.data(isVisible);
   }
 
   Future<void> dismiss() async {
-    _box ??= await Hive.openBox(_boxName);
+    _box ??= await _vault.openBox(_boxName);
     await _box!.put(_key, false);
     state = const AsyncValue.data(false);
   }

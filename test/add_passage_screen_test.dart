@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,6 +11,30 @@ import 'package:memora/features/add_passage/add_passage_screen.dart';
 import 'package:memora/shared/providers/passage_providers.dart';
 import 'package:memora/shared/providers/settings_providers.dart';
 import 'package:memora/shared/widgets/glass_surface.dart';
+
+class _Picker extends FilePicker {
+  List<PlatformFile>? selection;
+  bool fail = false;
+
+  @override
+  Future<FilePickerResult?> pickFiles({
+    String? dialogTitle,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileLoading,
+    bool allowCompression = true,
+    int compressionQuality = 30,
+    bool allowMultiple = false,
+    bool withData = false,
+    bool withReadStream = false,
+    bool lockParentWindow = false,
+    bool readSequential = false,
+  }) async {
+    if (fail) throw PlatformException(code: 'unavailable');
+    return selection == null ? null : FilePickerResult(selection!);
+  }
+}
 
 class _EmptyFolders extends FoldersNotifier {
   _EmptyFolders(super.ref) {
@@ -31,7 +56,11 @@ class _Recorder extends ArticlesNotifier {
 }
 
 void main() {
-  Future<_Recorder> open(WidgetTester tester, {double width = 390}) async {
+  Future<_Recorder> open(
+    WidgetTester tester, {
+    double width = 390,
+    bool dark = false,
+  }) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = Size(width, width < 360 ? 640 : 866);
     addTearDown(tester.view.reset);
@@ -48,7 +77,7 @@ void main() {
           articlesProvider.overrideWith((ref) => recorder = _Recorder(ref)),
         ],
         child: MaterialApp(
-          theme: AppTheme.lightTheme,
+          theme: dark ? AppTheme.darkTheme : AppTheme.lightTheme,
           home: Consumer(
             builder: (context, ref, _) {
               ref.watch(articlesProvider);
@@ -60,6 +89,110 @@ void main() {
     );
     return recorder;
   }
+
+  testWidgets('mixed attachments stay in the composer on compact screens', (
+    tester,
+  ) async {
+    final picker = _Picker();
+    FilePicker.platform = picker;
+    await open(tester, width: 320);
+    final note = find.byType(TextField).last;
+    await tester.enterText(note, '保留正文');
+    final linkTop = tester.getTopLeft(find.byType(TextField).first);
+    final save = tester.getCenter(find.text('保存记忆'));
+    final photo = PlatformFile(path: 'a.PNG', name: 'a.PNG', size: 42);
+    picker.selection = [
+      photo,
+      photo,
+      PlatformFile(name: 'bad.heic', path: 'bad.heic', size: 20),
+    ];
+    await tester.tap(find.byTooltip('选择图片'));
+    await tester.pumpAndSettle();
+    expect(find.text('图片 1/9'), findsOneWidget);
+    expect(find.text('AI 自动总结链接和附件。'), findsOneWidget);
+    expect(tester.getTopLeft(find.byType(TextField).first), linkTop);
+    await tester.tap(find.byType(Image).first);
+    await tester.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    await tester.tap(find.byType(CloseButton));
+    await tester.pumpAndSettle();
+    final name = '${'年度财务报告' * 12}.pdf';
+    picker.selection = [PlatformFile(path: 'report.pdf', name: name, size: 32)];
+    await tester.tap(find.byTooltip('导入文件'));
+    await tester.pumpAndSettle();
+    expect(find.text(name), findsOneWidget);
+    expect(tester.getCenter(find.text('保存记忆')), save);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byTooltip('移除附件 · a.PNG'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('移除附件 · $name'));
+    await tester.pumpAndSettle();
+    expect(find.text(name), findsNothing);
+    expect(find.text('保留正文'), findsOneWidget);
+    expect(find.byType(ReorderableListView), findsNothing);
+  });
+
+  testWidgets('picker failure and cancel allow retry with a nine image limit', (
+    tester,
+  ) async {
+    final picker = _Picker()..fail = true;
+    FilePicker.platform = picker;
+    await open(tester);
+    final button = find.byTooltip('选择图片');
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    picker.fail = false;
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    picker.selection = List.generate(
+      10,
+      (i) => PlatformFile(path: '$i.jpg', name: '$i.jpg', size: 16),
+    );
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(find.text('图片 9/9'), findsOneWidget);
+    expect(
+      tester
+          .widget<IconButton>(
+            find.ancestor(
+              of: find.byIcon(Icons.image_outlined),
+              matching: find.byType(IconButton),
+            ),
+          )
+          .onPressed,
+      isNull,
+    );
+    await tester.drag(find.byType(ReorderableListView), const Offset(-600, 0));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('移除附件 · 8.jpg').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('dark mode: long press reorders photos without opening preview', (
+    tester,
+  ) async {
+    final picker = _Picker()
+      ..selection = [
+        for (final name in ['first.png', 'second.jpg'])
+          PlatformFile(path: name, name: name, size: 42),
+      ];
+    FilePicker.platform = picker;
+    await open(tester, dark: true);
+    await tester.tap(find.byTooltip('选择图片'));
+    await tester.pumpAndSettle();
+    final images = find.byType(Image);
+    final gesture = await tester.startGesture(tester.getCenter(images.first));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
+    for (var i = 0; i < 6; i++) {
+      await gesture.moveBy(const Offset(20, 0));
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    await tester.pump(const Duration(milliseconds: 300));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsNothing);
+    expect(tester.widget<Image>(images.first).semanticLabel, 'second.jpg');
+  });
 
   testWidgets('glass save stays fixed while details animate and retain input', (
     tester,
@@ -154,6 +287,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('保存中…'), findsOneWidget);
     expect(find.text('已保存'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(find.byType(AddArticleScreen), findsOneWidget);
     await tester.tap(find.text('保存中…'), warnIfMissed: false);
     expect(recorder.attempts, 1);
     pending.complete();

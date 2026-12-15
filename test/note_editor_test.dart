@@ -509,6 +509,7 @@ void main() {
             .read(syncStateProvider)
             .setInitialized('user', true, protocolVersion: 3);
         await container.read(syncStateProvider).ensureVaultOwner('user');
+        await container.read(syncStateProvider).markChatInitialized('user');
         await notifier.confirmNote(editor, await propose());
       });
       container.read(enableSync.notifier).state = true;

@@ -516,10 +516,12 @@ class _SyncStatusCardState extends ConsumerState<_SyncStatusCard> {
                       const SizedBox(height: 2),
                       Text(
                         widget.localize(
-                          cloudSyncEnabled ? '已开启，后台自动同步' : '已关闭，仅手动同步',
                           cloudSyncEnabled
-                              ? 'On — syncs in the background'
-                              : 'Off — manual sync only',
+                              ? '自动同步记忆和 AI 对话，不含附件原件'
+                              : '仅手动同步记忆和 AI 对话，不含附件原件',
+                          cloudSyncEnabled
+                              ? 'Auto-sync memories and AI chats. Attachment files stay local.'
+                              : 'Manually sync memories and AI chats. Attachment files stay local.',
                         ),
                         style: widget.theme.textTheme.bodySmall?.copyWith(
                           color: widget.isDark

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -81,10 +81,12 @@ class _AppShellState extends ConsumerState<AppShell> {
       }
     }
     final s = ref.watch(stringsProvider);
-    final hideInbox = ref.watch(hideInboxTabProvider);
-    final pendingCount = ref
-        .watch(pendingArticlesProvider)
-        .maybeWhen(data: (articles) => articles.length, orElse: () => 0);
+    final hideInbox = !kDebugMode || ref.watch(hideInboxTabProvider);
+    final pendingCount = hideInbox
+        ? 0
+        : ref
+              .watch(pendingArticlesProvider)
+              .maybeWhen(data: (articles) => articles.length, orElse: () => 0);
     final online = ref.watch(connectivityProvider).valueOrNull ?? true;
 
     // Build all 4 possible destinations.

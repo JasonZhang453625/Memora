@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Keep both the wave and the title inside the Android 12 splash icon mask. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="288dp" android:height="288dp"
+        android:drawable="@android:color/transparent" />
+    <item android:width="112dp" android:height="112dp"
+        android:gravity="center" android:bottom="54dp"
+        android:drawable="@mipmap/ic_launcher" />
+    <item android:width="76dp" android:height="24dp"
+        android:gravity="center" android:top="84dp"
+        android:drawable="@drawable/launch_title" />
+</layer-list>

@@ -1,3 +1,4 @@
+import 'account_vault.dart';
 import 'dart:developer' as developer;
 import 'package:hive_flutter/hive_flutter.dart';
 
@@ -94,11 +95,12 @@ class RetrievalLog {
 
 /// Manages local-only retrieval logs for analytics and quality tracking.
 class RetrievalLogService {
+  final _vault = AccountVault.current;
   static const String _boxName = 'retrieval_logs';
   Box<Map>? _box;
 
   Future<Box<Map>> _openBox() async {
-    _box ??= await Hive.openBox<Map>(_boxName);
+    _box ??= await _vault.openBox<Map>(_boxName);
     return _box!;
   }
 

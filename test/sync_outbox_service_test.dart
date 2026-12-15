@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -20,6 +21,93 @@ void main() {
     await Hive.close();
     if (await tempDir.exists()) await tempDir.delete(recursive: true);
   });
+
+  test(
+    'deferred changes survive restart without blocking ready items',
+    () async {
+      SyncOutboxRecord make(String id, Object phase) => SyncOutboxRecord.create(
+        collection: SyncCollections.articles,
+        itemId: id,
+        operation: SyncOperation.upsert,
+        payload: {'id': id, 'processingStatus': phase},
+      );
+      final stale = make('web', 'pending');
+      await outbox.enqueue(stale);
+      await outbox.enqueue(make('image', 1));
+      await Hive.close();
+      Hive.init(tempDir.path);
+      outbox = SyncOutboxService();
+      expect(await outbox.count(readyOnly: true), 0);
+      expect(
+        await outbox.hasPendingChange(
+          accountId: 'a',
+          collection: SyncCollections.articles,
+          itemId: 'web',
+        ),
+        isTrue,
+      );
+      await outbox.enqueue(make('text', 'completed'));
+      expect(
+        (await outbox.claimPending(accountId: 'a', limit: 1)).single.itemId,
+        'text',
+      );
+      await outbox.enqueue(make('web', 'failed'));
+      await outbox.enqueueSnapshot(stale);
+      expect(await outbox.count(readyOnly: true), 2);
+      await outbox.enqueue(make('web', 'processing'));
+      expect(await outbox.count(readyOnly: true), 1);
+      await outbox.enqueue(
+        SyncOutboxRecord.create(
+          collection: SyncCollections.articles,
+          itemId: 'web',
+          operation: SyncOperation.delete,
+        ),
+      );
+      await outbox.enqueueSnapshot(stale);
+      expect(
+        (await outbox.pending(accountId: 'a')).last.operation,
+        SyncOperation.delete,
+      );
+    },
+  );
+
+  test(
+    'an older server defers chat only and wakes when support arrives',
+    () async {
+      outbox.setChatSupported(false);
+      await outbox.enqueue(
+        SyncOutboxRecord.create(
+          accountId: 'a',
+          collection: SyncCollections.chatMessages,
+          itemId: 'm',
+          operation: SyncOperation.upsert,
+          payload: {'id': 'm'},
+        ),
+      );
+      await outbox.enqueue(
+        SyncOutboxRecord.create(
+          accountId: 'a',
+          collection: SyncCollections.articles,
+          itemId: 'a',
+          operation: SyncOperation.upsert,
+          payload: {'id': 'a'},
+        ),
+      );
+      final sent = (await outbox.claimPending(accountId: 'a')).single;
+      expect(sent.itemId, 'a');
+      await outbox.acknowledge(sent, 'a', 1);
+      final counts = StreamIterator(
+        outbox.watchCount(accountId: 'a', readyOnly: true).distinct(),
+      );
+      expect(await counts.moveNext(), isTrue);
+      expect(counts.current, 0);
+      outbox.setChatSupported(true);
+      expect(await counts.moveNext(), isTrue);
+      expect(counts.current, 1);
+      await counts.cancel();
+      expect((await outbox.claimPending(accountId: 'a')).single.itemId, 'm');
+    },
+  );
 
   test('compacts repeated changes for the same account entity', () async {
     await outbox.enqueue(
@@ -103,7 +191,7 @@ void main() {
       );
       expect(replacement.id, isNot(claimed.id));
 
-      await outbox.removeAll([claimed.id]);
+      await outbox.acknowledge(claimed, 'user-1', 1);
 
       final afterAck = await outbox.forEntity(
         accountId: 'user-1',
@@ -112,6 +200,8 @@ void main() {
       );
       expect(afterAck, hasLength(1));
       expect(afterAck.single.id, replacement.id);
+      expect(afterAck.single.baseEntityRevision, 1);
+      expect(afterAck.single.basePayload, claimed.payload);
       expect(afterAck.single.payload?['title'], 'After claim');
     },
   );

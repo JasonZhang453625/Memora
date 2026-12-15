@@ -331,7 +331,7 @@ class GlassOptics {
   }
 
   /// Frosted notification toast (`OPTICS` in `glass-toast.tsx`).
-  factory GlassOptics.toast({required bool dark}) {
+  factory GlassOptics.toast({required bool dark, Color? outlineColor}) {
     return GlassOptics(
       bevel: 42.0,
       refract: 28.0,
@@ -349,9 +349,9 @@ class GlassOptics {
       shadowSoftness: 30.0,
       shadowOffset: 10.0,
       shadowFlush: true,
-      outlineColor: dark ? Colors.white : Colors.black,
-      outlineAlpha: dark ? 0.24 : 0.08,
-      outlineWidth: 0.6,
+      outlineColor: outlineColor ?? const Color(0xFF00AEEF),
+      outlineAlpha: dark ? 0.78 : 0.72,
+      outlineWidth: 1.4,
     );
   }
 

@@ -19,7 +19,9 @@ const _zhBody = '''
 ## 1. 登录，开始使用 AI
 点击首页搜索栏左侧的头像，进入账户页登录。登录后可使用云同步和 AI，AI 的可用额度以账户显示为准。有新版本时，头像的位置会显示更新下载按钮，账户仍可从「设置 → 账户」进入。
 
-你也可以先使用本地收藏和阅读；登录后可在「设置 → AI 模型」中切换不同场景使用的模型。
+未登录时可以收藏、阅读、写笔记和搜索本机资料。访客资料单独保存在这台设备上，登录后不会自动转入账号。退出登录后会回到访客资料库，重新登录原账号即可看到该账号的本机内容。
+
+在新设备上登录后，进入「设置 → 账户」点「立即同步」取回已上传的记忆和 AI 对话。自动同步默认关闭，可在每台设备上分别开启。附件原件保留在导入设备上。登录后可在「设置 → AI 模型」中选择模型。
 
 ## 2. 添加第一条内容
 点击首页的「＋」，粘贴一条文章链接并保存。在 Android 上，也可以从其他应用分享链接到记忆海，或通过添加页导入支持的本地文件。
@@ -41,7 +43,9 @@ Memora helps you collect useful content, turn it into memories, and find it when
 ## 1. Sign in to use AI
 Tap the avatar beside the home search field to open your account and sign in. Signing in gives access to cloud sync and AI, subject to the allowance shown in your account. When an update is available, a download button replaces the avatar. Your account remains accessible in Settings.
 
-You can start with local collection and reading. After signing in, you can choose your preferred models in Settings → AI Models.
+As a guest, you can save, read, write notes, and search on this device. Guest items stay separate when you sign in. Sign out to see them again, or sign back into the same account to return to its local library.
+
+On a new device, sign in and choose Settings → Account → Sync now to retrieve uploaded memories and AI chats. Auto sync is off by default. You can turn it on separately on each device. Original attachments stay on the importing device. Choose your models in Settings → AI Models.
 
 ## 2. Add your first item
 Tap “+” on the home page, paste an article link, and save it. On Android, you can also share links from other apps to Memora or import supported local files from the add page.

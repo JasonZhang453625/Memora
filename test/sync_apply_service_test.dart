@@ -100,6 +100,20 @@ void main() {
     },
   );
 
+  test('legacy cloud preferences cannot turn automatic sync on or off', () async {
+    final box = await Hive.openBox<AppSettings>('app_settings');
+    for (final enabled in [false, true]) {
+      await box.put('settings', AppSettings(cloudSyncEnabled: enabled));
+      await applier.applyResolvedPayload(
+        collection: SyncCollections.appSettings,
+        itemId: 'settings',
+        payload: {'cloudSyncEnabled': !enabled, 'fontSize': 19},
+      );
+      expect(box.get('settings')!.cloudSyncEnabled, enabled);
+      expect(box.get('settings')!.fontSize, 19);
+    }
+  });
+
   test('remote settings delete does not erase device settings', () async {
     final settingsBox = await Hive.openBox<AppSettings>('app_settings');
     await settingsBox.put(

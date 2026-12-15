@@ -50,10 +50,12 @@ final processingPipelineProvider = Provider<ProcessingPipeline>((ref) {
 
   final pageLoader = ref.read(pageLoaderProvider);
 
+  var disposed = false;
   final pipeline = ProcessingPipeline(
     articles: articles,
-    getSettings: () => ref.read(settingsProvider).valueOrNull,
-    getFolders: () => ref.read(foldersProvider).valueOrNull ?? [],
+    getSettings: () => disposed ? null : ref.read(settingsProvider).valueOrNull,
+    getFolders: () =>
+        disposed ? const [] : ref.read(foldersProvider).valueOrNull ?? const [],
     metadata: MetadataService(loader: pageLoader, ownsLoader: false),
     extractor: ContentExtractor(loader: pageLoader, ownsLoader: false),
     embedding: embedding,
@@ -61,9 +63,18 @@ final processingPipelineProvider = Provider<ProcessingPipeline>((ref) {
     aiGateway: aiGateway,
     imageUnderstanding: imageUnderstanding,
   );
-  ref.onDispose(pipeline.dispose);
+  ref.onDispose(() {
+    disposed = true;
+    pipeline.dispose();
+  });
   return pipeline;
 });
+
+/// A synced note can arrive without its local-only files. This is device
+/// state, so do not overwrite or sync the original device's processing stage.
+final missingSourceFilesProvider = StateProvider<Set<String>>(
+  (ref) => const {},
+);
 
 /// Application-scoped worker for durable article processing.
 ///
@@ -71,11 +82,41 @@ final processingPipelineProvider = Provider<ProcessingPipeline>((ref) {
 /// settings load. The queue serializes work and uses the persisted state to
 /// resume automatically after an app restart.
 final processingQueueProvider = Provider<ProcessingQueue>((ref) {
+  var disposed = false;
+  ref.onDispose(() => disposed = true);
   final queue = ProcessingQueue(
-    getArticles: () => ref.read(articlesProvider).valueOrNull ?? const [],
-    save: (article) =>
-        ref.read(articlesProvider.notifier).saveQueueState(article),
-    process: (article) => ref.read(processingPipelineProvider).resume(article),
+    getArticles: () => disposed
+        ? const []
+        : ref.read(articlesProvider).valueOrNull ?? const [],
+    save: (article) async {
+      if (!disposed) {
+        await ref.read(articlesProvider.notifier).saveQueueState(article);
+      }
+    },
+    process: (article) async {
+      // A cold start can resume the queue before the local folders box opens.
+      // An unloaded list must not turn into a request with no candidates.
+      if (article.folderId == null && ref.read(foldersProvider).isLoading) {
+        // Folder classification is optional. A failed folder read must not
+        // prevent a summary from being created.
+        try {
+          await ref.read(foldersProvider.notifier).initialLoad;
+        } catch (_) {
+          // An unavailable list supplies no candidates.
+        }
+        if (disposed) return null;
+      }
+      final result = await ref.read(processingPipelineProvider).resume(article);
+      if (!disposed && article.isLocalAttachment) {
+        final missing = ref.read(missingSourceFilesProvider.notifier);
+        if (result == null && !missing.state.contains(article.id)) {
+          missing.state = {...missing.state, article.id};
+        } else if (result != null && missing.state.contains(article.id)) {
+          missing.state = {...missing.state}..remove(article.id);
+        }
+      }
+      return result;
+    },
     prepareRetry: (article) =>
         ref.read(processingPipelineProvider).prepareRetry(article),
     canProcess: (article) {

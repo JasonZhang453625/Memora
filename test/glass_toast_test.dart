@@ -166,10 +166,52 @@ void main() {
     );
     expect(surface.material, GlassMaterial.tinted);
     expect(surface.optics?.tintCover, 1.0);
+    expect(surface.optics?.outlineColor, isNotNull);
+    expect(surface.optics?.outlineAlpha, greaterThanOrEqualTo(0.7));
+    expect(surface.optics?.outlineWidth, greaterThanOrEqualTo(1.2));
 
     await tester.drag(cardFinder, const Offset(0, 80));
     await tester.pumpAndSettle();
 
     expect(cardFinder, findsNothing);
+  });
+
+  testWidgets('toast stays at the same position when keyboard rises', (
+    tester,
+  ) async {
+    final controller = GlassToasterController();
+    addTearDown(controller.dispose);
+
+    Widget buildWithKeyboard(double keyboardHeight) {
+      return MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(
+            size: const Size(390, 844),
+            viewPadding: const EdgeInsets.only(bottom: 24),
+            padding: EdgeInsets.only(bottom: keyboardHeight > 24 ? 0 : 24),
+            viewInsets: EdgeInsets.only(bottom: keyboardHeight),
+          ),
+          child: GlassToasterOverlay(
+            controller: controller,
+            child: const Scaffold(body: SizedBox.expand()),
+          ),
+        ),
+      );
+    }
+
+    await tester.pumpWidget(buildWithKeyboard(0));
+    controller.show(
+      title: 'Stationary toast',
+      duration: Duration.zero,
+    );
+    await tester.pumpAndSettle();
+
+    final cardFinder = find.byType(GlassToastCard);
+    final closedRect = tester.getRect(cardFinder);
+
+    await tester.pumpWidget(buildWithKeyboard(300));
+    await tester.pumpAndSettle();
+
+    expect(tester.getRect(cardFinder), closedRect);
   });
 }

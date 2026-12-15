@@ -471,6 +471,51 @@ void main() {
     expect(find.byKey(const ValueKey('home-add-button')), findsOneWidget);
   });
 
+  testWidgets(
+    'HomeScreen keeps Folders and Add buttons stationary when keyboard rises',
+    (tester) async {
+      Widget buildWithKeyboard(double keyboardHeight) {
+        return ProviderScope(
+          overrides: [
+            hiveInitProvider.overrideWith((ref) => Completer<void>().future),
+            languageIndexProvider.overrideWith((ref) => 2),
+            showUserGuideProvider.overrideWith((ref) => false),
+            articleRepositoryProvider.overrideWith(
+              (ref) async => _EmptyArticleRepository(),
+            ),
+          ],
+          child: MaterialApp(
+            home: MediaQuery(
+              data: MediaQueryData(
+                size: const Size(390, 844),
+                viewPadding: const EdgeInsets.only(bottom: 24),
+                padding: EdgeInsets.only(
+                  bottom: keyboardHeight > 24 ? 0 : 24,
+                ),
+                viewInsets: EdgeInsets.only(bottom: keyboardHeight),
+              ),
+              child: const HomeScreen(),
+            ),
+          ),
+        );
+      }
+
+      await tester.pumpWidget(buildWithKeyboard(0));
+      await tester.pumpAndSettle();
+
+      final foldersFinder = find.byKey(const ValueKey('home-folders-button'));
+      final addFinder = find.byKey(const ValueKey('home-add-button'));
+      final closedFoldersRect = tester.getRect(foldersFinder);
+      final closedAddRect = tester.getRect(addFinder);
+
+      await tester.pumpWidget(buildWithKeyboard(300));
+      await tester.pumpAndSettle();
+
+      expect(tester.getRect(foldersFinder), closedFoldersRect);
+      expect(tester.getRect(addFinder), closedAddRect);
+    },
+  );
+
   group('Glass controls (Tabs, Switch, Slider)', () {
     testWidgets('GlassTabs switches selection on tap and settles springs', (
       tester,

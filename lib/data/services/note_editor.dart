@@ -1,3 +1,4 @@
+import 'account_vault.dart';
 import 'dart:convert';
 import 'package:cryptography/cryptography.dart';
 import 'package:hive/hive.dart';
@@ -21,8 +22,16 @@ class NoteEditor {
 
   const NoteEditor._(this.binding, this._box);
   String get _key => stablePayloadHash(binding.storageKey);
-  static Future<NoteEditor> open(AgentToolRunBinding binding) async =>
-      NoteEditor._(binding, await Hive.openBox<String>(boxName));
+  static Future<NoteEditor> open(
+    AgentToolRunBinding binding, {
+    AccountVault? vault,
+  }) async {
+    final store = vault ?? AccountVault.current;
+    if (!store.permits(binding.ownerUserId)) {
+      throw StateError('Account changed');
+    }
+    return NoteEditor._(binding, await store.openBox<String>(boxName));
+  }
 
   Map<String, dynamic>? _read() {
     final raw = _box.get(_key);
@@ -76,8 +85,8 @@ class NoteEditor {
     if (enabled) await _box.delete(_key);
   }
 
-  static Future<void> forgetThread(String thread) async {
-    final box = await Hive.openBox<String>(boxName);
+  static Future<void> forgetThread(String thread, {AccountVault? vault}) async {
+    final box = await (vault ?? AccountVault.current).openBox<String>(boxName);
     final keys = box.keys.where((key) {
       final raw = box.get(key);
       return raw != null && jsonDecode(raw)['thread'] == thread;

@@ -139,8 +139,11 @@ final hostedAiCapabilitiesProvider = FutureProvider<HostedAiCapabilities?>((
   if (session == null) return null;
   final cache = HostedAiCapabilitiesCache.instance;
   final scope = '${session.user.id}\u0000${session.device.id}';
+  var disposed = false;
+  ref.onDispose(() => disposed = true);
 
   void scheduleRefresh(Duration delay) {
+    if (disposed) return;
     final timer = Timer(
       delay <= Duration.zero ? const Duration(seconds: 1) : delay,
       ref.invalidateSelf,
@@ -157,6 +160,7 @@ final hostedAiCapabilitiesProvider = FutureProvider<HostedAiCapabilities?>((
       getSession: () => ref.read(currentSessionProvider),
       refreshSession: () => ref.read(authControllerProvider.notifier).refresh(),
     ).fetchWithRetry();
+    if (disposed) return null;
     cache.store(capabilities, scope: scope);
     scheduleRefresh(cache.remainingTtl);
     return capabilities;

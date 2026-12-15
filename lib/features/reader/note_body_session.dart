@@ -1,3 +1,4 @@
+import '../../data/services/account_vault.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:hive/hive.dart';
@@ -23,9 +24,9 @@ class NoteBodySession extends ChangeNotifier {
     );
     Box? box;
     try {
-      if (Hive.isBoxOpen(HiveArticleRepository.boxName) ||
-          Hive.isBoxOpen(boxName)) {
-        box = await Hive.openBox(boxName);
+      if (AccountVault.current.isBoxOpen(HiveArticleRepository.boxName) ||
+          AccountVault.current.isBoxOpen(boxName)) {
+        box = await AccountVault.current.openBox(boxName);
       }
     } catch (_) {
       // A draft storage error must not disable manual saving.

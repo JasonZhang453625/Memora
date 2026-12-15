@@ -105,7 +105,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           .verifyOtp(_submittedEmail, token);
       if (mounted) Navigator.of(context).pop();
     } catch (e) {
-      setState(() => _error = _mapError(e));
+      if (mounted) setState(() => _error = _mapError(e));
     } finally {
       if (mounted) setState(() => _loading = false);
     }

@@ -43,7 +43,6 @@ class ProcessingPipeline {
 
   /// Mutable — refreshed from getters at the start of each [process] call.
   AppSettings? _settings;
-  List<Folder> _folders = [];
 
   /// Per-article fetched page, scoped to a single pipeline run.
   /// Stage 1 fetches once; Stage 2 parses the same final HTML.
@@ -77,9 +76,7 @@ class ProcessingPipeline {
 
   /// Process a single article through all stages. Returns the final article.
   Future<Article?> process(Article article) async {
-    // Refresh settings and folders from providers each run.
     _settings = _getSettings();
-    _folders = List<Folder>.from(_getFolders());
 
     var current = article;
 
@@ -131,7 +128,6 @@ class ProcessingPipeline {
   /// User thoughts remain in [Article.notes] and are never overwritten.
   Future<Article?> processFullText(Article article) async {
     _settings = _getSettings();
-    _folders = List<Folder>.from(_getFolders());
 
     var current = article.copyWith(
       processingStatus: ProcessingStatus.processing,
@@ -207,7 +203,6 @@ class ProcessingPipeline {
     if (!article.regenerateMemory &&
         (savedFullText || article.hasSummary && !article.isFullText)) {
       _settings = _getSettings();
-      _folders = List<Folder>.from(_getFolders());
       return _finishClassification(
         article,
         article.copyWith(processingStatus: ProcessingStatus.processing),
@@ -281,6 +276,11 @@ class ProcessingPipeline {
   }
 
   Future<Article?> _resumeLocalAttachment(Article article) async {
+    article = article.copyWith(
+      processingStatus: ProcessingStatus.processing,
+      processingStage: ProcessingStage.content,
+    );
+    await _articles.saveProgress(article);
     try {
       final importer = LocalFileImporter(attachments: _attachments);
       final text = await importer.reExtract(article);
@@ -307,7 +307,6 @@ class ProcessingPipeline {
   /// then feeds its Markdown projection into the existing text pipeline.
   Future<Article?> processImages(Article article) async {
     _settings = _getSettings();
-    _folders = List<Folder>.from(_getFolders());
 
     var current = article.copyWith(
       processingStatus: ProcessingStatus.processing,
@@ -434,6 +433,13 @@ class ProcessingPipeline {
             await _attachments.resolve(file.localPath) == null) {
           return null;
         }
+        if (inputs.isEmpty) {
+          current = current.copyWith(
+            processingStatus: ProcessingStatus.processing,
+            processingStage: ProcessingStage.content,
+          );
+          await _articles.saveProgress(current);
+        }
         final text = await importer.reExtract(
           article.copyWith(
             localFilePath: file.localPath,
@@ -482,7 +488,6 @@ class ProcessingPipeline {
     MemoryGeneration? fullTextGeneration,
   }) async {
     _settings = _getSettings();
-    _folders = List<Folder>.from(_getFolders());
 
     var current = article;
 
@@ -567,7 +572,7 @@ class ProcessingPipeline {
         await _articles.saveProgress(current);
         return current;
       }
-      if (hasResult && _folderCandidates.isNotEmpty) {
+      if (hasResult && _folderCandidatesFor(current).isNotEmpty) {
         final tagged = await _articles.saveProgress(
           current.copyWith(processingStage: ProcessingStage.folderSuggestion),
           started: started,
@@ -579,7 +584,7 @@ class ProcessingPipeline {
         }
       }
     }
-    current = await _stageFolderSuggestion(current);
+    current = await _stageAutoFile(current);
     if (current.processingStatus == ProcessingStatus.failed) {
       await _articles.saveProgress(current);
       return current;
@@ -590,6 +595,7 @@ class ProcessingPipeline {
   Future<Article> _complete(Article started, Article current) async {
     final completed = current.copyWith(
       processingStatus: ProcessingStatus.completed,
+      suggestedFolderId: Article.clearValue,
       processingStage: Article.clearValue,
       processingError: Article.clearValue,
       lastProcessedAt: DateTime.now(),
@@ -650,7 +656,7 @@ class ProcessingPipeline {
 
   Future<Article> _stageSummary(Article article) async {
     article = article.copyWith(processingStage: ProcessingStage.summary);
-    await _notifyStage(article, ProcessingStage.summary);
+    final live = await _notifyStage(article, ProcessingStage.summary);
     final settings = _settings;
     final ai = _aiGateway;
     if (settings == null || ai == null || !ai.isConfigured) {
@@ -678,13 +684,14 @@ class ProcessingPipeline {
         model: ai.model,
         language: taskLanguage.wireName,
       );
+      final folders = _folderCandidatesFor(live ?? article);
       final result = await ai.summarizeWithTitleTask(
         article.title,
         cachedContent,
         language: taskLanguage,
         detailed: settings.summaryVerbosityIndex == 1,
         existingTags: article.tags,
-        folders: _folderCandidates,
+        folders: folders,
         operationKey: operation.key,
         operation: operation.context,
       );
@@ -719,18 +726,19 @@ class ProcessingPipeline {
           generatedAt: DateTime.now(),
         ),
       );
-      return article.copyWith(
+      final summarized = article.copyWith(
         title: article.hasCustomTitle
             ? article.title
             : newTitle ?? article.title,
         tags: {...article.tags, ...result.tags}.toList(),
-        suggestedFolderId: result.includesClassification
-            ? result.suggestedFolderId ?? Article.clearValue
-            : article.suggestedFolderId ?? Article.clearValue,
+        suggestedFolderId: Article.clearValue,
         summary: Article.clearValue,
         memory: generatedMemory,
         isFullText: false,
       );
+      return result.includesClassification
+          ? _autoFile(summarized, result.suggestedFolderId, folders)
+          : summarized;
     } catch (e) {
       return _fail(article, 'summary', e);
     }
@@ -795,22 +803,38 @@ class ProcessingPipeline {
     );
   }
 
-  List<HostedTaskFolderCandidate> get _folderCandidates => _folders
-      .where((f) => f.id.trim().isNotEmpty && f.name.trim().isNotEmpty)
-      .map((f) => HostedTaskFolderCandidate(id: f.id, name: f.name))
-      .toList(growable: false);
+  List<HostedTaskFolderCandidate> _folderCandidatesFor(Article article) {
+    if (article.folderId != null) return const [];
+    return _getFolders()
+        .where((f) => f.id.trim().isNotEmpty && f.name.trim().isNotEmpty)
+        .map((f) => HostedTaskFolderCandidate(id: f.id, name: f.name))
+        .toList(growable: false);
+  }
 
-  /// Stage 5: Ask AI to suggest the best matching folder. Protocol-v4 hosted
-  /// tasks write [Article.suggestedFolderId] for user confirmation.
-  Future<Article> _stageFolderSuggestion(Article article) async {
-    final candidates = _folderCandidates;
-    if (candidates.isEmpty) {
-      return article.copyWith(suggestedFolderId: Article.clearValue);
+  /// Both hosted paths can choose an existing folder. Check the request
+  /// snapshot and the live library, since a folder can disappear in flight.
+  Article _autoFile(
+    Article article,
+    String? id,
+    List<HostedTaskFolderCandidate> offered,
+  ) {
+    if (article.folderId != null || id == null) return article;
+    final candidate = offered.where((f) => f.id == id).firstOrNull;
+    if (candidate == null ||
+        !_getFolders().any((f) => f.id == id && f.name == candidate.name)) {
+      return article;
     }
+    return article.copyWith(folderId: id);
+  }
+
+  Future<Article> _stageAutoFile(Article article) async {
+    final candidates = _folderCandidatesFor(article);
+    if (candidates.isEmpty) return article;
     article = article.copyWith(
       processingStage: ProcessingStage.folderSuggestion,
     );
     final live = await _notifyStage(article, ProcessingStage.folderSuggestion);
+    if (live != null && live.folderId != null) return live;
     if (live == null && !article.url.startsWith('memora://chat/')) {
       return article;
     }
@@ -843,18 +867,7 @@ class ProcessingPipeline {
         operationKey: operation.key,
         operation: operation.context,
       );
-      if (selectedId == null) {
-        return article.copyWith(suggestedFolderId: Article.clearValue);
-      }
-      final selected = _folders.where((folder) => folder.id == selectedId);
-      if (selected.isEmpty) {
-        developer.log(
-          'folder suggestion: hosted task returned an unknown folder id',
-          name: 'memora.pipeline',
-        );
-        return article;
-      }
-      return article.copyWith(suggestedFolderId: selected.first.id);
+      return _autoFile(article, selectedId, candidates);
     } catch (e) {
       if (e is HostedTaskRunException && e.retryable) {
         return _fail(article, 'folder', e);

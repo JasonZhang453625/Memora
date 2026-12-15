@@ -1,3 +1,4 @@
+import 'account_vault.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import '../../shared/utils/app_log.dart';
 
@@ -78,6 +79,7 @@ class SyncShadow {
 }
 
 class SyncShadowService {
+  final _vault = AccountVault.current;
   static const String _boxName = 'sync_shadow';
 
   Box<dynamic>? _box;
@@ -88,7 +90,7 @@ class SyncShadowService {
     } catch (_) {
       // Hive may already be initialized by the app or a test harness.
     }
-    return _box ??= await Hive.openBox<dynamic>(_boxName);
+    return _box ??= await _vault.openBox<dynamic>(_boxName);
   }
 
   Future<SyncShadow?> get({

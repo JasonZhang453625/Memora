@@ -365,12 +365,11 @@ void main() {
       _PipelineTaskGateway tasks, {
       bool combined = false,
       int verbosity = 0,
-      bool withFolders = true,
+      List<Folder>? folders,
     }) => ProcessingPipeline(
       articles: notifier,
       getSettings: () => AppSettings(summaryVerbosityIndex: verbosity),
-      getFolders: () =>
-          withFolders ? [Folder(id: 'folder-ai', name: 'AI')] : [],
+      getFolders: () => folders ?? [Folder(id: 'folder-ai', name: 'AI')],
       metadata: MetadataService(
         http: mockHttp((_) async => htmlResponse(_longArticleHtml)),
       ),
@@ -383,6 +382,91 @@ void main() {
         supportsArticleSummary: combined,
       ),
     );
+
+    for (final combined in [true, false]) {
+      final path = combined ? 'combined task' : 'separate folder task';
+      test('$path never overrides an existing choice', () async {
+        final a = seedArticle().copyWith(folderId: 'chosen');
+        final notifier = await seedAndGetNotifier(a);
+        final tasks = _PipelineTaskGateway();
+        final p = configured(notifier, tasks, combined: combined);
+        final result = await p.processFile(a, 'Source');
+        expect(result!.folderId, 'chosen');
+        expect(result.suggestedFolderId, isNull);
+        expect(result.hasSummary, isTrue);
+        if (combined) {
+          expect(tasks.calls.single.input['folders'], isEmpty);
+        } else {
+          expect(
+            tasks.calls.map((c) => c.profile),
+            isNot(contains(HostedTaskProfile.memoryFolder)),
+          );
+        }
+      });
+
+      test('$path respects a move while the classifier is running', () async {
+        final a = seedArticle();
+        final notifier = await seedAndGetNotifier(a);
+        final tasks = _PipelineTaskGateway(
+          beforeFolderResult: () async {
+            final live = repo.getById(a.id)!;
+            await notifier.updateDetails(
+              live,
+              live.copyWith(folderId: 'chosen'),
+            );
+          },
+        );
+        final p = configured(notifier, tasks, combined: combined);
+        final result = await p.processFile(a, 'Source');
+        expect(result!.folderId, 'chosen');
+        expect(repo.getById(a.id)!.folderId, 'chosen');
+        expect(result.suggestedFolderId, isNull);
+        expect(result.hasSummary, isTrue);
+      });
+
+      test(
+        '$path discards a deleted target without losing the summary',
+        () async {
+          final a = seedArticle().copyWith(suggestedFolderId: 'old');
+          final notifier = await seedAndGetNotifier(a);
+          final folders = [Folder(id: 'folder-ai', name: 'AI')];
+          final tasks = _PipelineTaskGateway(
+            beforeFolderResult: () async {
+              folders.clear();
+            },
+          );
+          final p = configured(
+            notifier,
+            tasks,
+            combined: combined,
+            folders: folders,
+          );
+          final result = await p.processFile(a, 'Source');
+          expect(folders, isEmpty);
+          expect(result!.processingStatus, ProcessingStatus.completed);
+          expect(result.folderId, isNull);
+          expect(result.suggestedFolderId, isNull);
+          expect(result.hasSummary, isTrue);
+        },
+      );
+
+      for (final match in [null, 'unsolicited']) {
+        test(
+          '$path leaves a missing or unknown match ($match) unfiled',
+          () async {
+            final a = seedArticle().copyWith(suggestedFolderId: 'folder-ai');
+            final notifier = await seedAndGetNotifier(a);
+            final tasks = _PipelineTaskGateway(folderId: match);
+            final p = configured(notifier, tasks, combined: combined);
+            final result = await p.processFile(a, 'Source');
+            expect(result!.processingStatus, ProcessingStatus.completed);
+            expect(result.folderId, isNull);
+            expect(result.suggestedFolderId, isNull);
+            expect(result.hasSummary, isTrue);
+          },
+        );
+      }
+    }
 
     test(
       'full text folder retry preserves tags and does not fetch the source',
@@ -402,6 +486,7 @@ void main() {
         final next = _PipelineTaskGateway();
         final result = await configured(notifier, next).retry(saved);
         expect(result!.memory?.body, 'original text');
+        expect(result.folderId, 'folder-ai');
         expect(next.calls.single.profile, HostedTaskProfile.memoryFolder);
       },
     );
@@ -425,9 +510,11 @@ void main() {
         expect(result!.processingStatus, ProcessingStatus.completed);
         expect(result.title, a.title);
         expect(result.tags, ['manual', 'Pi']);
-        expect(result.folderId, isNull);
-        expect(result.suggestedFolderId, 'folder-ai');
+        expect(result.folderId, 'folder-ai');
+        expect(repo.getById(a.id)!.folderId, 'folder-ai');
+        expect(result.suggestedFolderId, isNull);
         expect(result.hasPublishedMemory, isTrue);
+        expect(container.read(summaryReadyProvider)?.articleId, a.id);
         final request = gateway.calls.single;
         expect(request.profile, HostedTaskProfile.summaryArticle);
         expect(request.input['style'], length == 6853 ? 'brief' : 'detailed');
@@ -490,6 +577,8 @@ void main() {
           final done = await configured(notifier, retry).retry(failed);
           expect(done!.processingStatus, ProcessingStatus.completed);
           expect(done.tags, ['Pi']);
+          expect(done.folderId, 'folder-ai');
+          expect(done.suggestedFolderId, isNull);
           expect(retry.calls.map((c) => c.profile), [
             if (stage == HostedTaskProfile.memoryTags)
               HostedTaskProfile.memoryTags,
@@ -632,60 +721,58 @@ void main() {
       },
     );
 
-    test('hosted folder task writes only a confirmable suggestion', () async {
-      final seed = seedArticle(id: 'hosted-folder');
-      final notifier = await seedAndGetNotifier(seed);
-      final tasks = _PipelineTaskGateway();
-      final hosted = HostedAiService(
-        getSession: () => null,
-        refreshSession: () async => null,
-        model: 'mimo-v2.5-pro',
-        purpose: HostedAiPurpose.summary,
-        taskGateway: tasks,
-      );
-      final pipeline = ProcessingPipeline(
-        articles: notifier,
-        getSettings: () => AppSettings(languageIndex: 2),
-        getFolders: () => [Folder(id: 'folder-ai', name: 'AI')],
-        aiGateway: hosted,
-      );
+    test(
+      'hosted folder task files once and preserves the folder on replay',
+      () async {
+        final seed = seedArticle(id: 'hosted-folder');
+        final notifier = await seedAndGetNotifier(seed);
+        final tasks = _PipelineTaskGateway();
+        final hosted = HostedAiService(
+          getSession: () => null,
+          refreshSession: () async => null,
+          model: 'mimo-v2.5-pro',
+          purpose: HostedAiPurpose.summary,
+          taskGateway: tasks,
+        );
+        final pipeline = ProcessingPipeline(
+          articles: notifier,
+          getSettings: () => AppSettings(languageIndex: 2),
+          getFolders: () => [Folder(id: 'folder-ai', name: 'AI')],
+          aiGateway: hosted,
+        );
 
-      final first = await pipeline.processFile(
-        seed,
-        'Stable full text for hosted task classification.',
-        fullText: true,
-      );
-      final replay = await pipeline.processFile(
-        seed,
-        'Stable full text for hosted task classification.',
-        fullText: true,
-      );
+        final first = await pipeline.processFile(
+          seed,
+          'Stable full text for hosted task classification.',
+          fullText: true,
+        );
+        final replay = await pipeline.processFile(
+          seed,
+          'Stable full text for hosted task classification.',
+          fullText: true,
+        );
 
-      expect(first?.folderId, isNull);
-      expect(first?.suggestedFolderId, 'folder-ai');
-      expect(replay?.folderId, isNull);
-      expect(replay?.suggestedFolderId, 'folder-ai');
-      expect(tasks.calls.map((call) => call.profile), [
-        HostedTaskProfile.memoryTags,
-        HostedTaskProfile.memoryFolder,
-        HostedTaskProfile.memoryTags,
-        HostedTaskProfile.memoryFolder,
-      ]);
-      expect(
-        tasks.calls[0].idempotencyKey,
-        isNot(tasks.calls[2].idempotencyKey),
-      );
-      expect(
-        tasks.calls[1].idempotencyKey,
-        isNot(tasks.calls[3].idempotencyKey),
-      );
-      expect(
-        tasks.calls.every(
-          (call) => !call.idempotencyKey.contains('Stable full text'),
-        ),
-        isTrue,
-      );
-    });
+        expect(first?.folderId, 'folder-ai');
+        expect(first?.suggestedFolderId, isNull);
+        expect(replay?.folderId, 'folder-ai');
+        expect(replay?.suggestedFolderId, isNull);
+        expect(tasks.calls.map((call) => call.profile), [
+          HostedTaskProfile.memoryTags,
+          HostedTaskProfile.memoryFolder,
+          HostedTaskProfile.memoryTags,
+        ]);
+        expect(
+          tasks.calls[0].idempotencyKey,
+          isNot(tasks.calls[2].idempotencyKey),
+        );
+        expect(
+          tasks.calls.every(
+            (call) => !call.idempotencyKey.contains('Stable full text'),
+          ),
+          isTrue,
+        );
+      },
+    );
 
     test(
       'hosted task failures retain the generation for durable retry',
@@ -1348,8 +1435,15 @@ class _PipelineTaskGateway implements HostedTaskGateway {
   final List<_PipelineTaskCall> calls = [];
   final HostedTaskProfile? failureProfile;
   final bool failureRetryable;
+  final String? folderId;
+  final Future<void> Function()? beforeFolderResult;
 
-  _PipelineTaskGateway({this.failureProfile, this.failureRetryable = true});
+  _PipelineTaskGateway({
+    this.failureProfile,
+    this.failureRetryable = true,
+    this.folderId = 'folder-ai',
+    this.beforeFolderResult,
+  });
 
   @override
   Future<HostedTaskRunResult> run({
@@ -1366,6 +1460,10 @@ class _PipelineTaskGateway implements HostedTaskGateway {
         retryable: failureRetryable,
       );
     }
+    if (profile == HostedTaskProfile.summaryArticle ||
+        profile == HostedTaskProfile.memoryFolder) {
+      await beforeFolderResult?.call();
+    }
     final Map<String, dynamic> result = switch (profile) {
       HostedTaskProfile.summaryChunk => {
         'schemaVersion': 1,
@@ -1374,7 +1472,7 @@ class _PipelineTaskGateway implements HostedTaskGateway {
       HostedTaskProfile.summaryArticle || HostedTaskProfile.summaryFinal => {
         if (profile == HostedTaskProfile.summaryArticle) ...{
           'tags': ['Pi', 'Pi'],
-          'folderId': 'folder-ai',
+          'folderId': folderId,
         },
         'schemaVersion': 1,
         'title': 'Generated title',
@@ -1390,7 +1488,7 @@ class _PipelineTaskGateway implements HostedTaskGateway {
       },
       HostedTaskProfile.memoryFolder => {
         'schemaVersion': 1,
-        'folderId': (input['folders'] as List).isEmpty ? null : 'folder-ai',
+        'folderId': (input['folders'] as List).isEmpty ? null : folderId,
         'reason': 'Best match',
       },
       _ => throw StateError('Unexpected task profile: $profile'),

@@ -1,6 +1,8 @@
+import 'account_vault.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
 class SyncStateService {
+  final _vault = AccountVault.current;
   static const String _boxName = 'sync_state';
   static const String _cursorKey = 'server_cursor';
   static const String _lastSyncAtKey = 'last_sync_at';
@@ -17,7 +19,7 @@ class SyncStateService {
     } catch (_) {
       // Hive may already be initialized.
     }
-    return _box ??= await Hive.openBox<dynamic>(_boxName);
+    return _box ??= await _vault.openBox<dynamic>(_boxName);
   }
 
   Future<int> cursor(String accountId) async {
@@ -56,6 +58,9 @@ class SyncStateService {
   }
 
   Future<void> ensureVaultOwner(String accountId) async {
+    if (!_vault.permits(accountId)) {
+      throw const SyncAccountMismatchException();
+    }
     final box = await _openBox();
     final owner = box.get(_vaultOwnerKey);
     if (owner == null) {
@@ -66,6 +71,12 @@ class SyncStateService {
       throw const SyncAccountMismatchException();
     }
   }
+
+  Future<bool> chatInitialized(String accountId) async =>
+      (await _openBox()).get(_scoped('chat_history_v1', accountId)) == true;
+
+  Future<void> markChatInitialized(String accountId) async =>
+      (await _openBox()).put(_scoped('chat_history_v1', accountId), true);
 
   Future<String?> vaultOwner() async {
     final box = await _openBox();
@@ -82,11 +93,19 @@ class SyncStateService {
   // can move data off the device. Automatic suggestions require a known owner.
   bool permitsVaultAccess(String? accountId, {bool automatic = false}) {
     final box = _box;
-    if (accountId == null || accountId.isEmpty || box == null || !box.isOpen) {
+    if (accountId == null ||
+        accountId.isEmpty ||
+        !_vault.permits(accountId) ||
+        box == null ||
+        !box.isOpen) {
       return false;
     }
     final owner = box.get(_vaultOwnerKey) ?? box.get(_legacyOwnerKey);
-    return owner == accountId || (owner == null && !automatic);
+    if (owner != null) return owner == accountId;
+    // An isolated account directory has a known owner even before cloud
+    // sync runs. Unassigned legacy boxes still require explicit ownership.
+    return !automatic ||
+        (_vault.directory.isNotEmpty && _vault.accountId == accountId);
   }
 
   Future<void> setInitialized(
@@ -104,6 +123,7 @@ class SyncStateService {
 
   Future<void> resetAccount(String accountId) async {
     final box = await _openBox();
+    await box.delete(_scoped('chat_history_v1', accountId));
     await box.put(_scoped(_cursorKey, accountId), 0);
     await box.delete(_scoped(_lastSyncAtKey, accountId));
     await box.put(_scoped(_initializedKey, accountId), false);

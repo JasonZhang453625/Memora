@@ -12,7 +12,7 @@ void main() {
       'content': '提取正文失败',
       'summary': '生成摘要失败',
       'tags': '生成标签失败',
-      'folder': '推荐文件夹失败',
+      'folder': '自动归类未完成',
       'image_understanding': '识别图片失败',
       'queue': '处理队列失败',
     };
