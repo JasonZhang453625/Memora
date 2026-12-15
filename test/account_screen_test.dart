@@ -299,10 +299,17 @@ void main() {
     await tester.drag(find.text('兑换会员'), const Offset(0, 380));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('兑换中…'), findsOneWidget);
+    final codeField = find.byKey(const ValueKey('redeem-code-field'));
+    expect(tester.widget<TextField>(codeField).obscureText, isTrue);
     expect(authService.redeemedCodes, ['MEM-1234-ABCD-5678']);
     request.completeError(Exception('兑换失败'));
     await tester.pumpAndSettle();
     expect(find.textContaining('兑换失败'), findsOneWidget);
+    expect(tester.widget<TextField>(codeField).obscureText, isFalse);
+    expect(
+      tester.widget<TextField>(codeField).controller!.text,
+      'mem-1234-abcd-5678',
+    );
     expect(find.text('兑换成功'), findsNothing);
     expect(container.read(currentEffectiveTierProvider), 'free');
 

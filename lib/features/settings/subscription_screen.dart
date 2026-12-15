@@ -190,7 +190,10 @@ class SubscriptionScreen extends ConsumerStatefulWidget {
 String _l(BuildContext context, {required String zh, required String en}) =>
     Localizations.localeOf(context).languageCode == 'zh' ? zh : en;
 
+const _planTransition = Duration(milliseconds: 220);
+
 class _SubscriptionScreenState extends ConsumerState<SubscriptionScreen> {
+  final _page = GlobalKey();
   String? _preview;
 
   @override
@@ -204,10 +207,11 @@ class _SubscriptionScreenState extends ConsumerState<SubscriptionScreen> {
   }
 
   Future<void> _openRedeem() async {
+    final panel = GlobalKey();
     final redeemed = await _showSheet<bool>(
       context,
-      const _RedeemForm(),
-      draggable: false,
+      _RedeemForm(page: _page, panel: panel),
+      panel: panel,
     );
     if (!mounted || redeemed != true) return;
     setState(() => _preview = null);
@@ -225,7 +229,10 @@ class _SubscriptionScreenState extends ConsumerState<SubscriptionScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      RepaintBoundary(key: _page, child: _content(context));
+
+  Widget _content(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final zh = Localizations.localeOf(context).languageCode == 'zh';
@@ -307,7 +314,7 @@ class _SubscriptionScreenState extends ConsumerState<SubscriptionScreen> {
                       ),
                       SizedBox(height: compact ? 16 : 28),
                       AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 220),
+                        duration: _planTransition,
                         child: SvgPicture.asset(
                           style.illustration,
                           key: ValueKey(style.tier),
@@ -437,7 +444,7 @@ class _PlanSwitch extends StatelessWidget {
           children: [
             Positioned.fill(
               child: AnimatedAlign(
-                duration: const Duration(milliseconds: 220),
+                duration: _planTransition,
                 curve: Curves.easeOutCubic,
                 alignment: Alignment(
                   tiers.length == 1 ? 0 : 2 * index / (tiers.length - 1) - 1,
@@ -699,46 +706,47 @@ class _ComparisonSheet extends StatelessWidget {
 Future<T?> _showSheet<T>(
   BuildContext context,
   Widget child, {
-  bool draggable = true,
+  GlobalKey? panel,
 }) => showModalBottomSheet<T>(
   context: context,
   isScrollControlled: true,
   useSafeArea: true,
-  showDragHandle: draggable,
-  enableDrag: draggable,
+  showDragHandle: panel == null,
+  enableDrag: panel == null,
   backgroundColor: Theme.of(context).colorScheme.surface,
-  builder: (context) => SafeArea(
-    top: false,
-    child: SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(
-        24,
-        0,
-        24,
-        MediaQuery.viewInsetsOf(context).bottom + 24,
+  builder: (context) {
+    final content = SafeArea(
+      top: false,
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          24,
+          0,
+          24,
+          MediaQuery.viewInsetsOf(context).bottom + 24,
+        ),
+        child: child,
       ),
-      child: child,
-    ),
-  ),
+    );
+    if (panel == null) return content;
+    return RepaintBoundary(
+      key: panel,
+      child: ColoredBox(
+        color: Theme.of(context).colorScheme.surface,
+        child: content,
+      ),
+    );
+  },
 );
 
 class _RedeemForm extends ConsumerStatefulWidget {
-  const _RedeemForm();
+  const _RedeemForm({required this.page, required this.panel});
+  final GlobalKey page, panel;
   @override
   ConsumerState<_RedeemForm> createState() => _RedeemFormState();
 }
 
-class _RedeemFormState extends ConsumerState<_RedeemForm>
-    with TickerProviderStateMixin {
-  late final _merge = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 420),
-  );
-  late final _success = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1450),
-  );
-  final _wave = OverlayPortalController();
-  final _button = GlobalKey();
+class _RedeemFormState extends ConsumerState<_RedeemForm> {
+  final _button = GlobalKey<RedeemActionState>();
   bool _done = false;
   final _codeController = TextEditingController();
   bool _redeeming = false;
@@ -746,8 +754,6 @@ class _RedeemFormState extends ConsumerState<_RedeemForm>
 
   @override
   void dispose() {
-    _merge.dispose();
-    _success.dispose();
     _codeController.dispose();
     super.dispose();
   }
@@ -771,8 +777,7 @@ class _RedeemFormState extends ConsumerState<_RedeemForm>
     });
 
     FocusScope.of(context).unfocus();
-    final reduced = MediaQuery.disableAnimationsOf(context);
-    final merging = _merge.forward(from: reduced ? 1 : _merge.value);
+    final started = _button.currentState?.start();
     try {
       await ref
           .read(authControllerProvider.notifier)
@@ -781,27 +786,17 @@ class _RedeemFormState extends ConsumerState<_RedeemForm>
       if (!mounted) return;
       setState(() {
         _redeeming = false;
-        _merge.reverse();
+        _button.currentState?.fail();
         _redeemError = error.toString();
       });
       return;
     }
-    try {
-      if (!mounted) return;
-      await merging.orCancel;
-      if (!mounted) return;
-      setState(() => _done = true);
-      if (!reduced) {
-        _wave.show();
-        await _success.forward().orCancel;
-        if (!mounted) return;
-        _wave.hide();
-      }
-      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-        Navigator.of(context).pop(true);
-      }
-    } on TickerCanceled {
-      // The sheet was disposed while animating.
+    await started;
+    if (!mounted) return;
+    setState(() => _done = true);
+    await _button.currentState?.succeed(_planTransition);
+    if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).pop(true);
     }
   }
 
@@ -833,6 +828,7 @@ class _RedeemFormState extends ConsumerState<_RedeemForm>
             TextField(
               key: const ValueKey('redeem-code-field'),
               controller: _codeController,
+              obscureText: _redeeming,
               enabled: enabled,
               autofocus: true,
               textCapitalization: TextCapitalization.characters,
@@ -850,39 +846,17 @@ class _RedeemFormState extends ConsumerState<_RedeemForm>
               ),
             ),
             const SizedBox(height: 18),
-            OverlayPortal(
-              controller: _wave,
-              overlayChildBuilder: (context) {
-                final box =
-                    _button.currentContext!.findRenderObject()! as RenderBox;
-                final overlay =
-                    Overlay.of(context).context.findRenderObject()!
-                        as RenderBox;
-                final origin = box.localToGlobal(
-                  box.size.center(Offset.zero),
-                  ancestor: overlay,
-                );
-                return Positioned.fill(
-                  child: IgnorePointer(
-                    child: CustomPaint(
-                      painter: RedemptionWave(origin, _success),
-                    ),
-                  ),
-                );
-              },
-              child: RedeemAction(
-                key: _button,
-                merge: _merge,
-                success: _success,
-                pending: _redeeming && !_done,
-                done: _done,
-                onTap: enabled ? _redeem : null,
-                label: _done
-                    ? _l(context, zh: '兑换成功', en: 'Redeemed')
-                    : _redeeming
-                    ? _l(context, zh: '兑换中…', en: 'Redeeming…')
-                    : _l(context, zh: '立即兑换', en: 'Redeem now'),
-              ),
+            RedeemAction(
+              key: _button,
+              page: widget.page,
+              panel: widget.panel,
+              done: _done,
+              onTap: enabled ? _redeem : null,
+              label: _done
+                  ? _l(context, zh: '兑换成功', en: 'Redeemed')
+                  : _redeeming
+                  ? _l(context, zh: '兑换中…', en: 'Redeeming…')
+                  : _l(context, zh: '立即兑换', en: 'Redeem now'),
             ),
           ],
         ),

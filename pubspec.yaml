@@ -79,6 +79,7 @@ flutter:
 
   assets:
     - assets/branding/
+    - assets/redeem/action.html
     - assets/avatars/
     - assets/prompts/folder/
     - assets/prompts/summary/
