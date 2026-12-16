@@ -5,7 +5,7 @@ import 'package:memora/shared/widgets/glass_surface.dart';
 import 'package:memora/shared/widgets/glass_toast.dart';
 
 void main() {
-  testWidgets('showAppSnackBar renders GlassToastCard and closes on corner tap', (
+  testWidgets('showAppSnackBar renders clean banner without corner close button', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -34,8 +34,9 @@ void main() {
 
     expect(find.byType(GlassToastCard), findsOneWidget);
     expect(find.text('Saved to Memora'), findsOneWidget);
+    expect(find.byKey(const ValueKey('glass-toast-close-button')), findsNothing);
 
-    await tester.tap(find.byKey(const ValueKey('glass-toast-close-button')));
+    await tester.drag(find.byType(GlassToastCard), const Offset(100, 0));
     await tester.pumpAndSettle();
 
     expect(find.byType(GlassToastCard), findsNothing);
@@ -181,8 +182,8 @@ void main() {
     expect(surface.material, GlassMaterial.clear);
     expect(surface.optics?.tintCover, lessThan(0.7));
     expect(surface.optics?.frostBlur, greaterThanOrEqualTo(4.0));
-    expect(surface.optics?.outlineColor, isNotNull);
-    expect(surface.optics?.outlineWidth, greaterThanOrEqualTo(1.2));
+    expect(surface.optics?.outlineAlpha, lessThanOrEqualTo(0.25));
+    expect(surface.optics?.outlineWidth, lessThan(1.0));
 
     await tester.drag(cardFinder, const Offset(0, -80));
     await tester.pumpAndSettle();

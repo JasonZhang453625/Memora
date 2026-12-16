@@ -1,6 +1,4 @@
 import 'dart:async';
-import '../../shared/providers/pipeline_provider.dart';
-import '../../shared/utils/app_log.dart';
 import 'dart:collection';
 import 'dart:developer' as developer;
 import 'dart:io' show File, Platform;
@@ -14,26 +12,38 @@ import 'package:uuid/uuid.dart';
 
 import '../../data/models/passage.dart';
 import '../../data/models/source_platform.dart';
+import '../../data/services/attachment_store.dart';
+import '../../data/services/local_image_importer.dart';
+import '../../data/services/note_importer.dart';
 import '../../shared/providers/locale_provider.dart';
 import '../../shared/providers/passage_providers.dart';
+import '../../shared/providers/pipeline_provider.dart';
 import '../../shared/providers/settings_providers.dart';
-import '../../shared/utils/url_helpers.dart';
+import '../../shared/utils/app_log.dart';
 import '../../shared/utils/snackbar_helpers.dart';
-import '../../data/services/attachment_store.dart';
-import '../../data/services/note_importer.dart';
-import '../../data/services/local_image_importer.dart';
+import '../../shared/utils/url_helpers.dart';
 import 'share_save_sheet.dart';
 
-/// Handles share intents (URLs, backup files) received from other apps.
+/// Handles share intents (URLs, images, PDFs, backup files) received from other
+/// apps.
 ///
-/// Must be placed inside a Material widget tree so [ScaffoldMessenger] is
-/// available for SnackBars. It's a pass-through wrapper: [build] returns the
-/// child unchanged.
+/// Mounted at the app root (inside [GlassToasterOverlay] and above routes) so
+/// share intake stays active across navigation and cold/warm resumes. Pass
+/// [navigatorKey] when mounted above the [Navigator] so modal sheets open on
+/// the root navigator.
 class ShareHandler extends ConsumerStatefulWidget {
   final Widget child;
   final bool? receiveIntents;
+  final bool? useAndroidNativeChannel;
+  final GlobalKey<NavigatorState>? navigatorKey;
 
-  const ShareHandler({super.key, required this.child, this.receiveIntents});
+  const ShareHandler({
+    super.key,
+    required this.child,
+    this.receiveIntents,
+    this.useAndroidNativeChannel,
+    this.navigatorKey,
+  });
 
   @override
   ConsumerState<ShareHandler> createState() => _ShareHandlerState();
@@ -41,20 +51,43 @@ class ShareHandler extends ConsumerStatefulWidget {
 
 class _ShareHandlerState extends ConsumerState<ShareHandler>
     with WidgetsBindingObserver {
+  static const _androidShareChannel = MethodChannel('app.memora/share');
+  static const _androidShareEvents = EventChannel('app.memora/share_events');
+
   StreamSubscription<List<SharedMediaFile>>? _shareSub;
+  StreamSubscription<dynamic>? _androidShareSub;
   final Queue<List<SharedMediaFile>> _pendingShares = Queue();
   bool _sheetOpen = false;
   bool _uiReady = false;
   bool _drainingShares = false;
+  bool _drainScheduled = false;
+  bool _syncingAndroidShares = false;
+  bool _resyncAndroidShares = false;
   AppLifecycleState? _lifecycleState;
 
   bool get _receivesIntents =>
-      widget.receiveIntents ?? (!kIsWeb && !Platform.isWindows);
+      widget.receiveIntents ??
+      (!kIsWeb && (Platform.isAndroid || Platform.isIOS));
+
+  bool get _usesAndroidNativeChannel =>
+      widget.useAndroidNativeChannel ?? (!kIsWeb && Platform.isAndroid);
+
+  bool get _isAppResumed {
+    final state = _lifecycleState ?? WidgetsBinding.instance.lifecycleState;
+    return state == null || state == AppLifecycleState.resumed;
+  }
 
   bool get _canPresentShare =>
-      mounted &&
-      _uiReady &&
-      (_lifecycleState == null || _lifecycleState == AppLifecycleState.resumed);
+      mounted && _uiReady && _isAppResumed && !_sheetOpen;
+
+  BuildContext? get _presentationContext {
+    final navKey = widget.navigatorKey;
+    if (navKey != null) {
+      final navContext = navKey.currentContext;
+      return (navContext != null && navContext.mounted) ? navContext : null;
+    }
+    return mounted ? context : null;
+  }
 
   @override
   void initState() {
@@ -62,14 +95,20 @@ class _ShareHandlerState extends ConsumerState<ShareHandler>
     WidgetsBinding.instance.addObserver(this);
     _lifecycleState = WidgetsBinding.instance.lifecycleState;
     if (_receivesIntents) {
-      _listenForShareIntents();
-      _handleInitialShare();
-      _handleInitialBackupFile();
+      if (_usesAndroidNativeChannel) {
+        _listenForAndroidShares();
+        unawaited(_syncPendingAndroidShares());
+      } else {
+        _listenForShareIntents();
+        unawaited(_handleInitialShare());
+        unawaited(_handleInitialBackupFile());
+      }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         _uiReady = true;
-        _drainSharedMediaQueue();
+        unawaited(_drainSharedMediaQueue());
       });
+      WidgetsBinding.instance.ensureVisualUpdate();
     }
   }
 
@@ -77,6 +116,7 @@ class _ShareHandlerState extends ConsumerState<ShareHandler>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _shareSub?.cancel();
+    _androidShareSub?.cancel();
     super.dispose();
   }
 
@@ -84,12 +124,100 @@ class _ShareHandlerState extends ConsumerState<ShareHandler>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _lifecycleState = state;
     if (state != AppLifecycleState.resumed) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _drainSharedMediaQueue();
-    });
+    if (_receivesIntents && _usesAndroidNativeChannel) {
+      unawaited(_syncPendingAndroidShares());
+    }
+    _scheduleDrain();
   }
 
-  // ── Cold-start share (app launched via share intent) ──
+  // ── Android native buffered share channel ──
+
+  void _listenForAndroidShares() {
+    _androidShareSub = _androidShareEvents.receiveBroadcastStream().listen(
+      (_) {
+        unawaited(_syncPendingAndroidShares());
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        developer.log(
+          'android share event stream failed',
+          name: 'memora.share',
+          error: error,
+          stackTrace: stackTrace,
+        );
+      },
+    );
+  }
+
+  Future<void> _syncPendingAndroidShares() async {
+    if (!mounted) return;
+    if (_syncingAndroidShares) {
+      _resyncAndroidShares = true;
+      return;
+    }
+    _syncingAndroidShares = true;
+    try {
+      do {
+        _resyncAndroidShares = false;
+        final rawBatches = await _androidShareChannel
+            .invokeMethod<List<dynamic>>('drainPendingShares');
+        if (!mounted) return;
+        if (rawBatches == null || rawBatches.isEmpty) continue;
+        for (final rawBatch in rawBatches) {
+          final parsed = _parseNativeShareBatch(rawBatch);
+          if (parsed.isNotEmpty) {
+            _enqueueSharedMedia(parsed);
+          }
+        }
+      } while (_resyncAndroidShares && mounted);
+    } catch (error, stackTrace) {
+      developer.log(
+        'failed to drain pending android shares',
+        name: 'memora.share',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    } finally {
+      _syncingAndroidShares = false;
+    }
+  }
+
+  List<SharedMediaFile> _parseNativeShareBatch(dynamic rawBatch) {
+    if (rawBatch is! List) return const [];
+    final items = <SharedMediaFile>[];
+    for (final rawItem in rawBatch) {
+      if (rawItem is! Map) continue;
+      final path = rawItem['path']?.toString();
+      if (path == null || path.isEmpty) continue;
+      final mimeType = rawItem['mimeType']?.toString();
+      final typeStr = rawItem['type']?.toString();
+      items.add(
+        SharedMediaFile(
+          path: path,
+          type: _parseSharedMediaType(typeStr),
+          mimeType: mimeType,
+        ),
+      );
+    }
+    return items;
+  }
+
+  SharedMediaType _parseSharedMediaType(String? raw) {
+    switch (raw) {
+      case 'image':
+        return SharedMediaType.image;
+      case 'video':
+        return SharedMediaType.video;
+      case 'url':
+        return SharedMediaType.url;
+      case 'file':
+        return SharedMediaType.file;
+      case 'text':
+      default:
+        return SharedMediaType.text;
+    }
+  }
+
+  // ── Cold-start share (non-Android / plugin fallback) ──
 
   Future<void> _handleInitialShare() async {
     try {
@@ -123,14 +251,14 @@ class _ShareHandlerState extends ConsumerState<ShareHandler>
       const channel = MethodChannel('app.articlehub/backup');
       final path = await channel.invokeMethod<String>('getInitialBackupFile');
       if (path != null && path.isNotEmpty && mounted) {
-        _handleBackupFile(path);
+        await _handleBackupFile(path);
       }
     } catch (error, stackTrace) {
       AppLog.warn('share.initialBackup', error, stackTrace);
     }
   }
 
-  // ── Warm share (app already running) ──
+  // ── Warm share (non-Android / plugin fallback) ──
 
   void _listenForShareIntents() {
     _shareSub = ReceiveSharingIntent.instance.getMediaStream().listen(
@@ -151,14 +279,41 @@ class _ShareHandlerState extends ConsumerState<ShareHandler>
   void _enqueueSharedMedia(List<SharedMediaFile> media) {
     if (media.isEmpty || !mounted) return;
     _pendingShares.add(List.unmodifiable(media));
-    _drainSharedMediaQueue();
+    if (_canPresentShare) {
+      unawaited(_drainSharedMediaQueue());
+    } else {
+      _scheduleDrain();
+    }
+  }
+
+  void _scheduleDrain() {
+    if (!mounted || _pendingShares.isEmpty) return;
+    if (_drainScheduled) return;
+    _drainScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _drainScheduled = false;
+      if (!mounted) return;
+      unawaited(_drainSharedMediaQueue());
+    });
+    // addPostFrameCallback does not request a frame on its own; without this,
+    // an idle app resuming from background may never run the callback until
+    // the user touches the screen.
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   Future<void> _drainSharedMediaQueue() async {
-    if (_drainingShares || !_canPresentShare) return;
+    if (_drainingShares || !_canPresentShare || _pendingShares.isEmpty) return;
+    if (_presentationContext == null) {
+      _scheduleDrain();
+      return;
+    }
     _drainingShares = true;
     try {
       while (_pendingShares.isNotEmpty && _canPresentShare) {
+        if (_presentationContext == null) {
+          _scheduleDrain();
+          break;
+        }
         final media = _pendingShares.removeFirst();
         try {
           await _handleSharedMedia(media);
@@ -173,6 +328,9 @@ class _ShareHandlerState extends ConsumerState<ShareHandler>
       }
     } finally {
       _drainingShares = false;
+      if (_pendingShares.isNotEmpty && _canPresentShare) {
+        _scheduleDrain();
+      }
     }
   }
 
@@ -180,7 +338,7 @@ class _ShareHandlerState extends ConsumerState<ShareHandler>
     for (final file in media) {
       if (file.path.endsWith('.json') &&
           !RegExp(r'https?://', caseSensitive: false).hasMatch(file.path)) {
-        _handleBackupFile(file.path);
+        await _handleBackupFile(file.path);
         return;
       }
     }
@@ -225,7 +383,8 @@ class _ShareHandlerState extends ConsumerState<ShareHandler>
   }
 
   Future<void> _saveSharedImages(List<LocalImageCandidate> images) async {
-    if (!mounted || _sheetOpen) return;
+    final navContext = _presentationContext;
+    if (!mounted || navContext == null || _sheetOpen) return;
     final s = ref.read(stringsProvider);
     final selected = images.take(maxImagesPerMemory).toList();
     if (images.length > maxImagesPerMemory) {
@@ -233,7 +392,10 @@ class _ShareHandlerState extends ConsumerState<ShareHandler>
     }
     _sheetOpen = true;
     try {
-      final result = await ShareSaveSheet.showImages(context, selected.length);
+      final result = await ShareSaveSheet.showImages(
+        navContext,
+        selected.length,
+      );
       if (result == null || !mounted) return;
       final prepared = await NoteImporter().prepare(
         images: selected,
@@ -313,10 +475,12 @@ class _ShareHandlerState extends ConsumerState<ShareHandler>
 
   String? _extractUrlFromMedia(List<SharedMediaFile> media) {
     for (final file in media) {
-      final text = file.path.trim();
-      if (text.isEmpty) continue;
-      final url = sharedUrl(text);
-      if (url != null) return url;
+      for (final raw in [file.path, file.message]) {
+        final text = raw?.trim();
+        if (text == null || text.isEmpty) continue;
+        final url = sharedUrl(text);
+        if (url != null) return url;
+      }
     }
     return null;
   }
@@ -324,9 +488,10 @@ class _ShareHandlerState extends ConsumerState<ShareHandler>
   // ── Share prompt + save ──
 
   Future<void> _promptSave(String url) async {
+    final navContext = _presentationContext;
     final s = ref.read(stringsProvider);
     final cleaned = cleanUrl(url);
-    if (!isValidUrl(cleaned) || !mounted) return;
+    if (!isValidUrl(cleaned) || !mounted || navContext == null) return;
 
     final existing = ref.read(articlesProvider).valueOrNull;
     final duplicate = existing?.where((a) => a.url == cleaned).firstOrNull;
@@ -341,7 +506,7 @@ class _ShareHandlerState extends ConsumerState<ShareHandler>
     if (_sheetOpen) return;
     _sheetOpen = true;
     try {
-      final result = await ShareSaveSheet.show(context, cleaned);
+      final result = await ShareSaveSheet.show(navContext, cleaned);
       if (result == null || !mounted) return;
       await _saveShared(cleaned, result);
     } finally {

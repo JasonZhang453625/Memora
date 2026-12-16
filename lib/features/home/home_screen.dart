@@ -38,7 +38,6 @@ class HomeScreen extends ConsumerStatefulWidget {
 class _HomeScreenState extends ConsumerState<HomeScreen>
     with WidgetsBindingObserver {
   final _articleScrollController = ScrollController();
-  final _addAnchor = GlobalKey();
   GlobalKey? _arrivalKey;
   String? _arrivingId;
   bool _adding = false;
@@ -51,7 +50,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     late final AddMemoryTransition request;
     request = AddMemoryTransition(
       initialUrl: url,
-      button: AddMemoryTransition.boundsOf(_addAnchor),
       onSaved: (id) {
         if (!mounted) return;
         saved = id;
@@ -287,7 +285,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                     ),
                   ),
                   Positioned(
-                    key: _addAnchor,
                     right: 16,
                     bottom: 18 + bottomInset,
                     child: GlassButton(

@@ -173,6 +173,7 @@ class LongTermMemory {
   Set<String> get hiddenHistory =>
       Set<String>.from(_state['hidden'] as List? ?? const []);
   bool get paused => _state['paused'] == true;
+  bool get _serverLearning => _state['serverLearning'] == true;
   bool get chatLearning => !paused && _state['chatSince'] != null;
   bool get noteLearning => !paused && _state['noteSince'] != null;
 
@@ -581,7 +582,8 @@ class LongTermMemory {
     DateTime Function()? clock,
   }) async {
     final owner = answer.aiRunOwnerUserId, device = answer.aiRunOwnerDeviceId;
-    if (owner == null ||
+    if (answer.cloudAgent ||
+        owner == null ||
         device == null ||
         !_validChat(answer, owner, device) ||
         !AccountVault.current.isBoxOpen(boxName)) {
@@ -590,6 +592,7 @@ class LongTermMemory {
     final memory = await open(owner, clock: clock);
     final since = memory._state['chatSince'] as int?;
     if (memory.paused ||
+        memory._serverLearning ||
         since == null ||
         answer.createdAt.millisecondsSinceEpoch <= since) {
       return;
@@ -745,7 +748,7 @@ class LongTermMemory {
     final noteSince = state['noteSince'] as int?;
     if (paused) return;
     final remote = Set<String>.from(state['syncRemote'] as List? ?? const []);
-    final notes = noteSince == null || articles == null
+    final notes = _serverLearning || noteSince == null || articles == null
         ? null
         : {
             for (final a in articles)
@@ -823,7 +826,8 @@ class LongTermMemory {
       state.remove('request');
       state.remove('digest');
     }
-    if (repository != null &&
+    if (!_serverLearning &&
+        repository != null &&
         _reconcilePatterns(state, data, repository, device)) {
       changed = true;
     }
@@ -1005,7 +1009,8 @@ class LongTermMemory {
     final request = explicit != null && !MemoryEvaluator.isQuestion(part);
     MemoryPlan? consider;
     String? task;
-    if (!request &&
+    if (!_serverLearning &&
+        !request &&
         !attachments &&
         !MemoryEvaluator.isNote(raw) &&
         chatLearning &&
@@ -1447,7 +1452,8 @@ class LongTermMemory {
     } else {
       if (p.claims.isEmpty) return result('denied');
       if (p.automatic &&
-          (attempt == null ||
+          (_serverLearning ||
+              attempt == null ||
               attempt.query != question ||
               attempt.aiRunOwnerUserId != _userId ||
               attempt.aiRunRequestKey != requestId ||

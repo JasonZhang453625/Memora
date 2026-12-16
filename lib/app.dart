@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 import 'config/theme.dart';
 import 'config/routes.dart';
+import 'features/shell/share_handler.dart';
 import 'shared/providers/locale_provider.dart';
 import 'shared/providers/ai_providers.dart';
 import 'shared/providers/settings_providers.dart';
@@ -92,11 +93,14 @@ class App extends ConsumerWidget {
               ),
             ),
             child: GlassToasterOverlay(
-              child: AgentClientToolHost(
-                child: ProcessingQueueHost(
-                  child: SummaryReadyHost(
-                    router: appRouter,
-                    child: AppUpdateHost(child: AutoSyncHost(child: child!)),
+              child: ShareHandler(
+                navigatorKey: rootNavigatorKey,
+                child: AgentClientToolHost(
+                  child: ProcessingQueueHost(
+                    child: SummaryReadyHost(
+                      router: appRouter,
+                      child: AppUpdateHost(child: AutoSyncHost(child: child!)),
+                    ),
                   ),
                 ),
               ),

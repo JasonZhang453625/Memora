@@ -218,8 +218,36 @@ void main() {
       final notifications = await _mountFlow(tester, c, router: appRouter);
       final add = find.byKey(const ValueKey('home-add-button'));
       await tester.tap(add);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final page = find.byType(AddArticleScreen);
+      final filter = find.ancestor(
+        of: page,
+        matching: find.byType(ImageFiltered),
+      );
+      expect(tester.getTopLeft(page), Offset.zero);
+      expect(tester.getBottomRight(page), const Offset(384, 853));
+      final initialBlur = tester.widget<ImageFiltered>(filter);
+      expect(initialBlur.enabled, isTrue);
+      final content = find.byKey(const ValueKey('add-memory-content'));
+      expect(tester.widget<Opacity>(content).opacity, 0);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(tester.widget<Opacity>(content).opacity, inExclusiveRange(0, 1));
+      final field = find
+          .descendant(of: page, matching: find.byType(TextField))
+          .first;
+      final entering = tester.getTopLeft(field);
+      expect(
+        tester.widget<ImageFiltered>(filter).imageFilter,
+        isNot(initialBlur.imageFilter),
+      );
       await tester.pumpAndSettle();
-      expect(find.byType(AddArticleScreen), findsOneWidget);
+      expect(tester.widget<Opacity>(content).opacity, 1);
+      expect(tester.widget<ImageFiltered>(filter).enabled, isFalse);
+      expect(tester.getTopLeft(page), Offset.zero);
+      final settled = tester.getTopLeft(field);
+      expect(entering.dx, settled.dx);
+      expect(entering.dy - settled.dy, inExclusiveRange(0, 12));
       await tester.enterText(
         find.byType(TextField).first,
         'https://example.org/learning',

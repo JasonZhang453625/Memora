@@ -11,6 +11,7 @@ import 'package:memora/features/add_passage/add_passage_screen.dart';
 import 'package:memora/shared/providers/passage_providers.dart';
 import 'package:memora/shared/providers/settings_providers.dart';
 import 'package:memora/shared/widgets/glass_surface.dart';
+import 'package:memora/shared/widgets/memora_wave.dart';
 
 class _Picker extends FilePicker {
   List<PlatformFile>? selection;
@@ -381,5 +382,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(recorder.saved, isNull);
     expect(find.text('invalid'), findsOneWidget);
+  });
+
+  testWidgets('save GlassButton uses white foreground text and saving indicator', (
+    tester,
+  ) async {
+    final recorder = await open(tester);
+    final saveButton = tester.widget<GlassButton>(find.byType(GlassButton));
+    expect(saveButton.material, GlassMaterial.tinted);
+    expect(saveButton.foregroundColor, Colors.white);
+
+    final pending = recorder.pending = Completer<void>();
+    await tester.enterText(find.byType(TextField).last, '一条记忆');
+    await tester.tap(find.text('保存记忆'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final wave = tester.widget<MemoraWave>(find.byType(MemoraWave));
+    expect(wave.ink, Colors.white);
+
+    pending.complete();
+    await tester.pumpAndSettle();
   });
 }

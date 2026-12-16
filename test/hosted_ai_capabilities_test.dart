@@ -62,6 +62,37 @@ void main() {
       );
     });
 
+    test('v4 uses chat models even when the image model list is stale', () {
+      for (final models in [
+        <String>[],
+        ['old-model'],
+      ]) {
+        final caps = HostedAiCapabilities.fromJson({
+          'agent': {
+            'available': true,
+            'protocolVersion': 4,
+            'chatRuns': {
+              ..._chatRunsV2(),
+              'models': ['future-model'],
+            },
+            'imageInput': {
+              'models': models,
+              'mimeTypes': ['image/png'],
+              'maxImages': 2,
+              'maxImageBytes': 1024,
+              'maxTotalImageBytes': 2048,
+              'maxBodyBytes': 4096,
+            },
+          },
+        });
+        expect(
+          hostedAgentImageInputForModel(caps, 'future-model')?.maxImages,
+          2,
+        );
+        expect(hostedAgentImageInputForModel(caps, 'old-model'), isNull);
+      }
+    });
+
     test('handles malformed payloads without throwing', () {
       final capabilities = HostedAiCapabilities.fromJson({
         'chat': {'models': 'not-a-list'},

@@ -332,8 +332,8 @@ class GlassOptics {
     );
   }
 
-  /// High-blur Liquid Glass notification toast (`GlassOptics.toast`).
-  factory GlassOptics.toast({required bool dark, Color? outlineColor}) {
+  /// High-blur iOS-style Liquid Glass notification toast (`GlassOptics.toast`).
+  factory GlassOptics.toast({required bool dark}) {
     return GlassOptics(
       bevel: 48.0,
       refract: 34.0,
@@ -341,9 +341,9 @@ class GlassOptics {
       bendCurve: 2.4,
       bendDepth: 1.05,
       frostBlur: 4.8,
-      tintCover: dark ? 0.50 : 0.56,
+      tintCover: dark ? 0.52 : 0.60,
       saturation: 1.55,
-      rim: dark ? 0.54 : 0.58,
+      rim: dark ? 0.56 : 0.60,
       topRefl: dark ? 0.14 : 0.04,
       inner: dark ? 0.05 : 0.015,
       caustic: 0.06,
@@ -351,9 +351,9 @@ class GlassOptics {
       shadowSoftness: 38.0,
       shadowOffset: 12.0,
       shadowFlush: true,
-      outlineColor: outlineColor ?? const Color(0xFF00AEEF),
-      outlineAlpha: dark ? 0.72 : 0.68,
-      outlineWidth: 1.25,
+      outlineColor: dark ? Colors.white : Colors.black,
+      outlineAlpha: dark ? 0.20 : 0.10,
+      outlineWidth: 0.85,
     );
   }
 

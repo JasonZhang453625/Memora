@@ -746,7 +746,7 @@ class _StatCard extends StatelessWidget {
               Text(
                 label,
                 style: theme.textTheme.bodySmall?.copyWith(
-                  color: isDark ? Colors.white54 : const Color(0xFF6C8594),
+                  color: isDark ? Colors.white54 : Colors.black,
                 ),
               ),
             ],

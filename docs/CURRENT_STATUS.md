@@ -15,6 +15,8 @@
 
 v2.9.5 的[云端 Agent P1 与 P2](CLOUD_AGENT.md) 支持账号级长期记忆、自动评估、历史对话检索和已同步资料库的查读与编辑。服务端协商 `agent.cloudAgentVersion = 1`，普通聊天即可使用，不显示记忆记录时间。未同步资料与旧服务端继续支持[原设备路径](PERSONAL_AGENT_MEMORY.md)。笔记自动学习需要单独授权，笔记修改需要确认。K80 独立测试包已通过合成账号、隔离服务端、真实模型联调和跨会话回读。
 
+**开发中**的[长期记忆评估 v2](CLOUD_AGENT.md#p1-长期记忆)按会话增量评估用户消息，复核建议后再写入，并支持跨会话复盘和服务端语义检索。新增 `agentMemoryEvaluatorVersion` 协商，防止暂时回退时设备重复学习。沿用现有账号、对话和 v3 同步协议。上述 v2.9.5 的 K80 记录不覆盖本次改动。
+
 ## 账号与同步升级
 
 完整行为见[账号规则与验收场景](ACCOUNT_DATA_RULES.md)。`AccountVault` 按身份打开 Hive 资料库。未上传的修改、附件、草稿、索引和任务保留在原资料库。升级逻辑对应 `test/account_vault_test.dart`。

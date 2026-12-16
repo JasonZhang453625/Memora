@@ -197,7 +197,7 @@ GoRouter createAppRouter() => GoRouter(
           key: state.pageKey,
           transitionDuration: still
               ? Duration.zero
-              : const Duration(milliseconds: 340),
+              : const Duration(milliseconds: 420),
           reverseTransitionDuration: still
               ? Duration.zero
               : const Duration(milliseconds: 270),

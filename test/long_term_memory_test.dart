@@ -139,6 +139,36 @@ void main() {
   });
 
   test(
+    'automatic learning has one owner across sync and temporary device fallback',
+    () async {
+      expect(memory.plan('我叫林森')?.automatic, isTrue);
+      final batch = await memory.prepareMemorySync();
+      await memory.acceptMemorySync(batch, {
+        'protocolVersion': 3,
+        'personalMemoryVersion': 1,
+        'agentMemoryEvaluatorVersion': 2,
+        'accountId': 'user',
+        'deviceId': 'device',
+        'cursor': batch.cursor.toString(),
+        'unchanged': true,
+        'results': [],
+      }, device: 'device');
+      memory = await open();
+      expect(memory.chatLearning, isTrue);
+      expect(memory.plan('我叫林森')?.automatic, isNot(true));
+      await observe('我正在准备考研');
+      await observe('我一直喜欢喝咖啡');
+      await observe('用表格帮我整理一下');
+      await observe('用表格帮我整理一下', thread: 'other');
+      expect(memory.facts, isEmpty);
+      expect((await memory.prepareMemorySync()).events, isEmpty);
+      expect((await run('记住我的名字是林森'))['status'], 'saved');
+      expect((await run('我叫什么名字？'))['text'], contains('林森'));
+      expect((await run('忘记我的名字'))['status'], 'forgotten');
+    },
+  );
+
+  test(
     'explicit memory is durable, correctable and independent of note drafts and chat context',
     () async {
       const q = '帮我记一下，我的名字是Jason';

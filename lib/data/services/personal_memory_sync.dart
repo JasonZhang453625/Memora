@@ -242,6 +242,27 @@ extension PersonalMemorySync on LongTermMemory {
     return true;
   }
 
+  // Negotiated per vault after validating the reply identity. A temporary
+  // loss of cloud readiness must not start a second rule-based learner.
+  bool _applyEvaluator(Map<String, dynamic> state, Map<String, dynamic> reply) {
+    final version = reply['agentMemoryEvaluatorVersion'];
+    if (version != null && (version is! int || version < 1)) {
+      throw const FormatException('Invalid memory evaluator version.');
+    }
+    final managed = version is int && version >= 2;
+    if (managed == (state['serverLearning'] == true)) return false;
+    if (managed) {
+      state['serverLearning'] = true;
+      state.remove('patterns');
+    } else {
+      state.remove('serverLearning');
+      // A rollback must not rescan notes collected while cloud learning
+      // was in charge, even if this device had a legacy note grant.
+      if (state['noteSince'] != null) state['noteCursor'] = _now;
+    }
+    return true;
+  }
+
   Future<MemorySyncResult> acceptMemorySync(
     MemorySyncBatch sent,
     Map<String, dynamic> reply, {
@@ -270,7 +291,8 @@ extension PersonalMemorySync on LongTermMemory {
         throw const FormatException('Invalid memory acknowledgement.');
       }
       final state = _state;
-      if (_applyAccountPolicy(state, reply['agentPolicy'])) {
+      final engineChanged = _applyEvaluator(state, reply);
+      if (_applyAccountPolicy(state, reply['agentPolicy']) || engineChanged) {
         await _commit(state, facts, fromSync: true);
       }
       return (pushed: 0, applied: 0, conflicts: 0, more: false);
@@ -511,8 +533,10 @@ extension PersonalMemorySync on LongTermMemory {
     state['syncPending'] = pending;
     state['syncRemote'] = remote.toList();
     state['syncCursor'] = head;
+    final engineChanged = _applyEvaluator(state, reply);
     final policyChanged = _applyAccountPolicy(state, reply['agentPolicy']);
     final affected =
+        engineChanged ||
         policyChanged ||
         applied > 0 ||
         external.isNotEmpty ||

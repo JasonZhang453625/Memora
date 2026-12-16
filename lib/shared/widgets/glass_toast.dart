@@ -777,7 +777,6 @@ class _AnimatedGlassToastSlotState extends State<_AnimatedGlassToastSlot>
               child: GlassToastCard(
                 item: widget.entry.item,
                 showContent: isFront,
-                showCornerClose: isFront && !leaving,
                 onDismiss: () => widget.onDismiss(Offset.zero),
               ),
             ),
@@ -797,14 +796,12 @@ class GlassToastCard extends StatelessWidget {
 
   final GlassToastItem item;
   final bool showContent;
-  final bool showCornerClose;
   final VoidCallback onDismiss;
 
   const GlassToastCard({
     super.key,
     required this.item,
     this.showContent = true,
-    this.showCornerClose = true,
     required this.onDismiss,
   });
 
@@ -812,10 +809,7 @@ class GlassToastCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
-    final primary = theme.colorScheme.primary;
     final fg = dark ? Colors.white : const Color(0xFF171717);
-    final cornerBg = dark ? const Color(0xFF262626) : Colors.white;
-    final cornerFg = dark ? const Color(0xFFD4D4D4) : const Color(0xFF525252);
 
     return Material(
       type: MaterialType.transparency,
@@ -839,7 +833,7 @@ class GlassToastCard extends StatelessWidget {
             controller: null,
             child: GlassSurface(
               material: GlassMaterial.clear,
-              optics: GlassOptics.toast(dark: dark, outlineColor: primary),
+              optics: GlassOptics.toast(dark: dark),
               tintColor: dark ? const Color(0xFF10161E) : Colors.white,
               borderRadius: cardBorderRadius,
               restHeight: minBannerHeight,
@@ -849,7 +843,7 @@ class GlassToastCard extends StatelessWidget {
                   opacity: showContent ? 1.0 : 0.0,
                   duration: const Duration(milliseconds: 180),
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 14, 14, 14),
+                    padding: const EdgeInsets.fromLTRB(18, 14, 16, 14),
                     child: Row(
                       mainAxisSize: MainAxisSize.max,
                       crossAxisAlignment: CrossAxisAlignment.center,
@@ -909,39 +903,6 @@ class GlassToastCard extends StatelessWidget {
               ),
             ),
           ),
-          if (showCornerClose)
-            Positioned(
-              top: -6,
-              left: -6,
-              child: Semantics(
-                button: true,
-                label: MaterialLocalizations.of(context).closeButtonTooltip,
-                child: GestureDetector(
-                  key: const ValueKey('glass-toast-close-button'),
-                  onTap: onDismiss,
-                  child: Container(
-                    width: 22,
-                    height: 22,
-                    decoration: BoxDecoration(
-                      color: cornerBg,
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: primary.withValues(alpha: dark ? 0.65 : 0.55),
-                        width: 1.0,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: dark ? 0.30 : 0.12),
-                          blurRadius: 6,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
-                    ),
-                    child: Icon(Icons.close_rounded, size: 12, color: cornerFg),
-                  ),
-                ),
-              ),
-            ),
         ],
       ),
     );

@@ -1,7 +1,6 @@
 import 'dart:async';
-import 'dart:io' show Platform;
 
-import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -15,7 +14,6 @@ import '../../shared/utils/breakpoints.dart';
 import '../../shared/widgets/glass_backdrop.dart';
 import 'glass_bottom_navigation.dart';
 import 'glass_navigation_rail.dart';
-import 'share_handler.dart';
 
 class AppShell extends ConsumerStatefulWidget {
   final StatefulNavigationShell navigationShell;
@@ -164,7 +162,7 @@ class _AppShellState extends ConsumerState<AppShell> {
         }
 
         // Decide layout based on available width.
-        Widget shell = isDesktop
+        return isDesktop
             ? _DesktopShell(
                 navigationShell: widget.navigationShell,
                 destinations: destinations,
@@ -195,11 +193,6 @@ class _AppShellState extends ConsumerState<AppShell> {
                 },
                 offlineBanner: offlineBanner,
               );
-
-        if (!kIsWeb && !Platform.isWindows) {
-          return ShareHandler(child: shell);
-        }
-        return shell;
       },
     );
   }

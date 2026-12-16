@@ -178,6 +178,11 @@ void main() {
     );
   }
 
+  testWidgets('public page reads have a distinct label', (tester) async {
+    await render(tester, ['{"tool":"read_url","state":"completed"}']);
+    expect(find.text('阅读网页'), findsOneWidget);
+  });
+
   testWidgets(
     'personal recall stays implicit while mutations and searches remain visible',
     (tester) async {

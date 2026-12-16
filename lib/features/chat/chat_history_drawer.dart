@@ -39,9 +39,7 @@ class ChatHistoryDrawer extends StatelessWidget {
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
     final screenWidth = MediaQuery.sizeOf(context).width;
-    final drawerBg = dark
-        ? const Color(0xFF0D1117)
-        : const Color(0xFFF6F9FC);
+    final drawerBg = dark ? const Color(0xFF0D1117) : const Color(0xFFF6F9FC);
 
     return RepaintBoundary(
       child: Drawer(
@@ -55,11 +53,9 @@ class ChatHistoryDrawer extends StatelessWidget {
         // whole surface so scrolled list content can never paint outside it.
         clipBehavior: Clip.hardEdge,
         child: SafeArea(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          child: Stack(
+            fit: StackFit.expand,
             children: [
-              // Opaque header: the thread list scrolls *under* the
-              // new-chat button, never over it.
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -87,166 +83,178 @@ class ChatHistoryDrawer extends StatelessWidget {
                       ],
                     ),
                   ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    child: SizedBox(
-                      width: double.infinity,
-                      child: GlassButton(
-                        key: const ValueKey('chat-new-thread-button'),
-                        dimension: 46,
-                        material: GlassMaterial.tinted,
-                        tintColor: dark
-                            ? const Color(0xFF00AEEF)
-                            : const Color(0xFF10273F),
-                        foregroundColor: Colors.white,
-                        onPressed: enabled
-                            ? () => _startNewThread(context)
-                            : null,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(Icons.add_comment_outlined, size: 19),
-                            const SizedBox(width: 8),
-                            Text(s.chatNew),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                ],
-              ),
-              Expanded(
-              child: ClipRect(
-                child: threads.isEmpty
-                    ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(24),
-                          child: Text(
-                            s.chatNoHistory,
-                            textAlign: TextAlign.center,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                      )
-                    : ScrollConfiguration(
-                        behavior: ScrollConfiguration.of(
-                          context,
-                        ).copyWith(overscroll: false),
-                        child: ListView.builder(
-                          key: const ValueKey('chat-thread-list'),
-                          clipBehavior: Clip.hardEdge,
-                          physics: const BouncingScrollPhysics(
-                            parent: AlwaysScrollableScrollPhysics(),
-                          ),
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          itemCount: threads.length,
-                          itemBuilder: (context, index) {
-                            final thread = threads[index];
-                            final isActive = thread.id == activeThreadId;
-                            final tile = Builder(
-                              builder: (tileContext) => ListTile(
-                                key: ValueKey('chat-thread-${thread.id}'),
-                                dense: true,
-                                visualDensity: const VisualDensity(
-                                  vertical: -1,
-                                ),
-                                selected: isActive,
-                                selectedTileColor: Colors.transparent,
-                                selectedColor: dark
-                                    ? Colors.white
-                                    : const Color(0xFF10273F),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(16),
-                                ),
-                                leading: Icon(
-                                  isActive
-                                      ? Icons.chat_rounded
-                                      : Icons.chat_bubble_outline_rounded,
-                                  size: 20,
-                                ),
-                                title: Text(
-                                  thread.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: isActive
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
+                  Expanded(
+                    child: ClipRect(
+                      child: threads.isEmpty
+                          ? Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(24),
+                                child: Text(
+                                  s.chatNoHistory,
+                                  textAlign: TextAlign.center,
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
                                   ),
                                 ),
-                                subtitle: thread.lastMessagePreview.isEmpty
-                                    ? null
-                                    : Text(
-                                        thread.lastMessagePreview,
+                              ),
+                            )
+                          : ScrollConfiguration(
+                              behavior: ScrollConfiguration.of(
+                                context,
+                              ).copyWith(overscroll: false),
+                              child: ListView.builder(
+                                key: const ValueKey('chat-thread-list'),
+                                clipBehavior: Clip.hardEdge,
+                                physics: const BouncingScrollPhysics(
+                                  parent: AlwaysScrollableScrollPhysics(),
+                                ),
+                                padding: const EdgeInsets.only(
+                                  top: 4,
+                                  bottom: 76,
+                                ),
+                                itemCount: threads.length,
+                                itemBuilder: (context, index) {
+                                  final thread = threads[index];
+                                  final isActive = thread.id == activeThreadId;
+                                  final tile = Builder(
+                                    builder: (tileContext) => ListTile(
+                                      key: ValueKey('chat-thread-${thread.id}'),
+                                      dense: true,
+                                      visualDensity: const VisualDensity(
+                                        vertical: -1,
+                                      ),
+                                      selected: isActive,
+                                      selectedTileColor: Colors.transparent,
+                                      selectedColor: dark
+                                          ? Colors.white
+                                          : const Color(0xFF10273F),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(16),
+                                      ),
+                                      leading: Icon(
+                                        isActive
+                                            ? Icons.chat_rounded
+                                            : Icons.chat_bubble_outline_rounded,
+                                        size: 20,
+                                      ),
+                                      title: Text(
+                                        thread.title,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: isActive
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                        ),
                                       ),
-                                trailing: thread.isPinned
-                                    ? Icon(
-                                        Icons.push_pin_rounded,
-                                        key: ValueKey(
-                                          'chat-thread-pin-${thread.id}',
-                                        ),
-                                        size: 16,
-                                        color: theme.colorScheme.primary,
-                                      )
-                                    : null,
-                                onTap: enabled
-                                    ? () => _selectThread(context, thread.id)
-                                    : null,
-                                onLongPress: enabled
-                                    ? () => _showThreadActions(
-                                        tileContext,
-                                        thread,
-                                      )
-                                    : null,
-                              ),
-                            );
-                            return Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 3,
-                              ),
-                              child: isActive
-                                  ? DecoratedBox(
-                                      decoration: BoxDecoration(
-                                        color: dark
-                                            ? const Color(0xFF1A222C)
-                                            : Colors.white,
-                                        borderRadius: BorderRadius.circular(16),
-                                        border: Border.all(
-                                          color: dark
-                                              ? Colors.white.withValues(
-                                                  alpha: 0.14,
-                                                )
-                                              : Colors.black.withValues(
-                                                  alpha: 0.07,
-                                                ),
-                                          width: 0.85,
-                                        ),
-                                        boxShadow: [
-                                          BoxShadow(
-                                            color: Colors.black.withValues(
-                                              alpha: dark ? 0.22 : 0.05,
+                                      subtitle:
+                                          thread.lastMessagePreview.isEmpty
+                                          ? null
+                                          : Text(
+                                              thread.lastMessagePreview,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
                                             ),
-                                            blurRadius: 10,
-                                            offset: const Offset(0, 2),
-                                          ),
-                                        ],
-                                      ),
-                                      child: tile,
-                                    )
-                                  : tile,
-                            );
-                          },
-                        ),
-                      ),
+                                      trailing: thread.isPinned
+                                          ? Icon(
+                                              Icons.push_pin_rounded,
+                                              key: ValueKey(
+                                                'chat-thread-pin-${thread.id}',
+                                              ),
+                                              size: 16,
+                                              color: theme.colorScheme.primary,
+                                            )
+                                          : null,
+                                      onTap: enabled
+                                          ? () => _selectThread(
+                                              context,
+                                              thread.id,
+                                            )
+                                          : null,
+                                      onLongPress: enabled
+                                          ? () => _showThreadActions(
+                                              tileContext,
+                                              thread,
+                                            )
+                                          : null,
+                                    ),
+                                  );
+                                  return Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 3,
+                                    ),
+                                    child: isActive
+                                        ? DecoratedBox(
+                                            decoration: BoxDecoration(
+                                              color: dark
+                                                  ? const Color(0xFF1A222C)
+                                                  : Colors.white,
+                                              borderRadius:
+                                                  BorderRadius.circular(16),
+                                              border: Border.all(
+                                                color: dark
+                                                    ? Colors.white.withValues(
+                                                        alpha: 0.14,
+                                                      )
+                                                    : Colors.black.withValues(
+                                                        alpha: 0.07,
+                                                      ),
+                                                width: 0.85,
+                                              ),
+                                              boxShadow: [
+                                                BoxShadow(
+                                                  color: Colors.black
+                                                      .withValues(
+                                                        alpha: dark
+                                                            ? 0.22
+                                                            : 0.05,
+                                                      ),
+                                                  blurRadius: 10,
+                                                  offset: const Offset(0, 2),
+                                                ),
+                                              ],
+                                            ),
+                                            child: tile,
+                                          )
+                                        : tile,
+                                  );
+                                },
+                              ),
+                            ),
+                    ),
+                  ),
+                ],
               ),
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: Align(
+                  alignment: Alignment.bottomLeft,
+                  child: GlassButton(
+                    key: const ValueKey('chat-new-thread-button'),
+                    dimension: 48,
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    material: GlassMaterial.tinted,
+                    tintColor: theme.colorScheme.primary,
+                    foregroundColor: Colors.white,
+                    onPressed: enabled ? () => _startNewThread(context) : null,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.add_comment_outlined, size: 20),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            s.chatNew,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
             ],
           ),
@@ -267,8 +275,7 @@ class ChatHistoryDrawer extends StatelessWidget {
         ? box.localToGlobal(Offset.zero, ancestor: overlayBox) & box.size
         : null;
     final screenHeight = MediaQuery.sizeOf(tileContext).height;
-    final openUp =
-        anchorRect != null && anchorRect.bottom + 180 > screenHeight;
+    final openUp = anchorRect != null && anchorRect.bottom + 180 > screenHeight;
 
     final action = await navigator.push(
       GlassMenuRoute<_ChatThreadAction>(

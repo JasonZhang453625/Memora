@@ -250,6 +250,13 @@ class _Activity {
     );
 
     return switch (call.tool) {
+      'read_url' => item(
+        Icons.language_rounded,
+        '阅读网页',
+        'Read web page',
+        'Reading web page',
+        zh ? '网页' : 'Web',
+      ),
       'web_search' => item(
         Icons.public_rounded,
         '联网搜索',

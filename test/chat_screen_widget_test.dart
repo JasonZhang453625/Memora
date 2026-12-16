@@ -1297,6 +1297,72 @@ void main() {
     },
   );
 
+  testWidgets(
+    'history follows a mid-page drag and settles by distance or speed',
+    (tester) async {
+      await pumpChat(tester, articles: []);
+      final center = tester.getCenter(find.byType(ChatScreen));
+      final drawer = find.byType(Drawer);
+
+      final gesture = await tester.startGesture(center);
+      await gesture.moveBy(const Offset(60, 0));
+      await tester.pump();
+      final first = tester.getTopRight(drawer).dx;
+      expect(first, inExclusiveRange(0, 100));
+      await gesture.moveBy(const Offset(40, 0));
+      await tester.pump();
+      expect(tester.getTopRight(drawer).dx, closeTo(first + 40, 1));
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(drawer, findsNothing);
+
+      await tester.dragFrom(center, const Offset(10, -160));
+      await tester.pumpAndSettle();
+      expect(drawer, findsNothing);
+      await tester.flingFrom(center, const Offset(-100, 0), 1000);
+      await tester.pumpAndSettle();
+      expect(drawer, findsNothing);
+      await tester.flingFrom(center, const Offset(100, 0), 1000);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(drawer).dx, closeTo(0, 1));
+      expect(find.text('Chat History'), findsOneWidget);
+    },
+  );
+
+  testWidgets('wide code scrolls horizontally without opening history', (
+    tester,
+  ) async {
+    final now = DateTime.utc(2026, 7, 30);
+    await pumpChat(
+      tester,
+      articles: [],
+      threads: [
+        ChatThread(id: 't', title: 'Code', createdAt: now, updatedAt: now),
+      ],
+      messages: [
+        ChatMessageRecord(
+          id: 'code',
+          threadId: 't',
+          role: ChatMessageRole.assistant,
+          content: '```dart\n${'x' * 200}\n```',
+          createdAt: now,
+        ),
+      ],
+    );
+    final code = find.byWidgetPredicate(
+      (w) => w is SingleChildScrollView && w.scrollDirection == Axis.horizontal,
+    );
+    final scroll = tester.state<ScrollableState>(
+      find.descendant(of: code, matching: find.byType(Scrollable)),
+    );
+    await tester.drag(code, const Offset(-250, 0));
+    await tester.pumpAndSettle();
+    expect(scroll.position.pixels, greaterThan(0));
+    await tester.fling(code, const Offset(100, 0), 1000);
+    await tester.pumpAndSettle();
+    expect(find.byType(Drawer), findsNothing);
+  });
+
   testWidgets('restores the most recent local chat after rebuilding', (
     tester,
   ) async {
@@ -1477,6 +1543,52 @@ void main() {
       expect(find.byType(AnimatedSize), findsOneWidget);
     },
   );
+
+  testWidgets('jump button tracks overflow even without scrolling', (
+    tester,
+  ) async {
+    final now = DateTime.utc(2026, 8, 1);
+    final thread = ChatThread(
+      id: 'resize',
+      title: 'Resize',
+      createdAt: now,
+      updatedAt: now,
+    );
+    await pumpChat(
+      tester,
+      articles: [],
+      threads: [thread],
+      messages: [
+        ChatMessageRecord(
+          id: 'question',
+          threadId: thread.id,
+          role: ChatMessageRole.user,
+          content: List.filled(16, 'Question').join('\n'),
+          createdAt: now,
+        ),
+      ],
+    );
+    await tester.pumpAndSettle();
+    final button = find.byKey(const ValueKey('chat-jump-button'));
+    final list = find.byKey(const ValueKey('chat-message-list'));
+    final position = tester.widget<ListView>(list).controller!.position;
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(400, 360));
+    await tester.pumpAndSettle();
+    expect(position.extentAfter, greaterThan(1));
+    expect(button, findsOneWidget);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(position.extentAfter, lessThanOrEqualTo(1));
+    expect(button, findsNothing);
+    position.jumpTo(0);
+    await tester.pumpAndSettle();
+    expect(button, findsOneWidget);
+    await tester.binding.setSurfaceSize(const Size(400, 1000));
+    await tester.pumpAndSettle();
+    expect(position.maxScrollExtent, 0);
+    expect(button, findsNothing);
+  });
 
   testWidgets('left sidebar creates a new chat and lists saved chats', (
     tester,
@@ -1704,63 +1816,82 @@ void main() {
     );
   });
 
-  testWidgets('chat history bounces back at both edges under a fixed header', (
-    tester,
-  ) async {
-    final now = DateTime.utc(2026, 8, 9);
-    final threads = List.generate(
-      16,
-      (index) => ChatThread(
-        id: 'overflow-$index',
-        title: 'Chat $index',
-        createdAt: now.subtract(Duration(minutes: index)),
-        updatedAt: now.subtract(Duration(minutes: index)),
-      ),
-    );
-    await pumpChat(tester, articles: [], threads: threads);
-    await tester.tap(find.byKey(const ValueKey('chat-sidebar-button')));
-    await tester.pumpAndSettle();
-
-    final list = find.byKey(const ValueKey('chat-thread-list'));
-    final first = find.byKey(const ValueKey('chat-thread-overflow-0'));
-    final header = find.byKey(const ValueKey('chat-new-thread-button'));
-    final headerTop = tester.getTopLeft(header).dy;
-    final scrollable = find.descendant(
-      of: list,
-      matching: find.byType(Scrollable),
-    );
-    final position = tester.state<ScrollableState>(scrollable).position;
-    expect(position.maxScrollExtent, greaterThan(0));
-    final title = find.descendant(of: first, matching: find.text('Chat 0'));
-    expect(tester.widget<Text>(title).style?.fontSize, 16);
-
-    for (final atTop in [true, false]) {
-      if (!atTop) {
-        position.jumpTo(position.maxScrollExtent);
-        await tester.pumpAndSettle();
-      }
-      final gesture = await tester.startGesture(tester.getCenter(list));
-      final step = Offset(0, atTop ? 60 : -60);
-      await gesture.moveBy(step);
-      await tester.pump();
-      await gesture.moveBy(step);
-      await tester.pump();
-      expect(position.outOfRange, isTrue);
-      expect(tester.getTopLeft(header).dy, closeTo(headerTop, 0.01));
-      await gesture.up();
-      await tester.pumpAndSettle();
-      expect(
-        position.pixels,
-        atTop ? position.minScrollExtent : position.maxScrollExtent,
+  testWidgets(
+    'new chat floats at bottom left while history bounces at both edges',
+    (tester) async {
+      final now = DateTime.utc(2026, 8, 9);
+      final threads = List.generate(
+        16,
+        (index) => ChatThread(
+          id: 'overflow-$index',
+          title: 'Chat $index',
+          createdAt: now.subtract(Duration(minutes: index)),
+          updatedAt: now.subtract(Duration(minutes: index)),
+        ),
       );
-      if (atTop) {
+      await pumpChat(tester, articles: [], threads: threads);
+      await tester.tap(find.byKey(const ValueKey('chat-sidebar-button')));
+      await tester.pumpAndSettle();
+
+      final list = find.byKey(const ValueKey('chat-thread-list'));
+      final first = find.byKey(const ValueKey('chat-thread-overflow-0'));
+      final button = find.byKey(const ValueKey('chat-new-thread-button'));
+      final newChat = tester.widget<GlassButton>(button);
+      final send = tester.widget<GlassButton>(
+        find.byKey(const ValueKey('chat-send-button')),
+      );
+      expect(newChat.material, send.material);
+      expect(newChat.tintColor, send.tintColor);
+      expect(newChat.foregroundColor, Colors.white);
+      expect(newChat.dimension, send.dimension);
+      final bounds = tester.getRect(button);
+      final drawer = tester.getRect(find.byType(Drawer));
+      expect(bounds.left, drawer.left + 16);
+      expect(bounds.bottom, drawer.bottom - 16);
+      expect(bounds.width, lessThan(drawer.width * 0.6));
+      final scrollable = find.descendant(
+        of: list,
+        matching: find.byType(Scrollable),
+      );
+      final position = tester.state<ScrollableState>(scrollable).position;
+      expect(position.maxScrollExtent, greaterThan(0));
+      final title = find.descendant(of: first, matching: find.text('Chat 0'));
+      expect(tester.widget<Text>(title).style?.fontSize, 16);
+
+      for (final atTop in [true, false]) {
+        if (!atTop) {
+          position.jumpTo(position.maxScrollExtent);
+          await tester.pumpAndSettle();
+        }
+        final gesture = await tester.startGesture(tester.getCenter(list));
+        final step = Offset(0, atTop ? 60 : -60);
+        await gesture.moveBy(step);
+        await tester.pump();
+        await gesture.moveBy(step);
+        await tester.pump();
+        expect(position.outOfRange, isTrue);
         expect(
-          tester.getTopLeft(first).dy,
-          greaterThanOrEqualTo(tester.getTopLeft(list).dy),
+          tester.getRect(button),
+          rectMoreOrLessEquals(bounds, epsilon: 0.01),
         );
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(
+          position.pixels,
+          atTop ? position.minScrollExtent : position.maxScrollExtent,
+        );
+        if (atTop) {
+          expect(
+            tester.getTopLeft(first).dy,
+            greaterThanOrEqualTo(tester.getTopLeft(list).dy),
+          );
+        } else {
+          final last = find.byKey(const ValueKey('chat-thread-overflow-15'));
+          expect(tester.getBottomLeft(last).dy, lessThan(bounds.top));
+        }
       }
-    }
-  });
+    },
+  );
 
   testWidgets('assistant answer shows a save button and saving adds a memory', (
     tester,

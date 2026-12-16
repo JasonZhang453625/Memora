@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
@@ -131,12 +132,113 @@ void main() {
     expect(find.byType(ShareSaveSheet), findsNothing);
 
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    expect(
+      tester.binding.hasScheduledFrame,
+      isTrue,
+      reason: 'resuming with a pending share must request a frame',
+    );
     await tester.pumpAndSettle();
     expect(
       tester.widget<ShareSaveSheet>(find.byType(ShareSaveSheet)).url,
       'https://example.com/resumed',
     );
   });
+
+  testWidgets(
+    'Android native channel drains buffered cold-start and resume shares above Navigator',
+    (tester) async {
+      const shareChannel = MethodChannel('app.memora/share');
+      const shareEventsChannel = MethodChannel('app.memora/share_events');
+      final pendingNative = <List<Map<String, Object?>>>[
+        [
+          {
+            'path': '看这篇文章 https://example.com/native-cold',
+            'mimeType': 'text/plain',
+            'type': 'text',
+          },
+        ],
+      ];
+
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        shareChannel,
+        (call) async {
+          if (call.method == 'drainPendingShares') {
+            final copy = List<List<Map<String, Object?>>>.from(pendingNative);
+            pendingNative.clear();
+            return copy;
+          }
+          return null;
+        },
+      );
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        shareEventsChannel,
+        (call) async => null,
+      );
+      addTearDown(() {
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          shareChannel,
+          null,
+        );
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          shareEventsChannel,
+          null,
+        );
+      });
+
+      final navKey = GlobalKey<NavigatorState>();
+      final repositoryGate = Completer<ArticleRepository>();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            languageIndexProvider.overrideWithValue(1),
+            articleRepositoryProvider.overrideWith(
+              (ref) => repositoryGate.future,
+            ),
+            articlesProvider.overrideWith((ref) => _TestArticlesNotifier(ref)),
+          ],
+          child: MaterialApp(
+            navigatorKey: navKey,
+            builder: (context, child) => ShareHandler(
+              receiveIntents: true,
+              useAndroidNativeChannel: true,
+              navigatorKey: navKey,
+              child: child!,
+            ),
+            home: const Scaffold(body: SizedBox.expand()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.widget<ShareSaveSheet>(find.byType(ShareSaveSheet)).url,
+        'https://example.com/native-cold',
+      );
+      Navigator.of(tester.element(find.byType(ShareSaveSheet))).pop();
+      await tester.pumpAndSettle();
+
+      // Simulate app backgrounded for a while: a new share is buffered natively
+      // without any EventChannel delivery while paused, then drained on resume.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      pendingNative.add([
+        {
+          'path': 'https://example.com/native-after-background',
+          'mimeType': 'text/plain',
+          'type': 'text',
+        },
+      ]);
+      await tester.pump();
+      expect(find.byType(ShareSaveSheet), findsNothing);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<ShareSaveSheet>(find.byType(ShareSaveSheet)).url,
+        'https://example.com/native-after-background',
+      );
+    },
+  );
 
   testWidgets('ShareSaveSheet shows note copy and Liquid Glass action buttons', (
     tester,

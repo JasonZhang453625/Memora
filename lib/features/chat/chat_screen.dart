@@ -3,7 +3,9 @@ import '../../shared/providers/pipeline_provider.dart';
 import 'dart:developer' as developer;
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show BoxHitTestResult, RenderStack;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -322,6 +324,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   Timer? _pendingServerRunResumeRetryTimer;
   final Set<String> _liveServerRunIds = <String>{};
   Future<void>? _hostedCapabilitiesRefresh;
+  final _historyKey = GlobalKey<DrawerControllerState>();
   final GlobalKey _toolsAnchorKey = GlobalKey();
   final GlobalKey _settingsAnchorKey = GlobalKey();
 
@@ -382,13 +385,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         ref.read(hostedAiEnabledProvider)) {
       await _refreshHostedCapabilities(forceNetwork: true);
       if (!mounted) return;
-    }
-    if (images && !ref.read(chatModelSupportsImageInputProvider)) {
-      showAppSnackBar(
-        context,
-        message: ref.read(stringsProvider).chatAttachmentVisionRequired,
-      );
-      return;
     }
     final service = ref.read(chatAttachmentServiceProvider);
     final hostedAgent = ref.read(hostedAgentServiceProvider);
@@ -2809,18 +2805,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
-  /// Updates the jump-to-bottom button's visibility as the user scrolls:
-  /// shown whenever the viewport is not at the very bottom of the list.
-  void _onListScroll() {
-    if (!_scrollController.hasClients) return;
-    final position = _scrollController.position;
-    final atBottom =
-        position.pixels >= position.maxScrollExtent - 1 &&
-        position.maxScrollExtent > 0;
-    final show = !atBottom && position.maxScrollExtent > 0;
+  // Streaming replies and viewport changes can resize the list without scrolling.
+  bool _onListNotification(Notification notification) {
+    final metrics = switch (notification) {
+      ScrollNotification(depth: 0, :final metrics) => metrics,
+      ScrollMetricsNotification(depth: 0, :final metrics) => metrics,
+      _ => null,
+    };
+    if (metrics == null || metrics.axis != Axis.vertical) return false;
+    final show =
+        metrics.maxScrollExtent > metrics.minScrollExtent &&
+        metrics.extentAfter > 1;
     if (show != _showJumpToBottom) {
       setState(() => _showJumpToBottom = show);
     }
+    return false;
   }
 
   /// User-triggered scroll to the latest message (jump-to-bottom button).
@@ -3223,6 +3222,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       if (before != null &&
           after != null &&
           before.activeThreadId != after.activeThreadId) {
+        _showJumpToBottom = false;
         // The first send assigns a durable id to this same composer.
         final created =
             before.activeThreadId == null &&
@@ -3259,13 +3259,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         value: brightness == Brightness.dark
             ? SystemUiOverlayStyle.light
             : SystemUiOverlayStyle.dark,
-        child: Scaffold(
-          // The outer shell handles the keyboard inset and hides navigation.
-          resizeToAvoidBottomInset: false,
-          // Let the drawer be pulled out by a swipe starting anywhere on screen
-          // (edge width 0 → full-width drag), not just the left edge.
-          drawerEdgeDragWidth: 0,
-          drawerEnableOpenDragGesture: drawerEnabled,
+        child: _HistoryLayer(
+          controllerKey: _historyKey,
           drawer: chatState == null
               ? null
               : ChatHistoryDrawer(
@@ -3334,14 +3329,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                           child: GestureDetector(
                             behavior: HitTestBehavior.translucent,
                             onTap: _clearSelectedUserMessage,
-                            child: NotificationListener<ScrollNotification>(
-                              onNotification: (notification) {
-                                if (notification.metrics.axis ==
-                                    Axis.vertical) {
-                                  _onListScroll();
-                                }
-                                return false;
-                              },
+                            child: NotificationListener<Notification>(
+                              onNotification: _onListNotification,
                               child: ListView.builder(
                                 key: const ValueKey('chat-message-list'),
                                 controller: _scrollController,
@@ -3457,7 +3446,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     topAccessory: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (_showJumpToBottom)
+                        if (!chatUnavailable &&
+                            messages.isNotEmpty &&
+                            _showJumpToBottom)
                           Padding(
                             padding: const EdgeInsets.only(bottom: 10),
                             child: _ChatTopButton(
@@ -3509,22 +3500,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Builder(
-                              builder: (drawerContext) => _ChatTopButton(
-                                surfaceKey: const ValueKey(
-                                  'chat-sidebar-surface',
-                                ),
-                                buttonKey: const ValueKey(
-                                  'chat-sidebar-button',
-                                ),
-                                icon: Icons.menu_rounded,
-                                tooltip: s.chatHistory,
-                                onPressed: drawerEnabled
-                                    ? () => Scaffold.of(
-                                        drawerContext,
-                                      ).openDrawer()
-                                    : null,
+                            _ChatTopButton(
+                              surfaceKey: const ValueKey(
+                                'chat-sidebar-surface',
                               ),
+                              buttonKey: const ValueKey('chat-sidebar-button'),
+                              icon: Icons.menu_rounded,
+                              tooltip: s.chatHistory,
+                              onPressed: drawerEnabled
+                                  ? () => _historyKey.currentState?.open()
+                                  : null,
                             ),
                             KeyedSubtree(
                               key: _settingsAnchorKey,
@@ -3555,6 +3540,51 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 }
 
+class _HistoryLayer extends Stack {
+  _HistoryLayer({
+    required GlobalKey<DrawerControllerState> controllerKey,
+    required Widget? drawer,
+    required Widget body,
+  }) : super(
+         fit: StackFit.expand,
+         children: [
+           // The outer shell handles the keyboard inset and hides navigation.
+           Scaffold(resizeToAvoidBottomInset: false, body: body),
+           if (drawer != null)
+             DrawerController(
+               key: controllerKey,
+               alignment: DrawerAlignment.start,
+               edgeDragWidth: double.infinity,
+               dragStartBehavior: DragStartBehavior.down,
+               child: drawer,
+             ),
+         ],
+       );
+
+  @override
+  RenderStack createRenderObject(BuildContext context) =>
+      _HistoryStack(fit: fit, textDirection: Directionality.of(context));
+}
+
+class _HistoryStack extends RenderStack {
+  _HistoryStack({required super.fit, required super.textDirection});
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    // Both layers fill the stack. An open drawer and its scrim block hits.
+    // When closed, its translucent listener should enter the gesture arena
+    // after horizontal scrollables in code, formulas and attachments.
+    final drawer = lastChild!;
+    if (childCount == 1 ||
+        drawer.hitTest(BoxHitTestResult(), position: position)) {
+      return drawer.hitTest(result, position: position);
+    }
+    final hit = firstChild!.hitTest(result, position: position);
+    drawer.hitTest(result, position: position);
+    return hit;
+  }
+}
+
 String _localizedAttachmentError(
   LocaleStrings s,
   Object error, {
@@ -3569,7 +3599,7 @@ String _localizedAttachmentError(
     'too_large' || 'total_too_large' =>
       hostedImages ? s.chatAgentImageTooLarge : s.chatAttachmentTooLarge,
     'unsupported_type' => s.chatAttachmentUnsupported,
-    'chat_model_no_image_input' => s.chatAttachmentVisionRequired,
+    'chat_model_no_image_input' => s.chatImageUploadUnavailable,
     'chat_model_no_office_input' => s.chatAttachmentUnsupported,
     'hosted_file_limit' => s.chatHostedFileLimit,
     'pdf_no_text' => s.chatAttachmentPdfNoText,

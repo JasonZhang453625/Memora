@@ -353,7 +353,7 @@ class LocaleStrings {
   final String chatAttachmentUnsupported;
   final String chatHostedFileLimit;
   final String chatAttachmentReadFailed;
-  final String chatAttachmentVisionRequired;
+  final String chatImageUploadUnavailable;
   final String chatAttachmentPdfNoText;
   final String chatToolCalling;
   final String chatToolSearching;
@@ -720,7 +720,7 @@ class LocaleStrings {
     required this.chatAttachmentUnsupported,
     required this.chatHostedFileLimit,
     required this.chatAttachmentReadFailed,
-    required this.chatAttachmentVisionRequired,
+    required this.chatImageUploadUnavailable,
     required this.chatAttachmentPdfNoText,
     required this.chatToolCalling,
     required this.chatToolSearching,
@@ -1151,8 +1151,8 @@ class LocaleStrings {
     chatAttachmentUnsupported: 'This file type is not supported yet.',
     chatHostedFileLimit: 'Use fewer or smaller files for hosted chat.',
     chatAttachmentReadFailed: 'The attachment could not be read.',
-    chatAttachmentVisionRequired:
-        'The current chat model cannot understand images. Switch to a vision-capable chat model first.',
+    chatImageUploadUnavailable:
+        'Image upload is temporarily unavailable. Please try again later.',
     chatAttachmentPdfNoText:
         'This PDF has no usable text layer. Scanned PDF recognition is not supported yet.',
     chatToolCalling: 'Calling tool',
@@ -1522,7 +1522,7 @@ class LocaleStrings {
     chatAttachmentUnsupported: '暂不支持这种文件类型。',
     chatHostedFileLimit: '附件数量或大小超出托管聊天的限制，请减少附件或换用更小的文件。',
     chatAttachmentReadFailed: '无法读取这个附件。',
-    chatAttachmentVisionRequired: '当前对话模型不支持识图，请先切换到支持图片的对话模型。',
+    chatImageUploadUnavailable: '图片上传暂不可用，请稍后重试。',
     chatAttachmentPdfNoText: '这个 PDF 没有可提取的文字层，暂不支持扫描版 PDF 识别。',
     chatToolCalling: '正在调用工具',
     chatToolSearching: '正在联网搜索',

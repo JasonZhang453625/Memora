@@ -75,7 +75,10 @@ class RecallScope {
         answer.webUrls.isNotEmpty ||
         answer.createdAt.isAfter(now) ||
         answer.toolEvents.any(
-          (event) => event.contains('note') || event.contains('web_search'),
+          (event) =>
+              event.contains('note') ||
+              event.contains('web_search') ||
+              event.contains('read_url'),
         )) {
       return null;
     }

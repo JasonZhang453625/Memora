@@ -94,6 +94,77 @@ void main() {
     Map<String, dynamic> data,
   ) => memory.acceptMemorySync(sent, data, device: 'd1');
   test(
+    'reads V2-derived facts using the unchanged V1 wire and rejects a mismatched evaluator owner',
+    () async {
+      final initial = await memory.prepareMemorySync();
+      final wrong = snapshot(initial, [], head: 0)
+        ..['agentMemoryEvaluatorVersion'] = 2
+        ..['accountId'] = 'foreign';
+      await expectLater(accept(initial, wrong), throwsFormatException);
+      expect(memory.plan('我叫林森')?.automatic, isTrue);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final rows = [
+        wire(
+          '姓名',
+          '小舟',
+          extra: {
+            'source': 'chat',
+            'kind': 'identity',
+            'at': now,
+            'origin': 'answer',
+            'questionId': 'question',
+            'digest': MemorySyncState.item(account, 'example'),
+          },
+        ),
+        wire(
+          '回答风格',
+          '用思维导图解释',
+          seq: 2,
+          extra: {
+            'source': 'pattern',
+            'kind': 'style',
+            'at': now,
+            'support': ['q1', 'a1', 'q2', 'a2'],
+          },
+        ),
+      ];
+      final body = snapshot(initial, rows, head: 2)
+        ..['agentMemoryEvaluatorVersion'] = 2;
+      await accept(initial, body);
+      expect(memory.facts['姓名']?.text, '小舟');
+      expect(memory.facts['回答风格']?.support, hasLength(4));
+      expect(memory.plan('我喜欢咖啡')?.automatic, isNot(true));
+      expect((await memory.prepareMemorySync()).events, isEmpty);
+      expect(await command('忘记我的名字'), 'forgotten');
+      final pending = await memory.prepareMemorySync();
+      expect(jsonEncode(pending.events), isNot(contains('serverLearning')));
+      expect(pending.events.any((e) => e['op'] == 'forget'), isTrue);
+    },
+  );
+
+  test(
+    'legacy memory server restores fallback without enabling an opted-out learner',
+    () async {
+      final initial = await memory.prepareMemorySync();
+      await accept(
+        initial,
+        snapshot(initial, [], head: 0)..['agentMemoryEvaluatorVersion'] = 2,
+      );
+      expect(memory.plan('我叫小舟')?.automatic, isNot(true));
+      final sent = await memory.prepareMemorySync();
+      await accept(sent, snapshot(sent, [], head: 0)..['unchanged'] = true);
+      expect(memory.plan('我叫小舟')?.automatic, isTrue);
+      await command('关闭自动记忆');
+      final off = await memory.prepareMemorySync();
+      await accept(
+        off,
+        snapshot(off, [], head: 1)..['agentMemoryEvaluatorVersion'] = 2,
+      );
+      expect(memory.chatLearning, isFalse);
+    },
+  );
+
+  test(
     'cloud controls sync without any changed facts and respect earlier local opt-out',
     () async {
       await command('关闭自动记忆');

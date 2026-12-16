@@ -2,6 +2,7 @@ package com.passagesapp.passages_aggregation_app
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -11,9 +12,17 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     private var embeddingChannel: EmbeddingChannel? = null
     private val backupChannel = "app.articlehub/backup"
+    private val shareChannel = "app.memora/share"
+    private val shareEventsChannel = "app.memora/share_events"
     private val updateChannel = "app.memora/update"
     private val updateEventsChannel = "app.memora/update_events"
     private var updateHandler: AppUpdateHandler? = null
+    private val shareIntentHandler by lazy { ShareIntentHandler(applicationContext) }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        shareIntentHandler.captureIntent(intent)
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -26,6 +35,11 @@ class MainActivity : FlutterActivity() {
                 result.notImplemented()
             }
         }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, shareChannel)
+            .setMethodCallHandler(shareIntentHandler::handleMethodCall)
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, shareEventsChannel)
+            .setStreamHandler(shareIntentHandler)
+        shareIntentHandler.captureIntent(intent)
         updateHandler?.dispose()
         val handler = AppUpdateHandler(this)
         updateHandler = handler
@@ -38,6 +52,7 @@ class MainActivity : FlutterActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         embeddingChannel?.dispose()
         embeddingChannel = null
+        shareIntentHandler.detachChannels()
         updateHandler?.dispose()
         updateHandler = null
         super.cleanUpFlutterEngine(flutterEngine)
@@ -55,9 +70,8 @@ class MainActivity : FlutterActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // Forward the file path to Dart via a method channel or just store
-        // it — the receive_sharing_intent plugin picks up ACTION_SEND natively.
-        // For ACTION_VIEW we handle it.
+        setIntent(intent)
+        shareIntentHandler.captureIntent(intent)
     }
 
     private fun getSharedFilePath(intent: Intent?): String? {

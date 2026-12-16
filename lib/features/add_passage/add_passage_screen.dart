@@ -17,6 +17,7 @@ import '../../shared/utils/snackbar_helpers.dart';
 import '../../shared/widgets/animated_dropdown.dart';
 import '../../shared/widgets/glass_surface.dart';
 import '../../shared/widgets/memora_wave.dart';
+import 'add_memory_transition.dart';
 import 'widgets/url_input_field.dart';
 import 'widgets/tag_input.dart';
 import 'widgets/draft_attachments.dart';
@@ -296,9 +297,7 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
         (_titleController.text.trim().isNotEmpty &&
             _titleController.text != _automaticTitle);
     final composer = Scaffold(
-      backgroundColor: dark
-          ? theme.scaffoldBackgroundColor
-          : const Color(0xfff0f6fd),
+      backgroundColor: AddMemoryTransition.background(theme),
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         toolbarHeight: 72,
@@ -316,8 +315,7 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
           ),
         ),
       ),
-      body: SafeArea(
-        top: false,
+      body: _ComposerBody(
         child: Column(
           children: [
             Expanded(
@@ -688,7 +686,7 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
                 child: GlassButton(
                   material: GlassMaterial.tinted,
                   tintColor: cyan,
-                  foregroundColor: const Color(0xff081e45),
+                  foregroundColor: Colors.white,
                   size: GlassButtonSize.xl,
                   dimension:
                       (MediaQuery.textScalerOf(context).scale(17) * 1.4 + 20)
@@ -715,6 +713,32 @@ class _AddArticleScreenState extends ConsumerState<AddArticleScreen> {
     return PopScope<void>(
       canPop: _saveState != _SaveState.saving,
       child: AbsorbPointer(absorbing: _saving, child: composer),
+    );
+  }
+}
+
+class _ComposerBody extends StatelessWidget {
+  const _ComposerBody({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final content = SafeArea(top: false, child: child);
+    final animation = ModalRoute.of(context)?.animation;
+    if (animation == null || MediaQuery.disableAnimationsOf(context)) {
+      return content;
+    }
+    return AnimatedBuilder(
+      animation: animation,
+      child: content,
+      builder: (context, child) => Transform.translate(
+        offset: Offset(
+          0,
+          12 * (1 - AddMemoryTransition.contentCurve.transform(animation.value)),
+        ),
+        child: child,
+      ),
     );
   }
 }
@@ -763,7 +787,7 @@ class _SaveFeedback extends ConsumerWidget {
               const MemoraWave(
                 form: WaveForm.crest,
                 size: 24,
-                ink: Color(0xff081e45),
+                ink: Colors.white,
               )
             else
               Icon(

@@ -963,8 +963,7 @@ class HostedAgentImageInputCapabilities {
     final imageInput = agentSection['imageInput'];
     if (imageInput is! Map) return null;
     final parsed = HostedAgentImageInputCapabilities.fromJson(imageInput);
-    if (parsed.models.isEmpty ||
-        parsed.mimeTypes.isEmpty ||
+    if (parsed.mimeTypes.isEmpty ||
         parsed.maxImages == 0 ||
         parsed.maxImageBytes == 0 ||
         parsed.maxTotalImageBytes == 0 ||
@@ -991,8 +990,14 @@ HostedAgentImageInputCapabilities? hostedAgentImageInputForModel(
   HostedAiCapabilities? capabilities,
   String model,
 ) {
-  final normalizedModel = model.trim().toLowerCase();
   final imageInput = capabilities?.agentImageInput;
+  // All executable v4 chat models accept images, even with a stale image list.
+  if (capabilities != null && capabilities.agentProtocolVersion >= 4) {
+    return hostedChatRunsForModel(capabilities, model) == null
+        ? null
+        : imageInput;
+  }
+  final normalizedModel = model.trim().toLowerCase();
   if (capabilities == null ||
       !capabilities.agentAvailable ||
       capabilities.agentProtocolVersion < 2 ||
