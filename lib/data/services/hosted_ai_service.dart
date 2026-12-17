@@ -232,7 +232,7 @@ class HostedAiService implements AiGateway, MultimodalAiGateway {
                   .map((t) => t.trim())
                   .where((t) => t.isNotEmpty)
                   .toSet()
-                  .take(12)
+                  .take(5)
                   .toList(),
               suggestedFolderId: folders.any((f) => f.id == folderId)
                   ? folderId as String?
@@ -416,7 +416,8 @@ class HostedAiService implements AiGateway, MultimodalAiGateway {
             .cast<String>()
             .map((tag) => tag.trim())
             .where((tag) => tag.isNotEmpty)
-            .take(12)
+            .toSet()
+            .take(5)
             .toList(growable: false);
       },
     );
