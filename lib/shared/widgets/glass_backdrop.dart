@@ -156,9 +156,18 @@ class GlassBackdropController extends ChangeNotifier {
     if (source is! RenderRepaintBoundary ||
         !source.attached ||
         !source.hasSize ||
-        source.size.isEmpty ||
-        (kDebugMode && source.debugNeedsPaint)) {
+        source.size.isEmpty) {
       return null;
+    }
+    final needsPaint =
+        (source is _BackdropRenderBoundary && source.needsCapturePaint) ||
+        (kDebugMode && source.debugNeedsPaint);
+    if (needsPaint) {
+      // A glass control inside a deeper RepaintBoundary can paint before the
+      // backdrop boundary in the same frame. Wait until the source paints its
+      // new layer rather than snapshotting stale pixels and clearing `_dirty`.
+      _queueRefresh();
+      return _image;
     }
     try {
       // Recording the source also calls its layer's addToScene. Mark the
@@ -240,36 +249,75 @@ class GlassBackdropController extends ChangeNotifier {
   }
 }
 
-// The shell's child navigators and list items can repaint or fade in without
-// rebuilding the shell or sending a scroll notification. Retained layers skip
-// addToScene, so a static page doesn't need a timer or a running ticker.
-class _PageBoundary extends RepaintBoundary {
+// Tracks paint readiness in both debug and release builds so glass controls
+// inside deeper RepaintBoundaries never snapshot a stale source layer. When
+// `trackSceneChanges` is enabled, retained layers skip addToScene on static
+// pages while animated or child-boundary repaints trigger a backdrop refresh.
+class _BackdropBoundary extends RepaintBoundary {
   final GlassBackdropController controller;
+  final bool trackSceneChanges;
 
-  _PageBoundary(this.controller, {required super.child})
-    : super(key: controller.boundaryKey);
+  _BackdropBoundary(
+    this.controller, {
+    required this.trackSceneChanges,
+    required super.child,
+  }) : super(key: controller.boundaryKey);
 
   @override
   RenderRepaintBoundary createRenderObject(BuildContext context) =>
-      _PageRenderBoundary(controller);
-}
-
-class _PageRenderBoundary extends RenderRepaintBoundary {
-  final GlassBackdropController controller;
-  _PageRenderBoundary(this.controller);
+      _BackdropRenderBoundary(
+        controller,
+        trackSceneChanges: trackSceneChanges,
+      );
 
   @override
-  OffsetLayer updateCompositedLayer({required OffsetLayer? oldLayer}) =>
-      oldLayer ?? _PageLayer(controller);
+  void updateRenderObject(
+    BuildContext context,
+    covariant _BackdropRenderBoundary renderObject,
+  ) {
+    if (renderObject.trackSceneChanges != trackSceneChanges) {
+      renderObject.trackSceneChanges = trackSceneChanges;
+      renderObject.markNeedsCompositedLayerUpdate();
+    }
+  }
+}
+
+class _BackdropRenderBoundary extends RenderRepaintBoundary {
+  final GlassBackdropController controller;
+  bool trackSceneChanges;
+  bool needsCapturePaint = true;
+
+  _BackdropRenderBoundary(this.controller, {required this.trackSceneChanges});
+
+  @override
+  void markNeedsPaint() {
+    needsCapturePaint = true;
+    super.markNeedsPaint();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    super.paint(context, offset);
+    needsCapturePaint = false;
+  }
+
+  @override
+  OffsetLayer updateCompositedLayer({required OffsetLayer? oldLayer}) {
+    final layer = (oldLayer as _PageLayer?) ?? _PageLayer(controller);
+    layer.trackSceneChanges = trackSceneChanges;
+    return layer;
+  }
 }
 
 class _PageLayer extends OffsetLayer {
   final GlassBackdropController controller;
+  bool trackSceneChanges = false;
   _PageLayer(this.controller);
 
   @override
   void addToScene(ui.SceneBuilder builder) {
     super.addToScene(builder);
+    if (!trackSceneChanges) return;
     final binding = SchedulerBinding.instance;
     if (binding.schedulerPhase == SchedulerPhase.persistentCallbacks &&
         controller._lastFrame != binding.currentFrameTimeStamp) {
@@ -377,9 +425,11 @@ class _GlassBackdropSourceState extends State<GlassBackdropSource> {
         }
         return false;
       },
-      child: widget.trackSceneChanges
-          ? _PageBoundary(controller, child: content)
-          : RepaintBoundary(key: controller.boundaryKey, child: content),
+      child: _BackdropBoundary(
+        controller,
+        trackSceneChanges: widget.trackSceneChanges,
+        child: content,
+      ),
     );
   }
 }

@@ -195,6 +195,146 @@ void main() {
     expect(tester.binding.hasScheduledFrame, isFalse);
   });
 
+  testWidgets(
+    'glass buttons refresh after switching pages even behind deeper repaint boundaries',
+    (tester) async {
+      await tester.runAsync(() async {
+        expect(await GlassShaderPrograms.loadSurface(), isNotNull);
+      });
+      final page = ValueNotifier<String>('old');
+      final trackChanges = ValueNotifier<bool>(true);
+      addTearDown(page.dispose);
+      addTearDown(trackChanges.dispose);
+
+      const topKey = ValueKey('test-top-glass-boundary');
+      const deepKey = ValueKey('test-deep-glass-boundary');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ValueListenableBuilder<bool>(
+            valueListenable: trackChanges,
+            builder: (_, track, _) => ValueListenableBuilder<String>(
+              valueListenable: page,
+              builder: (_, active, _) => GlassBackdropGroup(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    GlassBackdropSource(
+                      repaintToken: active,
+                      trackSceneChanges: track,
+                      child: switch (active) {
+                        'old' => const ColoredBox(color: Color(0xFFFF0000)),
+                        'animated' => TweenAnimationBuilder<double>(
+                          key: const ValueKey('animated-page'),
+                          tween: Tween(begin: 0, end: 1),
+                          duration: const Duration(milliseconds: 120),
+                          builder: (_, opacity, child) => Opacity(
+                            opacity: opacity,
+                            child: child,
+                          ),
+                          child: const ColoredBox(color: Color(0xFF0000FF)),
+                        ),
+                        _ => const ColoredBox(color: Color(0xFF00FF00)),
+                      },
+                    ),
+                    Positioned(
+                      left: 16,
+                      top: 16,
+                      child: RepaintBoundary(
+                        key: topKey,
+                        child: GlassButton(
+                          iconOnly: true,
+                          dimension: 48,
+                          material: GlassMaterial.clear,
+                          onPressed: () {},
+                          child: const SizedBox.shrink(),
+                        ),
+                      ),
+                    ),
+                    // Mirrors ChatInputBar's nested RepaintBoundary which sits
+                    // deeper in the render tree than GlassBackdropSource.
+                    Positioned(
+                      left: 16,
+                      bottom: 16,
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: RepaintBoundary(
+                            key: deepKey,
+                            child: GlassButton(
+                              iconOnly: true,
+                              dimension: 48,
+                              material: GlassMaterial.clear,
+                              onPressed: () {},
+                              child: const SizedBox.shrink(),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Future<String> sample(Key key) async {
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(key),
+        );
+        final rgb = await tester.runAsync(() async {
+          final layer = boundary.debugLayer! as OffsetLayer;
+          final image = await layer.toImage(Offset.zero & boundary.size);
+          try {
+            final bytes = (await image.toByteData())!;
+            final offset =
+                4 * ((image.height ~/ 2) * image.width + image.width ~/ 2);
+            return [for (var i = 0; i < 3; i++) bytes.getUint8(offset + i)];
+          } finally {
+            image.dispose();
+          }
+        });
+        final high = rgb!.reduce((a, b) => a > b ? a : b);
+        if (rgb.where((c) => high - c < 10).length != 1) return 'neutral';
+        return ['red', 'green', 'blue'][rgb.indexOf(high)];
+      }
+
+      expect(await sample(topKey), 'red');
+      expect(await sample(deepKey), 'red');
+
+      // Switch to a new page: neither button should show the outgoing red page
+      // during the switch frame, and both must update to green once settled.
+      page.value = 'new';
+      await tester.pump();
+      expect(await sample(topKey), isNot('red'));
+      expect(await sample(deepKey), isNot('red'));
+      await tester.pumpAndSettle();
+      expect(await sample(topKey), 'green');
+      expect(await sample(deepKey), 'green');
+      expect(tester.binding.hasScheduledFrame, isFalse);
+
+      // Switch to a page with an entry fade animation (like selecting a thread).
+      page.value = 'animated';
+      await tester.pumpAndSettle();
+      expect(await sample(topKey), 'blue');
+      expect(await sample(deepKey), 'blue');
+      expect(tester.binding.hasScheduledFrame, isFalse);
+
+      // Even without trackSceneChanges, a deeper RepaintBoundary painting
+      // first must queue a refresh instead of locking onto stale pixels.
+      trackChanges.value = false;
+      await tester.pumpAndSettle();
+      page.value = 'old';
+      await tester.pumpAndSettle();
+      expect(await sample(topKey), 'red');
+      expect(await sample(deepKey), 'red');
+      expect(tester.binding.hasScheduledFrame, isFalse);
+    },
+  );
+
   group('GlassButton', () {
     test('light buttons keep the rim without shading the fill', () {
       for (final press in [0.0, 1.0]) {

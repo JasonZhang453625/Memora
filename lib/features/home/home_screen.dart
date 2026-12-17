@@ -26,6 +26,7 @@ import 'widgets/empty_state.dart';
 import 'widgets/home_header.dart';
 import 'widgets/detail_pane.dart';
 import 'widgets/related_memory_banner.dart';
+import 'personal_memory_screen.dart';
 import '../../shared/widgets/delayed_reveal.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
@@ -193,6 +194,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   Widget build(BuildContext context) {
     final s = ref.watch(stringsProvider);
     final filteredArticles = ref.watch(filteredArticlesProvider);
+    final showPersonal = ref.watch(unfilteredMemoryListProvider);
     final showGuide = ref.watch(showUserGuideProvider);
     final headerVisibilityAsync = ref.watch(homeHeaderVisibilityProvider);
     final showHeader = headerVisibilityAsync.maybeWhen(
@@ -248,11 +250,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   ),
                 ),
                 data: (articles) {
-                  if (articles.isEmpty && !showGuide) {
+                  if (articles.isEmpty && !showGuide && !showPersonal) {
                     return EmptyState(message: s.noArticlesMatch);
                   }
                   return _ArticleListView(
                     articles: articles,
+                    showPersonal: showPersonal,
+                    showGuide: showGuide,
                     arrivalKey: _arrivalKey,
                     arrivingId: _arrivingId,
                     highlight: _highlight,
@@ -268,7 +272,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 clipBehavior: Clip.none,
                 children: [
                   GlassBackdropSource(
-                    repaintToken: filteredArticles.valueOrNull?.length ?? 0,
+                    repaintToken: (
+                      filteredArticles.valueOrNull?.length,
+                      showPersonal,
+                      showGuide,
+                    ),
                     child: buildListArea(),
                   ),
                   Positioned(
@@ -357,6 +365,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
 class _ArticleListView extends ConsumerWidget {
   final List<Article> articles;
+  final bool showPersonal;
+  final bool showGuide;
   final GlobalKey? arrivalKey;
   final String? arrivingId;
   final bool highlight;
@@ -365,6 +375,8 @@ class _ArticleListView extends ConsumerWidget {
 
   const _ArticleListView({
     required this.articles,
+    required this.showPersonal,
+    required this.showGuide,
     required this.arrivalKey,
     required this.arrivingId,
     required this.highlight,
@@ -374,7 +386,10 @@ class _ArticleListView extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final showGuide = ref.watch(showUserGuideProvider);
+    final pinned = [
+      if (showPersonal) const PersonalMemoryCard(),
+      if (showGuide) const UserGuideCard(),
+    ];
     final mediaQuery = MediaQuery.of(context);
     final bottomInset = math.max(
       mediaQuery.padding.bottom,
@@ -392,10 +407,10 @@ class _ArticleListView extends ConsumerWidget {
         controller: scrollController,
         physics: const AlwaysScrollableScrollPhysics(),
         padding: EdgeInsets.only(top: 2, bottom: listBottomPadding),
-        itemCount: articles.length + (showGuide ? 1 : 0),
+        itemCount: articles.length + pinned.length,
         itemBuilder: (context, index) {
-          if (showGuide && index == 0) return const UserGuideCard();
-          final article = articles[index - (showGuide ? 1 : 0)];
+          if (index < pinned.length) return pinned[index];
+          final article = articles[index - pinned.length];
           final selectedId = isMasterDetail
               ? ref.watch(selectedArticleIdProvider)
               : null;

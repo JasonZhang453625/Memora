@@ -3279,6 +3279,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     messages.length,
                     _loading,
                   ),
+                  trackSceneChanges: true,
                   child: chatAsync.isLoading
                       ? const Center(child: CircularProgressIndicator())
                       : chatAsync.hasError

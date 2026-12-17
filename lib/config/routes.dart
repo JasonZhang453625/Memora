@@ -6,6 +6,7 @@ import '../features/article_resolver.dart';
 import '../features/chat/chat_screen.dart';
 import '../features/home/home_screen.dart';
 import '../features/guide/user_guide_screen.dart';
+import '../features/home/personal_memory_screen.dart';
 import '../features/add_passage/add_passage_screen.dart';
 import '../features/add_passage/add_memory_transition.dart';
 import '../features/inbox/diagnostics_screen.dart';
@@ -37,6 +38,7 @@ class AppRoutes {
   static const String settingsOther = '/settings/other';
   static const String sourcePlatforms = '/settings/source-platforms';
   static const String userGuide = '/guide';
+  static const String personalMemory = '/personal-memory';
   static const String diagnostics = '/diagnostics';
   static const String settingsAccount = '/settings/account';
   static const String settingsLogin = '/settings/login';
@@ -280,6 +282,11 @@ GoRouter createAppRouter() => GoRouter(
       path: AppRoutes.settingsOther,
       pageBuilder: (context, state) =>
           _buildPage(state: state, child: const OtherScreen()),
+    ),
+    GoRoute(
+      path: AppRoutes.personalMemory,
+      pageBuilder: (context, state) =>
+          _buildPage(state: state, child: const PersonalMemoryScreen()),
     ),
     GoRoute(
       path: AppRoutes.userGuide,

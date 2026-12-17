@@ -240,6 +240,27 @@ class MemoryDocument {
     );
   }
 
+  static final RegExp _leadingTopicNumber = RegExp(r'^\s*\d+[.、)）]\s*');
+  static final RegExp _markdownHeading = RegExp(r'^#{1,6}\s+', multiLine: true);
+  static final RegExp _markdownListPrefix = RegExp(
+    r'^\s*(?:[-*+•]|\d+\.)\s+',
+    multiLine: true,
+  );
+  static final RegExp _markdownBoldAsterisk = RegExp(r'\*\*(.+?)\*\*');
+  static final RegExp _markdownBoldUnderscore = RegExp(r'__(.+?)__');
+  static final RegExp _markdownInlineCode = RegExp(r'`([^`]+)`');
+
+  static String _stripMarkdown(String text) {
+    return text
+        .replaceAll('\r\n', '\n')
+        .replaceAll(_markdownHeading, '')
+        .replaceAll(_markdownListPrefix, '')
+        .replaceAllMapped(_markdownBoldAsterisk, (m) => m.group(1) ?? '')
+        .replaceAllMapped(_markdownBoldUnderscore, (m) => m.group(1) ?? '')
+        .replaceAllMapped(_markdownInlineCode, (m) => m.group(1) ?? '')
+        .trim();
+  }
+
   String toMarkdown() {
     if (kind == MemoryKind.fullText || kind == MemoryKind.legacyMarkdown) {
       return body ?? '';
@@ -247,21 +268,30 @@ class MemoryDocument {
 
     final parts = <String>[];
     if (overview.trim().isNotEmpty) {
-      parts.add('**摘要**\n\n${overview.trim()}');
+      parts.add(overview.trim());
     }
     if (keyPoints.isNotEmpty) {
       final sorted = [...keyPoints]..sort((a, b) => a.order.compareTo(b.order));
-      final rendered = <String>[];
       for (var i = 0; i < sorted.length; i++) {
         final point = sorted[i];
-        final topic = point.topic.trim();
-        final prefix = topic.isEmpty ? '' : '**$topic**：';
-        rendered.add('${i + 1}. $prefix${point.content.trim()}');
+        final topic = point.topic
+            .trim()
+            .replaceFirst(_leadingTopicNumber, '')
+            .trim();
+        final content = point.content.replaceAll('\r\n', '\n').trim();
+        if (topic.isNotEmpty && content.isNotEmpty) {
+          parts.add('### ${i + 1}. $topic\n\n$content');
+        } else if (topic.isNotEmpty) {
+          parts.add('### ${i + 1}. $topic');
+        } else if (content.isNotEmpty) {
+          parts.add(content);
+        }
       }
-      parts.add('**要点**\n\n${rendered.join('\n')}');
     }
     if (conclusion.trim().isNotEmpty) {
-      parts.add('**总结**\n\n${conclusion.trim()}');
+      parts.add(
+        parts.isEmpty ? conclusion.trim() : '---\n\n${conclusion.trim()}',
+      );
     }
     return parts.join('\n\n');
   }
@@ -272,19 +302,21 @@ class MemoryDocument {
       yield (label: '', text: body ?? '');
       return;
     }
-    if (overview.trim().isNotEmpty) {
-      yield (label: '概述', text: overview.trim());
+    final cleanOverview = _stripMarkdown(overview);
+    if (cleanOverview.isNotEmpty) {
+      yield (label: '概述', text: cleanOverview);
     }
     final points = [...keyPoints]..sort((a, b) => a.order.compareTo(b.order));
     for (final point in points) {
       final text = [
-        point.topic.trim(),
-        point.content.trim(),
+        _stripMarkdown(point.topic),
+        _stripMarkdown(point.content),
       ].where((s) => s.isNotEmpty).join('\n');
       if (text.isNotEmpty) yield (label: '要点', text: text);
     }
-    if (conclusion.trim().isNotEmpty) {
-      yield (label: '结论', text: conclusion.trim());
+    final cleanConclusion = _stripMarkdown(conclusion);
+    if (cleanConclusion.isNotEmpty) {
+      yield (label: '结论', text: cleanConclusion);
     }
   }
 

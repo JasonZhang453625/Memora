@@ -66,7 +66,8 @@ void main() {
     expect(restored.folderId, 'folder-1');
     expect(restored.summaryFeedback, 1);
     expect(restored.hasMemory, isTrue);
-    expect(restored.displayMemoryMarkdown, contains('**摘要**'));
+    expect(restored.displayMemoryMarkdown, contains('### 1. Storage'));
+    expect(restored.displayMemoryMarkdown, contains('Structured overview.'));
     expect(restored.retrievalText, contains('Hive stores'));
   });
 

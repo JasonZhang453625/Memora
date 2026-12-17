@@ -899,7 +899,8 @@ class _ReadingText extends StatelessWidget {
   const _ReadingText(this.data);
   @override
   Widget build(BuildContext context) {
-    final body = _readingStyle(Theme.of(context));
+    final theme = Theme.of(context);
+    final body = _readingStyle(theme);
     return MarkdownBody(
       data: data,
       selectable: true,
@@ -908,10 +909,34 @@ class _ReadingText extends StatelessWidget {
       sizedImageBuilder: (image) => Text(image.alt ?? image.uri.toString()),
       styleSheet: MarkdownStyleSheet(
         p: body,
+        h1: theme.textTheme.titleLarge?.copyWith(
+          fontSize: 18,
+          fontWeight: FontWeight.w700,
+          height: 1.4,
+        ),
+        h2: theme.textTheme.titleMedium?.copyWith(
+          fontSize: 17,
+          fontWeight: FontWeight.w700,
+          height: 1.4,
+        ),
+        h3: theme.textTheme.titleMedium?.copyWith(
+          fontSize: 15.5,
+          fontWeight: FontWeight.w700,
+          height: 1.45,
+        ),
+        h3Padding: const EdgeInsets.only(top: 10, bottom: 2),
         listBullet: body,
+        listBulletPadding: const EdgeInsets.only(right: 6),
         strong: body?.copyWith(fontWeight: FontWeight.bold),
-        blockSpacing: 14,
-        listIndent: 24,
+        blockSpacing: 10,
+        listIndent: 18,
+        horizontalRuleDecoration: BoxDecoration(
+          border: Border(
+            top: BorderSide(
+              color: theme.colorScheme.outlineVariant.withValues(alpha: 0.6),
+            ),
+          ),
+        ),
       ),
     );
   }

@@ -67,15 +67,16 @@ void main() {
       expect(restored.keyPoints.single.id, 'kp-dynamic');
     });
 
-    test('renders Markdown only at the display boundary', () {
+    test('renders structured hierarchical Markdown at the display boundary', () {
       final memory = MemoryDocument.ai(
         overview: 'Overview text.',
         keyPoints: const [
           MemoryKeyPoint(
             id: 'kp-1',
             order: 1,
-            topic: 'First topic',
-            content: 'First fact.',
+            topic: '1. First topic: core takeaway',
+            content:
+                '- **Primary finding**: First fact.\n  - **Sub-item**: Supporting detail.',
           ),
         ],
         conclusion: 'Conclusion text.',
@@ -83,9 +84,38 @@ void main() {
 
       expect(
         memory.toMarkdown(),
-        '**摘要**\n\nOverview text.\n\n'
-        '**要点**\n\n1. **First topic**：First fact.\n\n'
-        '**总结**\n\nConclusion text.',
+        'Overview text.\n\n'
+        '### 1. First topic: core takeaway\n\n'
+        '- **Primary finding**: First fact.\n'
+        '  - **Sub-item**: Supporting detail.\n\n'
+        '---\n\n'
+        'Conclusion text.',
+      );
+    });
+
+    test('omits trailing divider when conclusion is empty', () {
+      final memory = MemoryDocument.ai(
+        overview: 'Opening context.',
+        keyPoints: const [
+          MemoryKeyPoint(
+            id: 'kp-1',
+            order: 1,
+            topic: 'Theme: key finding',
+            content: '- **Point**: Crisp summary.',
+          ),
+        ],
+        conclusion: '',
+      );
+
+      final rendered = memory.toMarkdown();
+      expect(rendered, isNot(contains('---')));
+      expect(rendered, isNot(contains('**摘要**')));
+      expect(rendered, isNot(contains('**总结**')));
+      expect(
+        rendered,
+        'Opening context.\n\n'
+        '### 1. Theme: key finding\n\n'
+        '- **Point**: Crisp summary.',
       );
     });
 
@@ -97,7 +127,7 @@ void main() {
             id: 'kp-1',
             order: 1,
             topic: 'Handoff',
-            content: 'Delegates work.',
+            content: '- **Routing**: Delegates `work` cleanly.',
           ),
         ],
         conclusion: 'Conclusion text.',
@@ -105,9 +135,10 @@ void main() {
 
       expect(
         memory.toRetrievalText(),
-        'Overview text.\nHandoff\nDelegates work.\nConclusion text.',
+        'Overview text.\nHandoff\nRouting: Delegates work cleanly.\nConclusion text.',
       );
       expect(memory.toRetrievalText(), isNot(contains('**')));
+      expect(memory.toRetrievalText(), isNot(contains('`')));
     });
 
     test('full-text memory preserves the original body and format', () {

@@ -115,3 +115,10 @@ class FilterGroupsNotifier
 
 /// The currently selected custom filter group ID. Empty string = none.
 final selectedFilterGroupProvider = StateProvider<String>((ref) => '');
+
+final unfilteredMemoryListProvider = Provider<bool>((ref) {
+  return ref.watch(searchQueryProvider).isEmpty &&
+      ref.watch(selectedSourceProvider).isEmpty &&
+      ref.watch(selectedFilterGroupProvider).isEmpty &&
+      ref.watch(selectedFolderIdProvider).isEmpty;
+});

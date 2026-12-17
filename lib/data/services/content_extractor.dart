@@ -1,4 +1,5 @@
 import 'dart:developer' as developer;
+import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html_parser;
 
 import 'default_page_loader.dart';
@@ -103,6 +104,7 @@ class ContentExtractor {
       'footer',
       'aside',
       'noscript',
+      'svg',
     ]) {
       for (final el in document.querySelectorAll(tag)) {
         el.remove();
@@ -122,7 +124,7 @@ class ContentExtractor {
     ]) {
       final el = document.querySelector(selector);
       if (el != null) {
-        final text = _cleanText(el.text);
+        final text = _extractStructuredText(el);
         if (text.length > 200) return text;
       }
     }
@@ -138,15 +140,95 @@ class ContentExtractor {
     }
 
     // Last resort: body text
-    final body = document.body?.text ?? '';
-    final text = _cleanText(body);
+    final body = document.body;
+    final text = body == null ? '' : _extractStructuredText(body);
     return text.length > 100 ? text : null;
   }
 
+  static const Set<String> _headingTags = {'h1', 'h2', 'h3', 'h4', 'h5', 'h6'};
+  static const Set<String> _blockTags = {
+    'p',
+    'div',
+    'section',
+    'article',
+    'blockquote',
+    'pre',
+    'tr',
+    'figcaption',
+    'ul',
+    'ol',
+    'table',
+    'dl',
+    'dt',
+    'dd',
+    'hr',
+  };
+
+  /// Preserve headings, paragraphs, and list breaks so downstream chunking and
+  /// summarization retain the document's section structure instead of a flat
+  /// wall of concatenated text.
+  String _extractStructuredText(dom.Element root) {
+    final buffer = StringBuffer();
+    void walk(dom.Node node) {
+      if (node is dom.Text) {
+        final normalized = node.text.replaceAll(RegExp(r'\s+'), ' ');
+        if (normalized.isNotEmpty) {
+          buffer.write(normalized);
+        }
+        return;
+      }
+      if (node is! dom.Element) return;
+      final tag = node.localName?.toLowerCase() ?? '';
+      if (tag == 'br') {
+        buffer.write('\n');
+        return;
+      }
+      if (_headingTags.contains(tag)) {
+        final level = int.tryParse(tag.substring(1)) ?? 2;
+        final prefix = '#' * level.clamp(1, 4);
+        buffer.write('\n\n$prefix ');
+        for (final child in node.nodes) {
+          walk(child);
+        }
+        buffer.write('\n\n');
+        return;
+      }
+      if (tag == 'li') {
+        buffer.write('\n- ');
+        for (final child in node.nodes) {
+          walk(child);
+        }
+        buffer.write('\n');
+        return;
+      }
+      if (_blockTags.contains(tag)) {
+        buffer.write('\n\n');
+        for (final child in node.nodes) {
+          walk(child);
+        }
+        buffer.write('\n\n');
+        return;
+      }
+      for (final child in node.nodes) {
+        walk(child);
+      }
+    }
+
+    walk(root);
+    return _cleanText(buffer.toString());
+  }
+
   String _cleanText(String text) {
-    // Collapse multiple whitespace/newlines into single ones
-    return text
-        .replaceAll(RegExp(r'[ \t]+'), ' ')
+    // Normalize horizontal whitespace per line while keeping paragraph breaks.
+    final lines = text
+        .replaceAll('\r\n', '\n')
+        .split('\n')
+        .map((line) => line.replaceAll(RegExp(r'[ \t]+'), ' ').trim())
+        .toList();
+    return lines
+        .join('\n')
+        .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+        .replaceAll(RegExp(r'^#{1,4}\s*$', multiLine: true), '')
         .replaceAll(RegExp(r'\n{3,}'), '\n\n')
         .trim();
   }
