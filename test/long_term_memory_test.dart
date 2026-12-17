@@ -11,7 +11,9 @@ import 'package:memora/data/repositories/chat_repository.dart';
 import 'package:memora/data/services/account_vault.dart';
 import 'package:memora/data/services/agent_client_tool_api.dart';
 import 'package:memora/data/services/long_term_memory.dart';
-import 'package:memora/data/services/memory_evaluator.dart';
+import 'package:memora/data/services/memory_commands.dart';
+import 'package:memora/data/services/memory_sync_state.dart';
+import 'package:uuid/uuid.dart';
 import 'package:memora/data/services/personal_context.dart';
 import 'package:memora/features/chat/chat_screen.dart';
 
@@ -78,6 +80,12 @@ void main() {
     content: text,
     createdAt: advance(),
   );
+  Future<void> maintain([List<Article>? notes = const []]) => memory.maintain(
+    repository: repository,
+    articles: notes,
+    device: 'device',
+    guard: guard,
+  );
   Future<ChatMessageRecord> observe(
     String text, {
     String thread = 'thread',
@@ -96,16 +104,10 @@ void main() {
     );
     await repository.putMessage(human);
     await repository.putMessage(response);
-    await LongTermMemory.observeAnswer(repository, response, clock: () => time);
+    await maintain(null);
     return response;
   }
 
-  Future<void> maintain([List<Article>? notes = const []]) => memory.maintain(
-    repository: repository,
-    articles: notes,
-    device: 'device',
-    guard: guard,
-  );
   Article note(String id, String text, {bool web = false}) => Article(
     id: id,
     title: '我的收藏',
@@ -138,10 +140,64 @@ void main() {
     await path.delete(recursive: true);
   });
 
+  Future<void> syncFact(
+    String key,
+    String text, {
+    String kind = 'fact',
+    String source = 'chat',
+    String? question,
+    String? origin,
+    String? content,
+    int days = 0,
+  }) async {
+    final batch = await memory.prepareMemorySync();
+    final next = batch.cursor + 1;
+    await memory.acceptMemorySync(batch, {
+      'protocolVersion': 3,
+      'personalMemoryVersion': 1,
+      'agentMemoryEvaluatorVersion': 2,
+      'accountId': 'user',
+      'deviceId': 'device',
+      'cursor': '$next',
+      'barriers': {'clear': '0', 'chat': '0', 'note': '0'},
+      'history': {'hidden': [], 'withdrawn': []},
+      'results': [
+        for (final event in batch.events)
+          {'clientEventId': event['clientEventId'], 'status': 'applied'},
+      ],
+      'items': [
+        {
+          'itemId': MemorySyncState.item('user', key),
+          'serverSeq': '$next',
+          'entityRevision': '$next',
+          'data': {
+            'key': key,
+            'text': text,
+            'source': source,
+            'kind': kind,
+            'at': time.subtract(Duration(days: days)).millisecondsSinceEpoch,
+            if (source == 'pattern') 'support': ['q1', 'a1', 'q2', 'a2'],
+            if (source == 'chat') 'questionId': question ?? 'qa',
+            if (source == 'chat' || source == 'note') ...{
+              'origin': origin ?? 'origin',
+              'digest': const Uuid().v5(Namespace.url.value, content ?? text),
+            },
+          },
+        },
+      ],
+    }, device: 'device');
+  }
+
+  void notWritable(String text, {bool attachments = false}) {
+    final plan = memory.plan(text, attachments: attachments);
+    expect(plan?.claims ?? [], isEmpty, reason: text);
+    expect(plan?.tool, isNot(anyOf('remember', 'update_memory')), reason: text);
+  }
+
   test(
     'automatic learning has one owner across sync and temporary device fallback',
     () async {
-      expect(memory.plan('我叫林森')?.automatic, isTrue);
+      notWritable('我叫林森');
       final batch = await memory.prepareMemorySync();
       await memory.acceptMemorySync(batch, {
         'protocolVersion': 3,
@@ -155,7 +211,7 @@ void main() {
       }, device: 'device');
       memory = await open();
       expect(memory.chatLearning, isTrue);
-      expect(memory.plan('我叫林森')?.automatic, isNot(true));
+      notWritable('我叫林森');
       await observe('我正在准备考研');
       await observe('我一直喜欢喝咖啡');
       await observe('用表格帮我整理一下');
@@ -278,11 +334,12 @@ void main() {
       expect((await run(q))['status'], 'saved');
       expect(memory.facts, hasLength(2));
       expect(memory.plan('记住我住在南京', attachments: true)!.direct, isFalse);
-      expect(memory.plan('根据我的颜色偏好，推荐三种配色')!.evidence, contains('孔雀蓝'));
-      expect(
-        memory.plan('根据我的颜色偏好，推荐三种配色')!.evidence,
-        isNot(contains('Jason')),
-      );
+      const question = '根据我的颜色偏好，推荐三种配色';
+      expect(memory.plan(question)?.optional, isTrue);
+      expect(memory.plan(question)?.evidence, isNull);
+      final selected = (await run(question))['text'];
+      expect(selected, contains('孔雀蓝'));
+      expect(selected, isNot(contains('Jason')));
       expect(memory.plan('查找我收藏的文章')?.evidence, isNull);
       expect(memory.plan('帮我创建笔记，内容是我叫Jason')?.tool, isNot('remember'));
       expect(memory.plan('不要使用之前的记忆，告诉我我的名字'), isNull);
@@ -328,7 +385,7 @@ void main() {
         '你喜欢喝茶',
         '引用：我喜欢音乐',
       ]) {
-        expect(MemoryEvaluator.learn(s), isEmpty, reason: s);
+        notWritable(s);
       }
       expect(memory.facts, isEmpty);
     },
@@ -341,6 +398,9 @@ void main() {
       await run('记住我喜欢苹果派');
       expect((await run('忘记苹果'))['status'], 'ambiguous');
       expect(memory.facts.length, 2);
+      notWritable('我不再喜欢苹果');
+      expect(memory.facts.length, 2);
+      await run('忘记我喜欢苹果');
       await run('记住我不再喜欢苹果');
       expect(memory.facts.length, 2);
       expect(memory.facts.values.map((v) => v.text), isNot(contains('我喜欢苹果')));
@@ -350,63 +410,53 @@ void main() {
   );
 
   test(
-    'only consented, user-authored sources are learned and expired or removed sources are retracted',
+    'only the server can derive a new note fact and the device revokes an edited source',
     () async {
       final prior = note('old', '我的目标是学日语。');
       await run('开启笔记自动记忆');
       final fresh = note('new', '我的宠物叫橘饼。');
       final foreign = note('web', '我的宠物叫阿灰。', web: true);
       await maintain([prior, fresh, foreign]);
-      expect(memory.facts, hasLength(1));
-      expect((await run('我的宠物叫什么？'))['text'], contains('橘饼'));
-      final oldRevision = memory.revision;
+      expect(memory.facts, isEmpty);
+      await syncFact('宠物', '我的宠物叫橘饼。', source: 'note', origin: fresh.id);
+      final before = memory.revision;
       await maintain([prior, fresh, foreign]);
-      expect(memory.revision, oldRevision);
       await maintain(null);
-      expect(memory.facts, hasLength(1));
-      final edit = fresh.copyWith(notes: '我的宠物叫小白。', updatedAt: advance());
-      await maintain([edit]);
-      expect((await run('查看长期记忆'))['text'], contains('小白'));
-      await maintain([]);
+      expect(memory.revision, before);
+      expect((await run('我的宠物叫什么？'))['text'], contains('橘饼'));
+      await maintain([fresh.copyWith(notes: '我的宠物叫小白。', updatedAt: advance())]);
       expect(memory.facts, isEmpty);
-      final goal = note('goal', '我正在学习钢琴。');
-      await maintain([goal]);
-      expect(memory.facts, hasLength(1));
-      advance(31);
-      await maintain([goal]);
-      expect(memory.facts, isEmpty);
+      expect(
+        (await memory.prepareMemorySync()).events.where(
+          (e) => e['op'] == 'upsert',
+        ),
+        isEmpty,
+      );
       await run('关闭笔记自动记忆');
       expect(memory.noteLearning, isFalse);
     },
   );
 
   test(
-    'ordinary self disclosure uses a device receipt and remains linked to its source',
+    'ordinary chat is not a device write, and server evidence remains bound to its source',
     () async {
-      const text = '我喜欢喝茉莉花茶。';
-      expect(memory.chatLearning, isTrue);
-      expect(memory.plan(text)!.automatic, isTrue);
-      final u = user('u', text), a = answer('a', text, sending: true);
-      await repository.putMessage(u);
-      await repository.putMessage(a);
-      expect(memory.plan(text)!.automatic, isTrue);
-      expect(
-        (await run(text, request: a.aiRunRequestKey, attempt: a))['status'],
-        'saved',
-      );
-      final done = a.copyWith(
-        status: ChatMessageStatus.completed,
-        content: '我喜欢喝乌龙茶',
-      );
-      await repository.putMessage(done);
-      await LongTermMemory.observeAnswer(repository, done, clock: () => time);
+      const q = '我平时骑车上班。';
+      notWritable(q);
+      final done = await observe(q);
+      expect(memory.facts, isEmpty);
+      final human = LongTermMemory.boundUser(repository, done)!;
+      await syncFact('通勤', q, origin: done.id, question: human.id);
       await maintain();
-      expect(memory.facts.values.single.source, 'chat');
-      expect((await run('我喜欢喝什么？'))['text'], contains('茉莉花茶'));
-      expect((await run('查看长期记忆'))['text'], isNot(contains('乌龙茶')));
+      expect(memory.facts['通勤']?.text, q);
       await repository.putMessage(done.copyWith(feedback: -1));
       await maintain();
       expect(memory.facts, isEmpty);
+      expect(
+        (await memory.prepareMemorySync()).events.any(
+          (e) => e['op'] == 'invalidate',
+        ),
+        isTrue,
+      );
     },
   );
 
@@ -465,7 +515,7 @@ void main() {
       final first = user('intro', phrase), prior = answer('greeting', phrase);
       await repository.putMessage(first);
       await repository.putMessage(prior);
-      expect((await run(phrase))['status'], 'introduction');
+      notWritable(phrase);
       expect(memory.facts, isEmpty);
       const request = '我不想创建笔记，只想让你记住';
       final next = user('again', request),
@@ -528,81 +578,71 @@ void main() {
   );
 
   test(
-    'declines ungrounded or sensitive learning and scopes model judgment to first-person statements',
+    'a stale legacy auto-write lease cannot turn ordinary text into a durable claim',
     () async {
-      const role = '我从事城市空间研究。';
-      expect(memory.chatLearning, isTrue);
-      final plan = memory.plan(role)!;
-      expect(plan.optional, isTrue);
-      expect(plan.automatic, isTrue);
-      expect(plan.wire.containsKey('text'), isFalse);
-      expect(memory.plan(role, attachments: true)?.tool, isNot('remember'));
-      for (final q in [
-        '我最喜欢什么颜色',
-        '我喜欢什么颜色？',
-        '我叫了外卖',
-        '我今天喜欢喝茶',
-        '我来自朋友转发的这篇文章',
-        '我的名字是什么？',
-      ]) {
-        expect(memory.plan(q)?.tool, isNot('remember'), reason: q);
+      for (final q in ['我从事城市空间研究。', '我是一名教师。', '这次选第二项', '我正在备考，帮我规划一下']) {
+        final attempt = answer('legacy-${seq++}', q, sending: true);
+        final reply = await memory.execute(
+          question: q,
+          tool: 'remember',
+          revision: memory.revision,
+          requestId: attempt.aiRunRequestKey!,
+          guard: guard,
+          attempt: attempt,
+        );
+        expect(reply['status'], 'denied');
       }
-      final invalid = await memory.execute(
-        question: '请打开文档',
-        tool: 'remember',
-        revision: plan.revision,
-        requestId: 'forged',
-        guard: guard,
-      );
-      expect(invalid['status'], 'denied');
       expect(memory.facts, isEmpty);
+      expect((await memory.prepareMemorySync()).events, isEmpty);
     },
   );
 
-  test(
-    'a forgotten auto-note stays absent after a metadata-only change',
-    () async {
-      await run('开启笔记自动记忆');
-      final source = note('note', '我的专业是音乐。');
-      await maintain([source]);
-      expect(memory.facts, hasLength(1));
-      await run('忘记我的专业');
-      await maintain([source.copyWith(isFavorite: true, updatedAt: advance())]);
-      expect(memory.facts, isEmpty);
-    },
-  );
+  test('forgetting an auto-note is durable across metadata changes', () async {
+    final old = note('source', '我最近在学排版');
+    await syncFact('排版', old.notes, source: 'note', origin: old.id);
+    expect((await run('忘记排版'))['status'], 'forgotten');
+    await maintain([old.copyWith(title: '更新标题', updatedAt: advance())]);
+    expect(memory.facts, isEmpty);
+  });
 
   test(
-    'personal paraphrases select relevant evidence and exclude unrelated identity and skill prompts',
+    'old peers can request a read without receiving a profile at admission',
     () async {
       await run('记住我叫Jason');
       await run('记住我喜欢喝茉莉花茶');
       await run('记住我最喜欢的颜色是孔雀蓝');
-      expect(memory.plan('我最喜欢什么颜色？')!.direct, isTrue);
-      expect(memory.plan('根据我的饮品偏好，推荐一杯适合我的茶。')!.evidence, contains('茉莉花茶'));
-      expect(
-        memory.plan('根据我的饮品偏好，推荐一杯适合我的茶。')!.evidence,
-        isNot(contains('Jason')),
-      );
+      for (final q in [
+        '有什么适合我的茶？',
+        '毕业设计答辩在哪天？',
+        'According to our previous plan, what is next?',
+      ]) {
+        final p = memory.plan(q)!;
+        expect(p.optional, isTrue);
+        expect(
+          p.wire.keys,
+          unorderedEquals(['revision', 'tool', 'optional', 'direct']),
+        );
+        expect(p.evidence, isNull);
+        expect((await run(q))['text'] ?? '', isNot(contains('Jason')));
+      }
       expect(memory.plan('帮我朋友推荐一杯茶'), isNull);
       expect(memory.plan('我的名字是什么？')!.evidence, isNot(contains('茉莉花茶')));
     },
   );
 
   test(
-    'standalone personal questions do not reveal unrelated preferences or style',
+    'a local field read cannot reveal response style or broad preferences',
     () async {
       await run('记住我喜欢喝茉莉花茶');
       await run('记住我最喜欢的颜色是孔雀蓝');
-      await run('以后回答尽量简短');
-      final evidence = (await run('我最喜欢什么颜色？'))['text'] as String;
+      await run('记住以后回答尽量简短');
+      final evidence = (await run('我的颜色偏好是什么？'))['text'] as String;
       expect(evidence, contains('孔雀蓝'));
       expect(evidence, isNot(contains('茉莉花茶')));
       expect(evidence, isNot(contains('简短')));
-      expect((await run('我喜欢什么？'))['text'], contains('茉莉花茶'));
       expect((await run('我的宠物叫什么？'))['status'], 'empty');
       expect((await run('我的职业是什么？'))['status'], 'empty');
-      expect(memory.plan('解释一下月食')!.evidence, contains('简短'));
+      expect(memory.plan('解释一下月食')!.evidence, isNull);
     },
   );
 
@@ -619,9 +659,9 @@ void main() {
       expect(memory.facts, hasLength(2));
       await run('记住我最喜欢的颜色是蓝色，不用建笔记');
       expect((await run('把我的颜色偏好改成红色'))['status'], 'updated');
-      expect((await run('我最喜欢什么颜色？'))['text'], contains('红色'));
+      expect((await run('我的颜色偏好是什么？'))['text'], contains('红色'));
       expect((await run('忘记我的颜色偏好'))['status'], 'forgotten');
-      expect((await run('我最喜欢什么颜色？'))['status'], 'empty');
+      expect((await run('我的颜色偏好是什么？'))['status'], 'empty');
       final list = await run('你记住了哪些关于我的信息？');
       expect(list['status'], 'listed');
       expect(list['text'], isNot(contains('红色')));
@@ -632,148 +672,83 @@ void main() {
   );
 
   test(
-    'new chats learn by default without replaying history or reviving opt-outs',
+    'learning is consent for the cloud, including after rollback and restart',
     () async {
       expect(memory.chatLearning, isTrue);
-      expect(memory.noteLearning, isFalse);
-      expect(memory.plan('我叫Jason。')!.automatic, isTrue);
-      await observe('我住在杭州，帮我找一下上周收藏的文章好吗？');
-      expect(memory.facts['城市']?.text, '杭州');
-      expect(memory.facts.values.single.source, 'chat');
-      expect((await run('我住在哪里？'))['text'], contains('杭州'));
-      await run('记住我最喜欢的颜色是孔雀蓝');
+      await observe('我一直在研究原子物理。');
       await run('关闭自动记忆');
-      await Hive.box<dynamic>(
-        AccountVault.current.name(LongTermMemory.boxName),
-      ).close();
-      memory = await open();
-      expect(memory.chatLearning, isFalse);
-      expect(memory.facts.keys, ['颜色']);
-      await observe('我住在天津。');
-      expect(memory.facts.keys, ['颜色']);
+      await observe('我通常只坐夜班高铁。');
       await run('开启自动记忆');
-      expect(memory.facts.keys, ['颜色']);
-      await observe('我住在昆明，我喜欢喝茉莉花茶。给我一个建议？');
-      expect(memory.facts['城市']!.text, '昆明');
-      expect(memory.facts.values.any((f) => f.text == '我喜欢喝茉莉花茶'), isTrue);
-      await observe('我的专业是舞蹈。', successful: false);
-      expect(memory.facts.containsKey('专业'), isFalse);
+      memory = await open();
+      await maintain();
+      expect(memory.facts, isEmpty);
+      notWritable('我在准备考试');
     },
   );
 
   test(
-    'extracts only safe clauses and leaves the original task intact',
+    'compound and multilingual statements stay untouched for the cloud evaluator',
     () async {
-      for (final q in ['我叫小满，推荐一本书。', '我喜欢蓝色，给我两个配色方案', '我叫大海。查一下文档里的编号。']) {
-        expect(memory.plan(q)?.direct, isNot(true), reason: q);
-      }
       for (final q in [
-        '我喜欢巧克力，但这次不要记。',
-        '我的朋友说，我住在天津。',
-        '翻译：我叫杰西。',
-        '我叫小海，我的手机号是123456789。',
-        '我最喜欢什么颜色？',
-        '我今天想喝奶茶。',
-        '这次我喜欢茶。',
-        '我过去住在南京。',
-        '请帮我改写，我喜欢运动。',
-        '我叫小海，仅限这次聊天。',
-        '我住在哪里？',
-        '我的职业是设计师吗？',
-        '我现在住在杭州，但请不要学习我的信息。',
+        '我喜欢咖啡，帮我找一下资料。',
+        '我住在杭州，请帮我查天气。',
+        'I work in design.',
+        '我叫 Jason。然后联网查新闻',
+        '已经拿到了！',
+        '请用表格分析这份资料',
       ]) {
+        notWritable(q);
+        notWritable(q, attachments: true);
         await observe(q);
-        expect(memory.facts, isEmpty, reason: q);
       }
-      await observe('我喜欢紫色，能不能推荐几个搭配？');
-      expect(memory.facts.values.single.text, '我喜欢紫色');
+      expect(memory.facts, isEmpty);
+      expect((await memory.prepareMemorySync()).events, isEmpty);
     },
   );
 
   test(
-    'only the selected literal self disclosure can be approved during a compound question',
+    'a model cannot manufacture an implicit offline update from a compound query',
     () async {
-      await run('记住我住在杭州');
-      const q = '你好，我从事城市空间研究，帮我查一下陶瓷工艺的编号。';
-      final plan = memory.plan(q)!;
-      expect(plan.optional, isTrue);
-      expect(plan.direct, isFalse);
-      expect(plan.wire['clause'], [3, '我从事城市空间研究'.length]);
-      expect(plan.wire.values, isNot(contains('我从事城市空间研究')));
-      final u = user('person', q), a = answer('role', q, sending: true);
-      await repository.putMessage(u);
-      await repository.putMessage(a);
-      await run(q, request: a.aiRunRequestKey, attempt: a);
-      await repository.putMessage(
-        a.copyWith(status: ChatMessageStatus.completed),
-      );
-      await maintain();
-      expect(memory.facts['职业']!.text, '我从事城市空间研究');
-      expect(memory.plan('我是做什么工作的？')!.direct, isTrue);
-      expect(memory.plan('我是做什么工作的？')!.evidence, isNot(contains('杭州')));
-      expect(memory.plan('我从事空间布局研究，帮我查一下图纸。')!.optional, isTrue);
-      expect((await run('我的职业是什么？'))['text'], isNot(contains('编号')));
-      expect(
-        MemoryEvaluator.assess('拿铁我向来只点燕麦奶。').candidate?.kind,
-        'preference',
-      );
-      await repository.deleteMessage(u.id);
-      await maintain();
-      expect(memory.facts.keys, ['城市']);
+      await run('记住我的职业是教师');
+      const q = '现在我在研究空间布局，帮我查一下图纸。';
+      notWritable(q);
+      for (final cmd in ['remember', 'update_memory']) {
+        expect(
+          (await memory.execute(
+            question: q,
+            tool: cmd,
+            revision: memory.revision,
+            requestId: cmd,
+            guard: guard,
+          ))['status'],
+          'denied',
+        );
+      }
+      expect(memory.facts['职业']?.text, contains('教师'));
     },
   );
 
   test(
-    'repetition requires different threads, honors source revocation and never forces a format',
+    'a local sequence of repeated choices cannot manufacture a cross-chat preference',
     () async {
-      await observe('用表格比较两种颜色');
-      await observe('用表格整理这份清单');
-      final v = memory.revision;
+      for (final q in ['请用表格对比', '只列要点', '对比请用矩阵', '饮品选半糖']) {
+        await observe(q);
+        await observe(q, thread: 'another');
+      }
+      memory = await open();
       expect(memory.facts, isEmpty);
-      await observe('这次用表格比较材质', thread: 'once');
-      expect(memory.facts, isEmpty);
-      final x = await observe('请用表格对比这两种方案', thread: 'other');
-      expect(memory.revision, isNot(v));
-      expect(memory.facts.values.single.source, 'pattern');
-      expect(memory.plan('对比两个方案')!.evidence, contains('表格'));
-      expect(memory.plan('这次请用列表比较两个方案')?.evidence, isNull);
-      expect(memory.plan('我叫什么？')?.evidence, isNot(contains('表格')));
-      expect(memory.plan('你好')?.evidence, isNull);
-      expect((await run('查看长期记忆'))['text'], contains('多次选择'));
-      await repository.putMessage(x.copyWith(feedback: -1));
-      await maintain();
-      expect(memory.facts, isEmpty);
-      await observe('请整理成表格', thread: 'another');
-      expect(memory.facts, hasLength(1));
-      await run('忘记我的回答风格');
-      await maintain();
-      expect(memory.facts, isEmpty);
-      await observe('这份资料请用表格列出', thread: 'new');
-      expect(memory.facts, isEmpty);
+      expect((await memory.prepareMemorySync()).events, isEmpty);
     },
   );
 
   test(
-    'weak habits expire, yield to direct instructions, and reset on a conflicting choice',
+    'only a synchronized repeated choice may be recalled, opt-out still removes it',
     () async {
-      await observe('请用表格对比', thread: 'a');
-      await observe('也用表格列出', thread: 'b');
-      expect(memory.facts['回答风格']?.source, 'pattern');
-      await observe('请分点说明理由', thread: 'c');
+      await syncFact('回答风格', '帮我按矩阵比较', kind: 'style', source: 'pattern');
+      expect(memory.facts['回答风格']!.support, hasLength(4));
+      expect(memory.plan('一加一等于几？')?.evidence, isNull);
+      await run('关闭自动记忆');
       expect(memory.facts, isEmpty);
-      await observe('请分点说明比较结果', thread: 'd');
-      expect(memory.facts.values.single.text, contains('分点'));
-      await run('以后请用表格回答');
-      expect(memory.facts['回答风格']?.explicit, isTrue);
-      await observe('请分点说明', thread: 'e');
-      await observe('请分点说明', thread: 'f');
-      expect(memory.facts.values.single.text, contains('表格'));
-      await observe('给我一杯无糖拿铁', thread: 'g');
-      await observe('来一杯无糖奶茶', thread: 'h');
-      expect(memory.plan('根据我的口味推荐一杯咖啡')?.evidence, contains('无糖'));
-      advance(31);
-      await maintain();
-      expect(memory.facts.keys, ['回答风格']);
     },
   );
 
@@ -797,17 +772,16 @@ void main() {
       expect((await run('记住我喜欢吃糖'))['text'], contains('已暂停'));
       expect(memory.plan('推荐一杯奶茶'), isNull);
       final source = note('paused', '我的专业是园艺。');
-      final during = await observe('我住在杭州');
+      await observe('我住在杭州');
       await maintain([source]);
       advance();
       await memory.setPaused(false);
-      await LongTermMemory.observeAnswer(repository, during, clock: () => time);
       await maintain([source]);
       expect(memory.facts.keys, ['姓名']);
       expect((await run('我的名字是什么？'))['text'], contains('Jason'));
       expect(memory.noteLearning, isTrue);
       await observe('我的家乡是泉州');
-      expect(memory.facts['家乡']!.text, contains('泉州'));
+      expect(memory.facts.keys, ['姓名']);
     },
   );
 
@@ -815,15 +789,15 @@ void main() {
     'private disclosures are acknowledged without taking over a task',
     () async {
       for (final text in ['我的名字是Sol，别记住这句。', '这次不要记', '我住在长沙，这次不用保存。']) {
-        expect(MemoryEvaluator.privateDisclosure(text), isTrue, reason: text);
-        expect(MemoryEvaluator.learn(text), isEmpty);
+        expect(MemoryCommands.privateDisclosure(text), isTrue, reason: text);
+        notWritable(text);
       }
       for (final text in [
         '不要记住，这篇文章讲了什么？',
         '我叫Jason，帮我查一下工作，别记住这句',
         '我最喜欢什么颜色？',
       ]) {
-        expect(MemoryEvaluator.privateDisclosure(text), isFalse, reason: text);
+        expect(MemoryCommands.privateDisclosure(text), isFalse, reason: text);
       }
       await observe('我住在杭州，我不希望你保存这件事。');
       expect(memory.facts, isEmpty);
@@ -831,42 +805,26 @@ void main() {
   );
 
   test(
-    'natural updates supersede prior facts and do not generalize transient activities',
+    'a description of a new situation is not an explicit local edit',
     () async {
-      await run('记住我叫Jason');
-      expect((await run('我现在叫Sol'))['status'], 'updated');
-      expect(memory.facts['姓名']!.text, 'Sol');
-      await run('我改名叫林森，以后叫我小林');
-      expect(memory.facts['姓名']!.text, '林森');
-      expect(memory.facts['称呼']!.text, '小林');
-      await observe('我喜欢喝咖啡。');
-      await observe('我现在不喝咖啡。');
-      final pref = memory.facts.values
-          .where((f) => f.kind == 'preference')
-          .toList();
-      expect(pref.single.text, '我现在不喝咖啡');
-      for (final text in [
-        '我正在吃午饭',
-        '我住在旅馆',
-        '我准备去喝奶茶',
-        '我正在等地铁',
-        '我可能会换工作',
-        '我以前喜欢咖啡',
-      ]) {
-        expect(MemoryEvaluator.assess(text).claims, isEmpty, reason: text);
-        expect(MemoryEvaluator.assess(text).candidate, isNull, reason: text);
+      await run('记住我住在青岛');
+      for (final q in ['我现在住在长沙', '我暂时搬去了广州', '我在上海转机', '我不再喜欢咖啡', '我是一名医生。']) {
+        notWritable(q);
+        await observe(q);
       }
-      expect(memory.plan('我喜欢的咖啡现在多少钱？')?.direct, isNot(true));
+      expect(memory.facts['城市']?.text, '青岛');
+      await run('请把我的城市改为杭州');
+      expect(memory.facts['城市']?.text, '杭州');
     },
   );
 
   test(
-    'a single weak choice can be discarded before it becomes a preference',
+    'legacy source provenance never falls back to an implicit summary of prior notes',
     () async {
-      await observe('请用表格对比这两种水果');
-      expect(memory.facts, isEmpty);
-      expect((await run('忘记我的回答风格'))['status'], 'forgotten');
-      await observe('用表格列出这份清单', thread: 'second');
+      await run('开启笔记自动记忆');
+      final n = note('local', '我的猫叫小白');
+      await maintain([n]);
+      await maintain([n.copyWith(updatedAt: advance(), notes: '我的猫叫阿宝')]);
       expect(memory.facts, isEmpty);
     },
   );
@@ -874,7 +832,7 @@ void main() {
   test(
     'a replay of an old turn cannot restore forgotten or superseded facts',
     () async {
-      const q = '我叫小海。';
+      const q = '记住我叫小海。';
       final first = user('first', q);
       final old = answer('original', q, sending: true);
       await repository.putMessage(first);
@@ -901,7 +859,7 @@ void main() {
       expect(memory.facts, isEmpty);
       final done = retry.copyWith(status: ChatMessageStatus.completed);
       await repository.putMessage(done);
-      await LongTermMemory.observeAnswer(repository, done, clock: () => time);
+      await maintain();
       expect(memory.facts, isEmpty);
       final newer = answer('newer', q, sending: true);
       expect(
@@ -912,7 +870,8 @@ void main() {
         ))['status'],
         'saved',
       );
-      await observe('我叫小青。');
+      advance();
+      await run('记住我叫小青。');
       expect(memory.facts['姓名']!.text, '小青');
       expect(
         (await run(
@@ -951,36 +910,16 @@ void main() {
   );
 
   test(
-    'stable first-person roles survive a task without a model memory call',
+    'a synchronized long goal survives a month without being mistaken for a new disclosure',
     () async {
-      const q = '我是一名城市规划师，帮我查一下我收藏的陶瓷工艺试片编号。';
-      expect(memory.plan(q)?.direct, isNot(true));
-      expect(memory.plan(q)?.optional, isNot(true));
-      await observe(q);
-      expect(memory.facts['职业']?.text, '我是一名城市规划师');
-      expect((await run('我的职业是什么？'))['text'], contains('城市规划师'));
-      expect(memory.plan('我是做什么工作的？')!.evidence, isNot(contains('试片')));
-      await observe('我现在是软件工程师，推荐一份书单。');
-      expect(memory.facts['职业']?.text, '我现在是软件工程师');
-      expect(memory.facts, hasLength(1));
-      expect(memory.plan('我是一位小学老师。')!.automatic, isTrue);
-      for (final text in [
-        '如果我是一名软件工程师，怎么入门？',
-        '假装我是一名设计师，解释一下。',
-        '我以前是一名园艺师。',
-        '我是今天的讲师。',
-        '我是一名教师吗？',
-        '我是一名教师，这次不要记。',
-        '朋友说我是一名设计师。',
-        '我是一位游客。',
-        '我是一个病人。',
-        '我是设计师的朋友。',
-      ]) {
-        expect(MemoryEvaluator.learn(text), isEmpty, reason: text);
-      }
-      await run('记住我的职业是教师');
-      await observe('我是一名园艺师，推荐几本书。');
-      expect(memory.facts['职业']?.text, contains('教师'));
+      await syncFact('论文', '我的论文目标持续三个月', kind: 'goal', days: 31);
+      await maintain();
+      expect(memory.facts['论文']?.text, contains('三个月'));
+      expect((await memory.prepareMemorySync()).events, isEmpty);
+      advance(151);
+      await maintain();
+      expect(memory.facts, isEmpty);
+      expect((await memory.prepareMemorySync()).events, isEmpty);
     },
   );
 
@@ -1056,20 +995,15 @@ void main() {
   );
 
   test(
-    'unresolved profile questions can use a prior chat independently of automatic writing',
+    'a device recall lease never claims disclosure rights or overrides profile controls',
     () async {
-      const introduction = '我的毕业设计选题定为海岛潮汐发电。请只回复好的。';
-      final choice = memory.plan(introduction)!;
-      expect(choice.observeStatement, isTrue);
-      expect(choice.tryChatHistory, isFalse);
-      final query = memory.plan('我之前定下的毕业设计选题是什么？')!;
-      expect(query.tryChatHistory, isTrue);
-      expect(query.direct, isTrue);
+      notWritable('我的毕业设计选题是潮汐发电。请只回复好的。');
       expect(memory.plan('查看长期记忆')!.tryChatHistory, isFalse);
       expect(memory.plan('忘记我的名字')!.tryChatHistory, isFalse);
-      expect(memory.plan('帮我查一下我之前收藏的文章是什么？')?.direct, isNot(true));
-      await run('记住我的名字是Jason');
+      await run('记住我叫Jason');
       expect(memory.plan('我叫什么名字？')!.tryChatHistory, isFalse);
+      await run('记住我的宠物叫团子');
+      expect(memory.plan('之前定下的选题是什么？')!.tryChatHistory, isTrue);
     },
   );
 

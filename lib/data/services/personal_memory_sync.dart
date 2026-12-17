@@ -39,8 +39,8 @@ MemoryFact _fact(String account, String id, dynamic raw) {
       text is! String ||
       text.trim().isEmpty ||
       text.length > 220 ||
-      MemoryEvaluator.isUnsafe(text) ||
-      MemoryEvaluator.isUnsafe(key) ||
+      MemoryCommands.isUnsafe(text) ||
+      MemoryCommands.isUnsafe(key) ||
       !const {'chat', 'explicit', 'pattern', 'note'}.contains(data['source']) ||
       !const {
         'identity',
@@ -99,6 +99,7 @@ extension PersonalMemorySync on LongTermMemory {
     Map<String, MemoryFact> next, {
     String? forget,
     String? reset,
+    Set<String> localExpiry = const {},
   }) {
     final before = _state;
     final initial = !before.containsKey('syncPending');
@@ -131,7 +132,8 @@ extension PersonalMemorySync on LongTermMemory {
         remote.remove(entry.key);
         final id = _id(entry.key);
         conflicts.remove(id);
-        if (_group(entry.value.source) != reset) {
+        if (!localExpiry.contains(entry.key) &&
+            _group(entry.value.source) != reset) {
           stage(id, forget == entry.key ? 'forget' : 'invalidate');
         }
       }
@@ -242,8 +244,7 @@ extension PersonalMemorySync on LongTermMemory {
     return true;
   }
 
-  // Negotiated per vault after validating the reply identity. A temporary
-  // loss of cloud readiness must not start a second rule-based learner.
+  // Scope the fallback read mode to the negotiated account vault.
   bool _applyEvaluator(Map<String, dynamic> state, Map<String, dynamic> reply) {
     final version = reply['agentMemoryEvaluatorVersion'];
     if (version != null && (version is! int || version < 1)) {
@@ -305,6 +306,11 @@ extension PersonalMemorySync on LongTermMemory {
     }
     final server = <String, MemoryFact>{};
     final updatedInPlace = <String>{};
+    final disputed = <String>{};
+    final settled = <String>{};
+    final priorDisputes = Set<String>.from(
+      _state['syncDisputed'] as List? ?? const [],
+    );
     final revisions = <String, int>{}, sequences = <String, int>{};
     for (final row in rows) {
       final id = row['itemId'] as String;
@@ -314,6 +320,13 @@ extension PersonalMemorySync on LongTermMemory {
         throw const FormatException('Invalid personal memory version.');
       }
       server[id] = _fact(_userId, id, row['data']);
+      if (row['disputed'] == true) {
+        disputed.add(id);
+      } else if (row['disputed'] == false && priorDisputes.contains(id)) {
+        settled.add(id);
+      } else if (row.containsKey('disputed') && row['disputed'] is! bool) {
+        throw const FormatException('Invalid disputed memory marker.');
+      }
       if (row['recreated'] == false) updatedInPlace.add(id);
       revisions[id] = version;
       sequences[id] = seq;
@@ -491,7 +504,9 @@ extension PersonalMemorySync on LongTermMemory {
         // A later edit must not silently discard the unsent alternative.
         // Never carry it across a deletion, even one followed by re-creation.
         final localChoice = _map(conflict['localPayload']);
-        if (updatedInPlace.contains(id) && localChoice['text'] != cloud.text) {
+        if (!settled.contains(id) &&
+            updatedInPlace.contains(id) &&
+            localChoice['text'] != cloud.text) {
           conflicts[id] = {
             ..._map(conflict),
             'id': const Uuid().v4(),
@@ -511,7 +526,6 @@ extension PersonalMemorySync on LongTermMemory {
       if (old != null) {
         replaced.add(old);
         remote.remove(old.key);
-        MemoryPatterns.discard(state, old.key);
         if (old.source == 'note') {
           withdrawn.add(
             LongTermMemory._digest(jsonEncode([old.origin, old.text])),
@@ -520,7 +534,6 @@ extension PersonalMemorySync on LongTermMemory {
       }
       if (cloud != null) {
         remote.add(cloud.key);
-        MemoryPatterns.discard(state, cloud.key);
       }
     }
     if (replaced.isNotEmpty) {
@@ -528,6 +541,10 @@ extension PersonalMemorySync on LongTermMemory {
       state['blockedBefore'] = _now;
     }
     state['withdrawn'] = withdrawn.toList();
+    final disputeChanged =
+        disputed.length != priorDisputes.length ||
+        !priorDisputes.containsAll(disputed);
+    state['syncDisputed'] = disputed.toList();
     state['syncVersions'] = revisions;
     state['syncConflicts'] = conflicts;
     state['syncPending'] = pending;
@@ -538,6 +555,7 @@ extension PersonalMemorySync on LongTermMemory {
     final affected =
         engineChanged ||
         policyChanged ||
+        disputeChanged ||
         applied > 0 ||
         external.isNotEmpty ||
         jsonEncode(state['hidden'] ?? []) !=
@@ -576,6 +594,25 @@ extension PersonalMemorySync on LongTermMemory {
     records.remove(conflict.itemId);
     state['syncConflicts'] = records;
     if (!keepLocal) {
+      // A current server flags contested fields. Acknowledge the exact
+      // existing value through a v1 write so all peers can use it again.
+      // Older servers do not expose this flag and need no extra write.
+      if ((state['syncDisputed'] as List?)?.contains(conflict.itemId) == true) {
+        final current = _fact(_userId, conflict.itemId, saved['remotePayload']);
+        final pending = _map(state['syncPending']);
+        if (pending.containsKey(conflict.itemId) ||
+            !_same(facts[current.key], current)) {
+          throw StateError('记忆已变更，请刷新同步冲突。');
+        }
+        MemorySyncState.stage(
+          pending,
+          conflict.itemId,
+          'upsert',
+          memoryCursor,
+          _portable(current),
+        );
+        state['syncPending'] = pending;
+      }
       await _saveSyncState(state);
       return;
     }

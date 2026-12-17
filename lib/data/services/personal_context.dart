@@ -94,7 +94,7 @@ class RecallScope {
         user.content != answer.query) {
       return null;
     }
-    final kind = statementKind(user.content);
+    final kind = legacyStatementKind(user.content);
     if (kind == null) return null;
     return (
       answerId: answer.id,

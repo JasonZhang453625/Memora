@@ -28,7 +28,7 @@ import '../../data/services/memory_sync_state.dart';
 import '../../data/services/sync_protocol.dart';
 import '../../shared/providers/connectivity_provider.dart';
 import '../../data/services/long_term_memory.dart';
-import '../../data/services/memory_evaluator.dart';
+import '../../data/services/memory_commands.dart';
 import '../../data/services/recall_policy.dart';
 import '../../data/services/recall_selector.dart';
 import '../../data/services/rag_citation.dart';
@@ -1335,19 +1335,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         ? run.recallEpoch
         : null;
     final question = pending.query ?? '';
-    // A correction about someone else may be worth remembering for a later
-    // turn without introducing any personal evidence into this one.
     final private =
-        MemoryEvaluator.excludesMemory(question) ||
-        MemoryEvaluator.isUnsafe(question);
-    final remember =
-        !private && epoch != null && statementKind(question) != null;
+        MemoryCommands.excludesMemory(question) ||
+        MemoryCommands.isUnsafe(question);
     final eligible = !private && allowsRecall(question);
     final scope = scopeFor(eligible ? epoch : null);
     PersonalContext? selected;
-    // An optional write must not suppress the original user statement.
-    // Do not attach a second source to that model decision.
-    if (eligible && memory?.observeStatement != true) {
+    if (eligible) {
       final embedding = ref.read(embeddingServiceProvider);
       final last = previous.lastOrNull;
       try {
@@ -1392,7 +1386,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final inherited =
         scope.epoch != null &&
         previous.any((m) => m.recall?.epoch == epoch && scope.includes(m));
-    if (selected == null && !remember && !inherited) return plain;
+    if (selected == null && !inherited) return plain;
 
     bool isCurrent() =>
         mounted &&
@@ -1425,7 +1419,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       scope: scope,
       record: ChatRecall(
         epoch: epoch,
-        questionId: remember ? user.id : null,
         lookupArticleId: selected?.articleId,
         historyArticleIds: selected?.historyRevisions.keys.toList() ?? const [],
         sources: selected?.sources ?? const [],
@@ -1767,7 +1760,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final skipLearning =
         agentClientTools?.longTermMemoryAvailable == true &&
         userMessage.attachments.isEmpty &&
-        MemoryEvaluator.privateDisclosure(query);
+        MemoryCommands.privateDisclosure(query);
     if (skipLearning || memory?.failure == 'denied') {
       // Declined requests may themselves contain credentials. Do not start
       // an AI run or replay this pair into a later prompt.
@@ -1807,9 +1800,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           hostedAgentForCreate?.longTermMemoryAvailable == true,
       supported:
           hostedAgentForCreate?.cloudAgent == null &&
-          (memory == null ||
-              memory.observeStatement ||
-              memory.tryChatHistory) &&
+          (memory == null || memory.tryChatHistory) &&
           !memoryPaused &&
           agentClientTools?.personalContextAvailable == true &&
           hostedAgentForCreate?.personalContextAvailable == true &&

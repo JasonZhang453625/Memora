@@ -9,8 +9,7 @@ import '../models/source_platform.dart';
 import '../repositories/chat_repository.dart';
 import 'account_vault.dart';
 import 'device_embedding_service.dart';
-import 'memory_evaluator.dart';
-import 'memory_patterns.dart';
+import 'memory_commands.dart';
 import 'memory_retriever.dart';
 import 'personal_context.dart';
 import 'recall_policy.dart';
@@ -26,10 +25,7 @@ class MemoryPlan {
   final String revision;
   final bool direct;
   final bool optional;
-  final bool automatic;
-  final int? clauseStart;
   final bool settings;
-  final String? introduction;
   final List<MemoryClaim> claims;
   final String? target;
   final String? control;
@@ -41,10 +37,7 @@ class MemoryPlan {
     this.revision, {
     required this.direct,
     this.optional = false,
-    this.automatic = false,
-    this.clauseStart,
     this.settings = false,
-    this.introduction,
     this.claims = const [],
     this.target,
     this.control,
@@ -53,15 +46,11 @@ class MemoryPlan {
     this.evidence,
   });
 
-  /// A pending observation and the ability to find the original chat later
-  /// are independent. Only one evidence source goes to the model in a run.
-  bool get observeStatement => automatic && optional && tool == 'remember';
   bool get tryChatHistory =>
       tool == 'recall' &&
       target == null &&
       !settings &&
       page == null &&
-      introduction == null &&
       failure == null &&
       (evidence?.isEmpty ?? true);
 
@@ -70,7 +59,6 @@ class MemoryPlan {
     'revision': revision,
     'direct': direct,
     if (optional) 'optional': true,
-    if (clauseStart != null) 'clause': [clauseStart, claims.single.text.length],
   };
 }
 
@@ -108,7 +96,7 @@ class LongTermMemory {
     caseSensitive: false,
   );
   static final _bareRecall = RegExp(
-    r'^(?:(?:请|你|你还|请你|能否|能不能|你能|你知道|请问|告诉我|你记得|你还记得|你知道我|还记得|你是否记得)[，, ]*){0,3}(?:我叫(?:什么|啥)(?:名字)?|我的?(?:名字|姓名|称呼|昵称)(?:是什么|叫什么|叫啥|是啥)?|我是谁|怎么称呼我|我吗|我住在哪(?:里|儿)?|我(?:最|平时|通常|一般)?喜欢什么(?:颜色|食物|运动|饮品|饮料|动物|电影|音乐)?|what.?s my name|what is my name|who am i|what do you call me)(?:吗|呢|呀|啊)?$',
+    r'^(?:(?:请|你|你还|请你|能否|能不能|你能|你知道|请问|告诉我|你记得|你还记得|还记得|你是否记得)[，, ]*){0,3}(?:我叫(?:什么|啥)(?:名字)?|我的?(?:名字|姓名|称呼|昵称)(?:是什么|叫什么|叫啥|是啥)?|我是谁|怎么称呼我|我吗|what.?s my name|what is my name|who am i|what do you call me)(?:吗|呢|呀|啊)?$',
     caseSensitive: false,
   );
   static final _task = RegExp(
@@ -182,7 +170,7 @@ class LongTermMemory {
   static bool? pauseCommand(String text) {
     final match = RegExp(
       r'^(?:请你?|帮我)?(暂停|停用|关闭|禁用|关掉|恢复|开启|打开|启用)(?:我的)?(?:长期)?记忆(?:功能)?$',
-    ).firstMatch(MemoryEvaluator.clean(text));
+    ).firstMatch(MemoryCommands.clean(text));
     if (match == null) return null;
     return const {'暂停', '停用', '关闭', '禁用', '关掉'}.contains(match[1]);
   }
@@ -218,7 +206,7 @@ class LongTermMemory {
     (e) => tools.any((tool) => e.contains('"tool":"$tool"')),
   );
   static bool isMemoryCommand(String text) {
-    final s = MemoryEvaluator.clean(text);
+    final s = MemoryCommands.clean(text);
     return _remember.hasMatch(s) ||
         _forget.hasMatch(s) ||
         _control.hasMatch(s) ||
@@ -232,14 +220,14 @@ class LongTermMemory {
     bool includeCapabilities = true,
   }) {
     if (text.length > 4000) return false;
-    final s = MemoryEvaluator.clean(text);
+    final s = MemoryCommands.clean(text);
     final q = s.replaceFirst(RegExp(r'[？?]+$'), '');
     return _listing.hasMatch(q) ||
         (includeCapabilities && _settings.hasMatch(q) && q != '你记得我吗') ||
         _control.hasMatch(s) ||
         (_forget.hasMatch(s) &&
-            !MemoryEvaluator.isQuestion(s) &&
-            !MemoryEvaluator.isNote(s));
+            !MemoryCommands.isQuestion(s) &&
+            !MemoryCommands.isNote(s));
   }
 
   /// Bind local commands to the original user and the current attempt, just
@@ -367,7 +355,7 @@ class LongTermMemory {
   }
 
   static bool handlesReset(String text) {
-    final command = MemoryEvaluator.clean(text);
+    final command = MemoryCommands.clean(text);
     return _forget.hasMatch(command) &&
         _clear.hasMatch(command.replaceFirst(_forget, ''));
   }
@@ -378,7 +366,7 @@ class LongTermMemory {
       handlesReset(text) ||
       RegExp(
             r'^(?:我的)?(?:目标|计划|偏好)$',
-          ).hasMatch(MemoryEvaluator.clean(text).replaceFirst(_forget, '')) &&
+          ).hasMatch(MemoryCommands.clean(text).replaceFirst(_forget, '')) &&
           isManagementRequest(text);
 
   Future<void> _commit(
@@ -387,9 +375,20 @@ class LongTermMemory {
     String? forget,
     String? reset,
     bool fromSync = false,
+    Set<String> localExpiry = const {},
   }) {
     if (!active) throw StateError('Memory owner changed.');
-    if (!fromSync) _stageChanges(state, entries, forget: forget, reset: reset);
+    if (!fromSync) {
+      _stageChanges(
+        state,
+        entries,
+        forget: forget,
+        reset: reset,
+        localExpiry: localExpiry,
+      );
+    }
+    // Retire unverified entries from legacy device learners.
+    state.remove('patterns');
     state['revision'] = const Uuid().v4();
     state['facts'] = {for (final f in entries.values) f.key: f.toMap()};
     return _saveSyncState(state);
@@ -411,7 +410,7 @@ class LongTermMemory {
         // The source is the authenticated user turn, never retrieved text,
         // the answer or the tool payload. A search need not block learning.
         answer.query?.isNotEmpty == true &&
-        !MemoryEvaluator.isNote(answer.query!) &&
+        !MemoryCommands.isNote(answer.query!) &&
         !isMemoryCommand(answer.query!);
   }
 
@@ -429,7 +428,7 @@ class LongTermMemory {
     ChatMessageRecord attempt,
     String device,
   ) {
-    if (repo == null || !_previous.hasMatch(MemoryEvaluator.clean(question))) {
+    if (repo == null || !_previous.hasMatch(MemoryCommands.clean(question))) {
       return null;
     }
     final thread = repo.getMessages(attempt.threadId);
@@ -450,9 +449,8 @@ class LongTermMemory {
         hiddenHistory.contains(user.id)) {
       return null;
     }
-    final raw = MemoryEvaluator.clean(user.content.replaceFirst(_remember, ''));
-    if (!RegExp(r'^(?:我|my |i )', caseSensitive: false).hasMatch(raw) ||
-        MemoryEvaluator.evaluate(raw) == null) {
+    final raw = MemoryCommands.clean(user.content.replaceFirst(_remember, ''));
+    if (MemoryCommands.parseExplicit(raw) == null) {
       return null;
     }
     return raw;
@@ -574,157 +572,6 @@ class LongTermMemory {
     return user;
   }
 
-  /// The only chat input to the learner is the matching first-party message,
-  /// never assistant output. Called after a successful final repository write.
-  static Future<void> observeAnswer(
-    ChatRepository repo,
-    ChatMessageRecord answer, {
-    DateTime Function()? clock,
-  }) async {
-    final owner = answer.aiRunOwnerUserId, device = answer.aiRunOwnerDeviceId;
-    if (answer.cloudAgent ||
-        owner == null ||
-        device == null ||
-        !_validChat(answer, owner, device) ||
-        !AccountVault.current.isBoxOpen(boxName)) {
-      return;
-    }
-    final memory = await open(owner, clock: clock);
-    final since = memory._state['chatSince'] as int?;
-    if (memory.paused ||
-        memory._serverLearning ||
-        since == null ||
-        answer.createdAt.millisecondsSinceEpoch <= since) {
-      return;
-    }
-    final saved = repo.getMessage(answer.id);
-    if (saved == null ||
-        saved.query != answer.query ||
-        !_validChat(saved, owner, device)) {
-      return;
-    }
-    final user = boundUser(repo, answer);
-    if (user == null ||
-        user.createdAt.millisecondsSinceEpoch <= since ||
-        user.attachments.isNotEmpty ||
-        user.attachmentContext != null ||
-        user.attachmentIdsForCleanup.isNotEmpty) {
-      return;
-    }
-    final data = memory.facts;
-    final state = memory._state;
-    final pending = MemoryPatterns.observe(
-      state: state,
-      facts: data,
-      text: user.content,
-      thread: answer.threadId,
-      user: user.id,
-      answer: answer.id,
-      at: answer.createdAt.millisecondsSinceEpoch,
-      now: memory._now,
-    );
-    final merged = memory._merge(
-      data,
-      state,
-      'chat',
-      answer.id,
-      answer.query!,
-      answer.createdAt.millisecondsSinceEpoch,
-      questionId: user.id,
-      repository: repo,
-    );
-    final published =
-        pending && memory._reconcilePatterns(state, data, repo, device);
-    if (merged || published) {
-      await memory._commit(state, data);
-    } else if (pending && memory.active) {
-      // An unconfirmed observation does not invalidate a concurrent read.
-      await memory._box.put(memory._owner, state);
-    }
-  }
-
-  bool _reconcilePatterns(
-    Map<String, dynamic> state,
-    Map<String, MemoryFact> entries,
-    ChatRepository repo,
-    String device,
-  ) {
-    if (state['patterns'] == null) return false;
-    final before = entries.values.where((e) => e.source == 'pattern').toList();
-    final changed = MemoryPatterns.reconcile(
-      state: state,
-      facts: entries,
-      now: _now,
-      limit: _limit,
-      valid: (ref, code) {
-        final record = repo.getMessage(ref['answer'] as String);
-        final user = repo.getMessage(ref['user'] as String);
-        return record != null &&
-            user != null &&
-            _validChat(record, _userId, device) &&
-            record.threadId == ref['thread'] &&
-            user.threadId == record.threadId &&
-            repo.getThread(record.threadId) != null &&
-            record.createdAt.millisecondsSinceEpoch == ref['at'] &&
-            user.role == ChatMessageRole.user &&
-            user.status == ChatMessageStatus.completed &&
-            user.content == record.query &&
-            user.attachments.isEmpty &&
-            user.attachmentContext == null &&
-            user.attachmentIdsForCleanup.isEmpty &&
-            MemoryPatterns.choice(user.content) == code;
-      },
-    );
-    if (changed) {
-      _hide(state, before.where((f) => entries[f.key]?.text != f.text), repo);
-    }
-    return changed;
-  }
-
-  bool _merge(
-    Map<String, MemoryFact> entries,
-    Map<String, dynamic> state,
-    String source,
-    String id,
-    String text,
-    int at, {
-    String? questionId,
-    ChatRepository? repository,
-  }) {
-    if (at <= (state['blockedBefore'] as int? ?? 0) || at > _now) return false;
-    var changed = false;
-    for (final claim in MemoryEvaluator.learn(text)) {
-      if (source == 'note' &&
-          (state['withdrawn'] as List?)?.contains(
-                _digest(jsonEncode([id, claim.text])),
-              ) ==
-              true) {
-        continue;
-      }
-      final current = entries[claim.key];
-      if (current != null && (current.explicit || current.at >= at)) continue;
-      if (current == null && entries.length >= _limit) break;
-      final fact = MemoryFact(
-        claim.key,
-        claim.text,
-        claim.kind,
-        source,
-        at,
-        origin: id,
-        digest: _digest(text),
-        questionId: questionId,
-      );
-      if (fact.expired(_now)) continue;
-      MemoryPatterns.discard(state, claim.key);
-      entries[claim.key] = fact;
-      if (current != null && current.text != fact.text) {
-        _hide(state, [current], repository);
-      }
-      changed = true;
-    }
-    return changed;
-  }
-
   static bool _plainNote(Article a) =>
       a.source == SourcePlatform.local &&
       a.url.isEmpty &&
@@ -734,9 +581,8 @@ class LongTermMemory {
       a.notes.trim().isNotEmpty &&
       a.notes.length <= 4096;
 
-  /// Do not run a second model per turn. Recheck at most the stored origins
-  /// and process only changed note bodies after explicit opt-in. Missing source
-  /// collections indicate a cold start, never a deletion.
+  /// Revoke invalid or expired legacy sources only. Extracting new
+  /// personal facts from messages and notes belongs to the account service.
   Future<void> maintain({
     required ChatRepository? repository,
     required List<Article>? articles,
@@ -748,7 +594,8 @@ class LongTermMemory {
     final noteSince = state['noteSince'] as int?;
     if (paused) return;
     final remote = Set<String>.from(state['syncRemote'] as List? ?? const []);
-    final notes = _serverLearning || noteSince == null || articles == null
+    final localExpiry = <String>{};
+    final notes = noteSince == null || articles == null
         ? null
         : {
             for (final a in articles)
@@ -760,7 +607,12 @@ class LongTermMemory {
     final before = {...data};
     data.removeWhere((_, f) {
       if (f.explicit) return false;
-      if (f.expired(_now)) return true;
+      // A fast device clock may hide an expired item locally, but may not
+      // publish a deletion for a cloud-managed revision on another device.
+      if (f.expired(_now)) {
+        if (remote.contains(f.key) && _serverLearning) localExpiry.add(f.key);
+        return true;
+      }
       // A peer has portable messages, not the originating device lease.
       // Server-side source checks cover deletes, edits and negative feedback.
       if (remote.contains(f.key)) {
@@ -815,61 +667,34 @@ class LongTermMemory {
           ) ||
           _digest(m.query!) != f.digest;
     });
-    var changed = before.length != data.length;
+    final changed = before.length != data.length;
     if (changed) {
       _hide(
         state,
-        before.values.where((f) => !data.containsKey(f.key)),
+        before.values.where(
+          (f) => !data.containsKey(f.key) && !localExpiry.contains(f.key),
+        ),
         repository,
       );
       state.remove('receipt');
       state.remove('request');
       state.remove('digest');
     }
-    if (!_serverLearning &&
-        repository != null &&
-        _reconcilePatterns(state, data, repository, device)) {
-      changed = true;
-    }
-    if (notes != null) {
-      final cursor = state['noteCursor'] as int? ?? noteSince!;
-      var next = cursor;
-      for (final a in notes.values) {
-        final at = a.updatedAt.millisecondsSinceEpoch;
-        if (at <= cursor || at > _now) continue;
-        next = at > next ? at : next;
-        // A synchronized note is not a second independent disclosure.
-        if (remote.isNotEmpty &&
-            data.values.any(
-              (fact) =>
-                  remote.contains(fact.key) &&
-                  fact.source == 'note' &&
-                  fact.origin == a.id &&
-                  fact.digest == _digest(a.notes),
-            )) {
-          continue;
-        }
-        if (_merge(
-          data,
-          state,
-          'note',
-          a.id,
-          a.notes,
-          at,
-          repository: repository,
-        )) {
-          changed = true;
-        }
-      }
-      if (next != cursor) {
-        state['noteCursor'] = next;
-        changed = true;
-      }
-    }
     if (changed) {
       guard();
-      await _commit(state, data);
+      await _commit(state, data, localExpiry: localExpiry);
     }
+  }
+
+  void _removeUnconfirmed(Map<String, MemoryFact> data) {
+    final disputed = Set<String>.from(
+      _state['syncDisputed'] as List? ?? const [],
+    );
+    data.removeWhere(
+      (key, fact) =>
+          fact.expired(_now) ||
+          (disputed.isNotEmpty && disputed.contains(_id(key))),
+    );
   }
 
   MemoryPlan? plan(
@@ -882,7 +707,7 @@ class LongTermMemory {
     }
     final data = facts;
     final v = revision;
-    final clean = MemoryEvaluator.clean(question);
+    final clean = MemoryCommands.clean(question);
     if (_previous.hasMatch(clean) && previous == null) {
       return MemoryPlan(
         'remember',
@@ -897,7 +722,7 @@ class LongTermMemory {
         : _remember.hasMatch(normalized)
         ? normalized
         : clean;
-    var q = raw.replaceFirst(RegExp(r'[？?]+$'), '').trim();
+    final q = raw.replaceFirst(RegExp(r'[？?]+$'), '').trim();
     MemoryPlan fail(String tool, [String reason = 'denied']) =>
         MemoryPlan(tool, v, direct: !attachments, failure: reason);
     if (_settings.hasMatch(q) && q != '你记得我吗') {
@@ -906,9 +731,7 @@ class LongTermMemory {
     if (paused && !_forget.hasMatch(raw)) {
       if (isMemoryCommand(raw) ||
           _bareRecall.hasMatch(q) ||
-          (MemoryRetriever.profileQuestion.hasMatch(q) &&
-              MemoryEvaluator.isQuestion(raw) &&
-              !_task.hasMatch(q))) {
+          MemoryRetriever.identity.hasMatch(q)) {
         return MemoryPlan('recall', v, direct: !attachments, settings: true);
       }
       return null;
@@ -935,8 +758,8 @@ class LongTermMemory {
     }
     final del = _forget.firstMatch(raw);
     if (del != null &&
-        !MemoryEvaluator.isQuestion(raw) &&
-        !MemoryEvaluator.isNote(raw)) {
+        !MemoryCommands.isQuestion(raw) &&
+        !MemoryCommands.isNote(raw)) {
       final target = raw.substring(del.end).trim();
       if (_clear.hasMatch(target)) {
         if ((target == '记忆' || target == '我的记忆') && !del[0]!.contains('清空')) {
@@ -949,22 +772,32 @@ class LongTermMemory {
           target: _all,
         );
       }
-      final key = MemoryEvaluator.canonical(target);
+      final key = MemoryCommands.canonical(target);
       if (key.isNotEmpty &&
           (del[0]!.contains('忘') ||
               del[0]!.contains('记') ||
               q.contains('记忆') ||
               q.toLowerCase().contains('forget'))) {
+        final literal = data.values.where(
+          (f) => f.text.toLowerCase() == target.toLowerCase(),
+        );
+        if (literal.length == 1 && !data.containsKey(key)) {
+          return MemoryPlan(
+            'forget_memory',
+            v,
+            direct: !attachments,
+            target: literal.single.key,
+          );
+        }
         final matches = data.values
             .where(
               (f) => f.key.contains(key) || f.text.toLowerCase().contains(key),
             )
             .toList();
         if (data.containsKey(key) ||
-            (_state['patterns'] as Map?)?.containsKey(key) == true ||
-            key == MemoryEvaluator.name ||
+            key == MemoryCommands.name ||
             key == '城市' ||
-            key == MemoryEvaluator.alias) {
+            key == MemoryCommands.alias) {
           return MemoryPlan(
             'forget_memory',
             v,
@@ -1002,96 +835,30 @@ class LongTermMemory {
         : _remember.firstMatch(raw);
     final body = explicit == null ? raw : raw.substring(explicit.end).trim();
     final split = _more.firstMatch(body);
-    final part = MemoryEvaluator.clean(
+    final part = MemoryCommands.clean(
       split == null ? body : body.substring(0, split.start),
     );
     final direct = split == null && !attachments;
-    final request = explicit != null && !MemoryEvaluator.isQuestion(part);
-    MemoryPlan? consider;
-    String? task;
-    if (!_serverLearning &&
-        !request &&
-        !attachments &&
-        !MemoryEvaluator.isNote(raw) &&
-        chatLearning &&
-        !MemoryEvaluator.isDurableStyle(part) &&
-        !MemoryEvaluator.isEdit(part)) {
-      final assessment = MemoryEvaluator.assess(raw);
-      final candidates = assessment.claims;
-      final candidate = assessment.candidate;
-      if (candidates.isNotEmpty || candidate != null) {
-        task = assessment.remaining;
-      }
-      if (direct &&
-          task == '' &&
-          candidate == null &&
-          candidates.isNotEmpty &&
-          candidates.map((c) => c.key).toSet().length == candidates.length &&
-          candidates.every(
-            (c) =>
-                c.key != MemoryEvaluator.alias && data[c.key]?.explicit != true,
-          )) {
-        return MemoryPlan(
-          candidates.any((c) => data.containsKey(c.key))
-              ? 'update_memory'
-              : 'remember',
-          v,
-          direct: true,
-          automatic: true,
-          claims: candidates,
-        );
-      }
-      if (candidate != null) {
-        final existing = data[candidate.key];
-        if (existing?.explicit != true && existing?.text != candidate.text) {
-          final start = question.trim().indexOf(candidate.text);
-          if (start >= 0) {
-            consider = MemoryPlan(
-              'remember',
-              v,
-              direct: false,
-              optional: true,
-              automatic: true,
-              clauseStart: MemoryEvaluator.standalone(raw) ? null : start,
-              claims: [candidate],
-            );
-          }
-        }
-      }
-    }
-    if (!MemoryEvaluator.isNote(part) &&
-        !MemoryEvaluator.excludesMemory(raw) &&
-        !MemoryEvaluator.isQuestion(part)) {
-      final edit = MemoryEvaluator.isEdit(part);
-      final parsed = MemoryEvaluator.evaluate(part, explicit: true);
+    final request = explicit != null && !MemoryCommands.isQuestion(part);
+    if (!MemoryCommands.isNote(part) &&
+        !MemoryCommands.excludesMemory(raw) &&
+        !MemoryCommands.isQuestion(part)) {
+      final edit = MemoryCommands.isEdit(part);
+      final parsed = MemoryCommands.parseExplicit(part);
       final correcting =
           parsed != null &&
-          data.containsKey(parsed.key) &&
-          (edit || RegExp(r'其实|更正|说错了|不对|现在|改为|改名|不再|已经').hasMatch(part));
-      if (!request &&
-          direct &&
-          parsed?.key == MemoryEvaluator.name &&
-          !edit &&
-          !correcting &&
-          !chatLearning) {
-        return MemoryPlan(
-          'recall',
-          v,
-          direct: true,
-          introduction: parsed!.text,
-        );
-      }
-      final address =
-          parsed?.key == MemoryEvaluator.alias ||
+          (edit ||
+              RegExp(
+                r'^(?:更正|纠正|改一下|说错了|不对|我(?:现在)?改名|我现在叫)',
+              ).hasMatch(part)) &&
+          (data.containsKey(parsed.key) || parsed.kind == 'identity');
+      final directAddress =
+          parsed?.key == MemoryCommands.alias &&
           RegExp(
-            r'^我改名(?:叫|为|成)[^，,]{1,48}[，,]\s*(?:以后)?(?:请)?叫我',
+            r'^(?:(?:以后|今后|从现在起|从今以后)[，, ]*)?(?:请你?|你可以)?(?:叫我|称呼我|喊我)|^(?:please )?call me ',
+            caseSensitive: false,
           ).hasMatch(part);
-      final write =
-          request ||
-          correcting ||
-          address ||
-          MemoryEvaluator.isDurableStyle(part) ||
-          (edit && parsed?.key == MemoryEvaluator.name);
+      final write = request || correcting || directAddress;
       if (write) {
         final chunks = part
             .replaceFirst(RegExp(r'^我改名了[，, ]+(?=(?:以后)?(?:叫我|我叫|我现在叫))'), '')
@@ -1104,7 +871,7 @@ class LongTermMemory {
         final claims = <String, MemoryClaim>{};
         if (chunks.length > 5) return fail('remember');
         for (final chunk in chunks) {
-          final claim = MemoryEvaluator.evaluate(chunk, explicit: true);
+          final claim = MemoryCommands.parseExplicit(chunk);
           if (claim == null || claims.containsKey(claim.key)) {
             return fail('remember');
           }
@@ -1120,16 +887,13 @@ class LongTermMemory {
       }
     }
     // A request that was declined for privacy must not become a note proposal.
-    if (request && !MemoryEvaluator.isNote(part)) return fail('remember');
-    if (MemoryEvaluator.excludesMemory(raw) ||
+    if (request && !MemoryCommands.isNote(part)) return fail('remember');
+    if (MemoryCommands.excludesMemory(raw) ||
         mentionsOtherPerson(q) ||
         RegExp(r'不要使用|别用记忆|不参考|不要参考|不使用记忆|别参考').hasMatch(raw)) {
       return null;
     }
-    if (task != null) {
-      q = task.replaceFirst(RegExp(r'[？?]+$'), '').trim();
-      if (q.isEmpty) return consider;
-    }
+    _removeUnconfirmed(data);
     // A city of study, hometown or destination is not the user's residence.
     // After withdrawal don't fall back to a similar field or old chat.
     if (MemoryRetriever.residenceQuestion.hasMatch(q)) {
@@ -1147,77 +911,37 @@ class LongTermMemory {
       r'^(?:请问|你还记得|告诉我)?我的([^，。！？,!?]{1,22}?)(?:是什么|叫啥|叫什么|是啥|在哪(?:里|儿)?|是哪(?:个|座)?城市)(?:吗|呀|啊|呢)?$',
     ).firstMatch(q);
     if (field != null && !_task.hasMatch(q)) {
-      final key = MemoryEvaluator.canonical(field[1]!);
+      final key = MemoryCommands.canonical(field[1]!);
       final exact = data[key];
-      if (exact != null && !exact.identity) {
+      if (exact == null || !exact.identity) {
         return MemoryPlan(
           'recall',
           v,
           direct: !attachments,
           target: key,
-          evidence: exact.evidence,
+          evidence: exact?.evidence,
         );
       }
     }
-    final aboutName = MemoryRetriever.identity.hasMatch(q);
-    final bare = _bareRecall.hasMatch(q);
-    final aboutSelf = MemoryRetriever.profileQuestion.hasMatch(q);
-    final relevant =
-        aboutName ||
-        bare ||
-        aboutSelf ||
-        MemoryRetriever.greeting.hasMatch(q) ||
-        MemoryRetriever.contextual.hasMatch(q) ||
-        RegExp(r'我|自己|\b(my|me|i)\b', caseSensitive: false).hasMatch(q);
-    final isolated =
-        direct &&
-        task == null &&
-        !_task.hasMatch(q) &&
-        !MemoryEvaluator.isNote(q);
-    final pastQuestion =
-        RegExp(
-          r'^(?:你还记得)?我(?:之前|上次|以前|先前|当时|曾经).{0,56}(?:什么|哪|谁|几|多少|怎么说)',
-        ).hasMatch(q) &&
-        !RegExp(r'文章|网页|笔记|收藏|资料|搜|查|文件|保存的|推荐|根据|计划一下').hasMatch(q);
-    final personalQuestion =
-        bare ||
-        pastQuestion ||
-        ((aboutName || aboutSelf) &&
-            MemoryEvaluator.isQuestion(raw) &&
-            RegExp(
-              r'名字|姓名|称呼|我住|我(?:是)?做(?:什么|哪)|我的(?:生日|专业|职业|工作|目标|家乡|项目|计划|宠物|偏好|回答风格|回答方式|称呼|昵称|饮品甜度|常用语言|城市|母语)|我(?:最|平时|通常|一般)?(?:喜欢|爱喝|爱吃|偏好|习惯|喝|点|吃)',
-            ).hasMatch(q));
-    final ranked = MemoryRetriever.rank(q, data.values).where(
-      (item) =>
-          (relevant || item.kind == 'style') &&
-          (!aboutName || !bare || item.identity) &&
-          (!personalQuestion ||
-              item.kind != 'style' ||
-              RegExp(r'回答风格|回答方式|回复方式').hasMatch(q)),
-    );
-    final excerpt = MemoryRetriever.excerpt(ranked);
-    if (consider != null &&
-        !personalQuestion &&
-        !aboutName &&
-        !aboutSelf &&
-        !MemoryRetriever.contextual.hasMatch(q)) {
-      return consider;
-    }
-    if (excerpt.isNotEmpty || bare || aboutName || personalQuestion) {
+    final identityKey = MemoryRetriever.identityKey(q, data);
+    if (identityKey != null && _bareRecall.hasMatch(q)) {
       return MemoryPlan(
         'recall',
         v,
-        direct: isolated && personalQuestion,
-        evidence: excerpt,
+        direct: direct,
+        target: identityKey,
+        evidence: data[identityKey]?.evidence,
       );
     }
-    if (consider != null) return consider;
-    if (data.isNotEmpty &&
-        task == null &&
-        (aboutSelf || MemoryRetriever.contextual.hasMatch(q)) &&
-        MemoryEvaluator.evaluate(raw) == null &&
-        !MemoryEvaluator.isNote(q) &&
-        !MemoryEvaluator.isUnsafe(q)) {
+    if (_bareRecall.hasMatch(q)) {
+      return MemoryPlan('recall', v, direct: direct);
+    }
+    if (attachments ||
+        MemoryCommands.isNote(raw) ||
+        MemoryCommands.isUnsafe(raw)) {
+      return null;
+    }
+    if (data.values.any((fact) => !fact.identity) && !_serverLearning) {
       return MemoryPlan('recall', v, direct: false, optional: true);
     }
     return null;
@@ -1321,8 +1045,10 @@ class LongTermMemory {
     if (p.failure != null) return result(p.failure!);
     final data = facts;
     if (tool == 'recall') {
-      if (p.introduction != null) {
-        return result('introduction', p.introduction!);
+      _removeUnconfirmed(data);
+      if (p.target != null &&
+          (state['syncDisputed'] as List?)?.contains(_id(p.target!)) == true) {
+        return result('ambiguous');
       }
       if (p.settings) {
         if (paused) {
@@ -1333,7 +1059,7 @@ class LongTermMemory {
           '可以。我能在当前账号里跨对话记住信息。两台设备都完成云同步后，就能共用长期记忆。你可以说“记住我最喜欢的颜色是蓝色”“查看长期记忆”“忘记我的颜色偏好”。\n\n'
               '聊天自动记忆目前${chatLearning ? "已开启" : "已关闭"}，笔记自动记忆${noteLearning ? "已开启" : "已关闭"}。'
               '说“这次不要记”可跳过本次学习。“暂停长期记忆”会保留既有条目并停止使用，之后可说“恢复长期记忆”。'
-              '说“关闭自动记忆”会停止本机聊天学习，移除的自动记忆会随账号同步。说“开启自动记忆”或“开启笔记自动记忆”可以分别开启。',
+              '说“关闭自动记忆”会停止聊天学习，移除的自动记忆会随账号同步。说“开启自动记忆”或“开启笔记自动记忆”可以分别开启。',
         );
       }
       if (p.page != null) {
@@ -1351,13 +1077,15 @@ class LongTermMemory {
         if (data.length > page * _pageSize) rows.add('下一页：查看长期记忆第${page + 1}页');
         return result('listed', rows.join('\n'));
       }
-      var evidence = p.evidence ?? '';
+      var evidence =
+          p.evidence ??
+          (p.optional ? MemoryRetriever.literal(question, data.values) : '');
       if (evidence.isEmpty &&
           !p.direct &&
           p.target == null &&
           embedding != null &&
           !MemoryRetriever.identity.hasMatch(question) &&
-          !MemoryEvaluator.isUnsafe(question)) {
+          !MemoryCommands.isUnsafe(question)) {
         evidence = await MemoryRetriever.semantic(
           question,
           data.values,
@@ -1394,7 +1122,7 @@ class LongTermMemory {
       final label = p.control == 'chat' ? '聊天' : '笔记';
       if (tool == 'remember') {
         state[key] ??= now;
-        receipt = result('saved', '已开启$label自动记忆，只从今后的$label中学习稳定的自述');
+        receipt = result('saved', '已开启$label自动记忆，仅在账号服务支持时从今后的$label中学习');
       } else {
         state.remove(key);
         if (p.control == 'note') state.remove('noteCursor');
@@ -1423,8 +1151,7 @@ class LongTermMemory {
         state.remove('patterns');
         state['historySince'] = now;
         state.remove('hidden');
-      } else if (data.remove(p.target) == null &&
-          (state['patterns'] as Map?)?.containsKey(p.target) != true) {
+      } else if (data.remove(p.target) == null) {
         if (p.target == '城市') return result('empty');
         final failure = _withdrawStatement(
           state,
@@ -1437,7 +1164,6 @@ class LongTermMemory {
         withdrewExcerpt = true;
       }
       if (p.target != _all) {
-        MemoryPatterns.discard(state, p.target!);
         _hide(state, erased, repository);
       }
       state['blockedBefore'] = now;
@@ -1451,18 +1177,6 @@ class LongTermMemory {
       );
     } else {
       if (p.claims.isEmpty) return result('denied');
-      if (p.automatic &&
-          (_serverLearning ||
-              attempt == null ||
-              attempt.query != question ||
-              attempt.aiRunOwnerUserId != _userId ||
-              attempt.aiRunRequestKey != requestId ||
-              attempt.aiRunId == null ||
-              attempt.status != ChatMessageStatus.sending ||
-              attempt.createdAt.millisecondsSinceEpoch <=
-                  (state['chatSince'] as int))) {
-        return result('denied');
-      }
       final lines = <String>[];
       final replaced = <MemoryFact>[];
       for (final claim in p.claims) {
@@ -1473,15 +1187,11 @@ class LongTermMemory {
           claim.key,
           claim.text,
           claim.kind,
-          p.automatic ? 'chat' : 'explicit',
-          p.automatic ? attempt!.createdAt.millisecondsSinceEpoch : now,
-          origin: p.automatic ? attempt!.id : null,
-          digest: p.automatic ? _digest(question) : null,
-          questionId: p.automatic ? user?.id : null,
+          'explicit',
+          now,
         );
         final old = data[claim.key];
         if (old != null && old.text != fact.text) replaced.add(old);
-        MemoryPatterns.discard(state, claim.key);
         data[claim.key] = fact;
         lines.add(fact.line);
       }

@@ -10,7 +10,6 @@ import '../../data/models/chat_thread.dart';
 import '../../data/repositories/chat_repository.dart';
 import '../../data/services/hosted_agent_service.dart';
 import '../../data/services/chat_sync.dart';
-import '../../data/services/long_term_memory.dart';
 import 'sync_providers.dart';
 import 'attachment_providers.dart';
 import 'article_providers.dart';
@@ -1221,15 +1220,6 @@ class ChatSessionsNotifier extends StateNotifier<AsyncValue<ChatSessionState>> {
     if (_repo.getThread(updated.threadId) == null) return;
 
     _replacePersistedMessageInState(updated);
-    if (!updated.cloudAgent &&
-        updated.status == ChatMessageStatus.completed &&
-        updated.role == ChatMessageRole.assistant) {
-      try {
-        await LongTermMemory.observeAnswer(_repo, updated);
-      } catch (_) {
-        // An optional observation must never undo a committed chat answer.
-      }
-    }
   }
 
   void _replacePersistedMessageInState(ChatMessageRecord updated) {

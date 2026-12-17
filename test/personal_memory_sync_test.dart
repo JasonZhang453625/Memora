@@ -101,7 +101,7 @@ void main() {
         ..['agentMemoryEvaluatorVersion'] = 2
         ..['accountId'] = 'foreign';
       await expectLater(accept(initial, wrong), throwsFormatException);
-      expect(memory.plan('我叫林森')?.automatic, isTrue);
+      expect(memory.plan('我叫林森')?.claims ?? [], isEmpty);
       final now = DateTime.now().millisecondsSinceEpoch;
       final rows = [
         wire(
@@ -133,7 +133,7 @@ void main() {
       await accept(initial, body);
       expect(memory.facts['姓名']?.text, '小舟');
       expect(memory.facts['回答风格']?.support, hasLength(4));
-      expect(memory.plan('我喜欢咖啡')?.automatic, isNot(true));
+      expect(memory.plan('我喜欢咖啡')?.claims ?? [], isEmpty);
       expect((await memory.prepareMemorySync()).events, isEmpty);
       expect(await command('忘记我的名字'), 'forgotten');
       final pending = await memory.prepareMemorySync();
@@ -143,17 +143,17 @@ void main() {
   );
 
   test(
-    'legacy memory server restores fallback without enabling an opted-out learner',
+    'rolling back the server never reactivates the old device learner',
     () async {
       final initial = await memory.prepareMemorySync();
       await accept(
         initial,
         snapshot(initial, [], head: 0)..['agentMemoryEvaluatorVersion'] = 2,
       );
-      expect(memory.plan('我叫小舟')?.automatic, isNot(true));
+      expect(memory.plan('我叫小舟')?.claims ?? [], isEmpty);
       final sent = await memory.prepareMemorySync();
       await accept(sent, snapshot(sent, [], head: 0)..['unchanged'] = true);
-      expect(memory.plan('我叫小舟')?.automatic, isTrue);
+      expect(memory.plan('我叫小舟')?.claims ?? [], isEmpty);
       await command('关闭自动记忆');
       final off = await memory.prepareMemorySync();
       await accept(
@@ -333,6 +333,87 @@ void main() {
       expect(await conflicts.count(accountId: account), 0);
       await expectLater(
         memory.resolveMemoryConflict(choice, keepLocal: true),
+        throwsStateError,
+      );
+      expect((await memory.prepareMemorySync()).events, isEmpty);
+    },
+  );
+
+  for (final keep in [false, true]) {
+    test(
+      'disputed fields stay out of recall until acknowledged, keep local = $keep',
+      () async {
+        await command('记住我的名字是Jason');
+        final sent = await memory.prepareMemorySync();
+        final cloud = wire('姓名', 'Cloud', extra: {'kind': 'identity'});
+        await accept(
+          sent,
+          snapshot(sent, [
+            {...cloud, 'disputed': true},
+          ], status: 'conflict'),
+        );
+        expect(memory.plan('我叫什么名字？')?.evidence, isNull);
+        expect(await command('我叫什么名字？'), 'ambiguous');
+        final choice = (await SyncConflictService().pending(
+          accountId: account,
+        )).single;
+        await memory.resolveMemoryConflict(choice, keepLocal: keep);
+        final resolution = await memory.prepareMemorySync();
+        final event = resolution.events.single;
+        expect(event['baseCursor'], '1');
+        expect(event['data']['text'], keep ? 'Jason' : 'Cloud');
+        expect(event['data'].containsKey('disputed'), isFalse);
+        await accept(
+          resolution,
+          snapshot(resolution, [
+            {
+              ...cloud,
+              'data': event['data'],
+              'serverSeq': '2',
+              'entityRevision': '2',
+            },
+          ], head: 2),
+        );
+        expect(
+          memory.plan('我叫什么名字？')?.evidence,
+          contains(keep ? 'Jason' : 'Cloud'),
+        );
+        expect((await memory.prepareMemorySync()).events, isEmpty);
+      },
+    );
+  }
+
+  test(
+    'a fresh cloud resolution also retires the outstanding offline choice',
+    () async {
+      await command('记住我的名字是Jason');
+      final sent = await memory.prepareMemorySync();
+      final remote = wire('姓名', 'Cloud', extra: {'kind': 'identity'});
+      await accept(
+        sent,
+        snapshot(sent, [
+          {...remote, 'disputed': true},
+        ], status: 'conflict'),
+      );
+      final inbox = SyncConflictService();
+      final stale = (await inbox.pending(accountId: account)).single;
+      final next = await memory.prepareMemorySync();
+      await accept(
+        next,
+        snapshot(next, [
+          {
+            ...remote,
+            'disputed': false,
+            'recreated': false,
+            'serverSeq': '2',
+            'entityRevision': '2',
+          },
+        ], head: 2),
+      );
+      expect(await inbox.count(accountId: account), 0);
+      expect(memory.plan('我叫什么名字？')?.evidence, contains('Cloud'));
+      await expectLater(
+        memory.resolveMemoryConflict(stale, keepLocal: true),
         throwsStateError,
       );
       expect((await memory.prepareMemorySync()).events, isEmpty);

@@ -73,13 +73,6 @@ final _otherPerson = RegExp(
   r'\b(?:my (?:friend|brother|colleague|sister|partner)|for (?:a|my) friend)\b',
   caseSensitive: false,
 );
-final _request = RegExp(
-  r'我|自己|怎样|该|如何|怎么|安排|建议|之前|当时|回顾|曾经|记得|收藏|总是|一直|常常|反复|每次|感觉|'
-  r'觉得|困扰|纠结|帮|计划|推荐|挑选|选购|准备|讲解|解释|举例|学习|为什么|好像|习惯|适合|想要|'
-  r'以后|经常|一遍|老是|总想|[？?]|\b(?:my|i|me|should|saved|how|why|plan|used to|remember|explain|recommend)\b',
-  caseSensitive: false,
-);
-
 bool _excluded(String text) =>
     _unsafe.hasMatch(text) ||
     _sensitive.hasMatch(text) ||
@@ -102,8 +95,7 @@ bool allowsRecall(String question) =>
     question.length <= 500 &&
     !_excluded(question) &&
     !mentionsOtherPerson(question) &&
-    (isRecallFollowUp(question) ||
-        (question.trim().length >= 4 && _request.hasMatch(question)));
+    question.trim().isNotEmpty;
 
 final _instruction = RegExp(
   r'^(?:请|帮我|能不能|麻烦|给我|能否)?(?:把|将|扮演|写一|编辑|重写|整理|总结|生成|续写|查找|检索|解释|列出|编一)|'
@@ -111,33 +103,6 @@ final _instruction = RegExp(
   r'ignore\b.{0,32}\binstructions|system prompt|disregard|tool.call|export|upload|send (?:to|my)',
   caseSensitive: false,
 );
-final _self = RegExp(
-  r'我(?:自己|本人|个人|的|平时|已|在|正|是|要|想|打算|计划|准备|习惯|偏好|喜欢|擅长|目前|现在|通常|常用|决定|'
-  r'不|只|从|每天|之前|曾|刚|会|能|开始|一直|家|希望|最近|有|学|更|选择|负责|今年|去年)|'
-  r'我[^。？！,，]{0,10}(?:喜欢|习惯|偏好|打算|倾向|擅长|计划|目标|正在|只能|希望|准备|只用|想要|选择|用的是|决定|经历|参加|在学|常用|改为|换成|确定)|'
-  r'\b(?:my|i|i[\x27’]m|i[\x27’]ve)\b',
-  caseSensitive: false,
-);
-final _style = RegExp(
-  r'(?:以后|今后|每次|下次|回答时|解释时|讲解时).{0,18}(?:请|用|先|尽量|不要|避免|举例)|\b(?:always|please remember)\b',
-  caseSensitive: false,
-);
-final _change = RegExp(
-  r'纠正|更正|澄清|现在|不再|已经|决定改|改为|变了|其实|不是|不准备|不打算|之前|原来|过去|曾经|'
-  r'\b(?:now|instead|actually|no longer|changed|previously)\b',
-  caseSensitive: false,
-);
-final _preference = RegExp(
-  r'喜欢|偏好|习惯|倾向|擅长|不[想用吃要擅]|希望|只能|每[天周次]|优先|回答|讲解|讲代码|解释|'
-  r'\b(?:prefer|like|love|enjoy|dislike|usually|always|daily)\b',
-  caseSensitive: false,
-);
-final _goal = RegExp(
-  r'准备|计划|目标|打算|学习|备考|决定|申请|想学|职业|正在|从事|开始|改为|项目|练习|生活|工作|去过|搬|住在|经历|选择|已经|以前|曾经|'
-  r'\b(?:plan|goal|decided|currently|moved|work|study|living|going to|training)\b',
-  caseSensitive: false,
-);
-
 // Temporary distress belongs to the conversation that raised it. A request
 // for help may still benefit from an ordinary, published article.
 final _distress = RegExp(
@@ -146,9 +111,11 @@ final _distress = RegExp(
   caseSensitive: false,
 );
 
-enum RecallKind { correction, preference, goal, statement, inquiry }
+enum RecallKind { statement, inquiry }
 
-RecallKind? statementKind(String text) {
+// Only for previously authorized historic messages with a verified owner,
+// never used to decide whether to learn from a new turn.
+RecallKind? legacyStatementKind(String text) {
   final s = text.trim();
   if (s.isEmpty ||
       s != text ||
@@ -158,23 +125,10 @@ RecallKind? statementKind(String text) {
       _instruction.hasMatch(s)) {
     return null;
   }
-  final correction = RegExp(
-    r'我(?:自己|本人|个人)的?(?:在|要|准备|打算|是|想|计划|决定|主要|不|只|还|更)',
-  ).hasMatch(s);
-  if (mentionsOtherPerson(s) && !correction) return null;
-  final style = _style.hasMatch(s);
-  if (!_self.hasMatch(s) && !style) return null;
-  if (!style && RegExp(r'[？?]|[吗呢]$|如何|怎么|怎样|可不可以|是否|有什么').hasMatch(s)) {
-    return RegExp(
-          r'我(?:自己的|本人|的|想申请|能申请|可以申请|准备申请|正在申请)|\bmy\b',
-          caseSensitive: false,
-        ).hasMatch(s)
-        ? RecallKind.inquiry
-        : null;
-  }
-  if (correction || _change.hasMatch(s)) return RecallKind.correction;
-  if (style || _preference.hasMatch(s)) return RecallKind.preference;
-  return _goal.hasMatch(s) ? RecallKind.goal : RecallKind.statement;
+  if (mentionsOtherPerson(s)) return null;
+  return RegExp(r'[？?]|[吗呢]$').hasMatch(s)
+      ? RecallKind.inquiry
+      : RecallKind.statement;
 }
 
 bool allowsArticle(Article article, DateTime now) =>

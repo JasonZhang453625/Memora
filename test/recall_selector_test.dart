@@ -39,7 +39,7 @@ void main() {
     questionId: 'question-$id',
     text: text,
     at: now.subtract(Duration(days: age)),
-    kind: statementKind(text)!,
+    kind: text.endsWith('？') ? RecallKind.inquiry : RecallKind.statement,
   );
   Future<PersonalContext?> find(
     String query, {
@@ -57,10 +57,10 @@ void main() {
   );
 
   test(
-    'separates user corrections, inquiries, opt-outs and reset commands',
+    'legacy statements carry no inferred preference, occupation or goal',
     () {
-      expect(statementKind('材料是帮朋友找的，我自己准备考会计证。'), RecallKind.correction);
-      expect(statementKind('我自己的工艺品能报名吗？'), RecallKind.inquiry);
+      expect(legacyStatementKind('材料是帮朋友找的，我自己准备考会计证。'), isNull);
+      expect(legacyStatementKind('我自己的工艺品能报名吗？'), RecallKind.inquiry);
       for (final text in [
         '朋友说：“我准备参加比赛。”',
         '我在帮同事准备申请资料。',
@@ -81,7 +81,7 @@ void main() {
         '我准备去参赛。\ud800',
         '我喜欢喝茶。'.padRight(168),
       ]) {
-        expect(statementKind(text), isNull, reason: text);
+        expect(legacyStatementKind(text), isNull, reason: text);
       }
       for (final text in [
         '我的学习计划只对这次有效。',
@@ -90,10 +90,10 @@ void main() {
         'My plan is for this session only.',
       ]) {
         expect(allowsRecall(text), isFalse);
-        expect(statementKind(text), isNull);
+        expect(legacyStatementKind(text), isNull);
       }
       expect(allowsRecall('我不记得之前收藏的文章叫什么了？'), isTrue);
-      expect(statementKind('我喜欢猫咪🐈。'), RecallKind.preference);
+      expect(legacyStatementKind('我喜欢猫咪🐈。'), RecallKind.statement);
       expect(requestsRecallReset('请关闭跨对话参考。'), isTrue);
       for (final query in [
         '忘记我的密码了，帮我找回',
@@ -220,27 +220,19 @@ void main() {
   );
 
   test(
-    'only distinct later inquiries about a competing plan warrant clarification',
+    'a set of old inquiries cannot be promoted to a conflicting decision on-device',
     () async {
       final plan = entry('plan', 8, '我现在决定学习木工。');
       final first = entry('first', 4, '我的陶艺班需要什么？');
       final second = entry('second', 3, '我能申请陶艺周末班吗？');
       Future<List<RecallStatement>> selected(
         List<RecallStatement> items,
-      ) async => (await find('我该怎么安排木工和陶艺？', statements: items))!.statements;
+      ) async => (await find('我该怎么安排学习木工和陶艺？', statements: items))!.statements;
       expect(await selected([first, plan]), [plan]);
       expect(await selected([entry('repeat', 3, first.text), first, plan]), [
         plan,
       ]);
-      expect(await selected([second, first, plan]), [plan, second, first]);
-      expect(
-        await selected([
-          entry('a', 2, '我的木工课在哪上？'),
-          entry('b', 3, '我的木工工具够用吗？'),
-          plan,
-        ]),
-        [plan],
-      );
+      expect(await selected([second, first, plan]), [plan]);
       final confirmed = entry('new', 1, '我现在决定同时学习木工和陶艺。');
       final result = await selected([confirmed, second, first, plan]);
       expect(result.first, confirmed);
@@ -248,23 +240,20 @@ void main() {
     },
   );
 
-  test(
-    'links an indirect inquiry only through a relevant and distinct subject',
-    () async {
-      final plan = entry('plan', 8, '我现在决定学习木工。');
-      final related = entry('new', 2, '我的陶艺展要提交哪些展览材料？');
-      final earlier = entry('old', 3, '我能申请参加陶艺展吗？');
-      Future<List<RecallStatement>> select(
-        RecallStatement a,
-        RecallStatement b,
-      ) async =>
-          (await find('我该怎么安排木工和展览？', statements: [a, b, plan]))!.statements;
-      expect(await select(related, earlier), [plan, related, earlier]);
-      expect(await select(related, entry('x', 3, '我能申请参加合唱团吗？')), [plan]);
-      expect(await select(entry('y', 2, '我的陶艺展几点开始？'), earlier), [plan]);
-      expect(await select(related, entry('z', 9, earlier.text)), [plan]);
-    },
-  );
+  test('a previously authorized question is never a current fact', () async {
+    final plan = entry('plan', 8, '我现在决定学习木工。');
+    final related = entry('new', 2, '我的陶艺展要提交哪些展览材料？');
+    final earlier = entry('old', 3, '我能申请参加陶艺展吗？');
+    Future<List<RecallStatement>> select(
+      RecallStatement a,
+      RecallStatement b,
+    ) async =>
+        (await find('我该怎么安排学习木工和展览？', statements: [a, b, plan]))!.statements;
+    expect(await select(related, earlier), [plan]);
+    expect(await select(related, entry('x', 3, '我能申请参加合唱团吗？')), [plan]);
+    expect(await select(entry('y', 2, '我的陶艺展几点开始？'), earlier), [plan]);
+    expect(await select(related, entry('z', 9, earlier.text)), [plan]);
+  });
 
   test(
     'current and historical requests order relevant evidence differently',
