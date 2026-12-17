@@ -546,7 +546,8 @@ void main() {
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('新摘要完成前，仍可阅读上一版。'), findsOneWidget);
+      expect(find.text('正在生成摘要'), findsOneWidget);
+      expect(find.text('新摘要完成前，仍可阅读上一版。'), findsNothing);
       expect(find.textContaining('概述内容', findRichText: true), findsWidgets);
       expect(c.read(summaryReadyProvider), isNull);
       await tester.pumpWidget(const SizedBox());

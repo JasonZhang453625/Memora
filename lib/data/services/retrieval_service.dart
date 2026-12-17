@@ -198,6 +198,12 @@ class RetrievalService {
       'hybrid' => RetrievalMethod.hybrid,
       _ => RetrievalMethod.none,
     };
+    developer.log(
+      'scope=device mode=${method.name} candidates=${output.candidateIds.length} '
+      'indexed=${recordMaps.length} passages=${output.matches.length} '
+      'queryVector=${queryVector.isNotEmpty} elapsedMs=${stopwatch.elapsedMilliseconds}',
+      name: 'memora.retrieval',
+    );
 
     return RetrievalResult(
       articles: resultArticles,

@@ -100,6 +100,7 @@ void main() {
       articles: repo.getAll(),
       folders: folders,
       refs: refs,
+      allowAnnotations: true,
       maxBytes: 24576,
       maxTokens: 4000,
     );
@@ -617,6 +618,7 @@ void main() {
         articles: repo.getAll(),
         folders: folders,
         refs: refs,
+        allowAnnotations: true,
         maxBytes: 24576,
         maxTokens: 4000,
       );
@@ -772,6 +774,7 @@ void main() {
           articles: repo.getAll(),
           folders: folders,
           refs: refs,
+          allowAnnotations: true,
           maxBytes: 24576,
           maxTokens: 4000,
         );
@@ -855,6 +858,7 @@ void main() {
         articles: repo.getAll(),
         folders: folders,
         refs: refs,
+        allowAnnotations: true,
         maxBytes: 24576,
         maxTokens: 4000,
       );

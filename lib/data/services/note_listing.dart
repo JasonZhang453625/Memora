@@ -117,6 +117,7 @@ class NoteListing {
       : 'note';
 
   static Future<Map<String, dynamic>> execute({
+    required bool allowAnnotations,
     required Map<String, dynamic> args,
     required List<Article> articles,
     required List<Folder> folders,
@@ -167,7 +168,8 @@ class NoteListing {
             a.title,
             a.link,
             ...a.tags,
-            a.notes,
+            if (allowAnnotations || (!a.hasSummarySource && !a.hasMemory))
+              a.notes,
             a.retrievalText,
             a.originalText,
           ].any((s) => s.toLowerCase().contains(query));

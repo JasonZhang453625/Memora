@@ -23,12 +23,10 @@ class ContentExtractor {
     final page = await _loader.fetch(url);
     developer.log(
       'status: ${page?.statusCode}, source: ${page?.source.name}, '
-      'finalUrl: ${page?.finalUrl ?? url}',
+      'finalUrl: ${pageLogUrl(page?.finalUrl ?? url)}',
       name: 'memora.extractor',
     );
-    if (page == null || !page.isHtml || fetchedPageLooksBlocked(page)) {
-      return null;
-    }
+    if (page == null) return null;
 
     final text = await extractFromFetchedPage(page);
     developer.log(
@@ -41,14 +39,17 @@ class ContentExtractor {
   /// Extract content from an already-fetched page (avoids a second HTTP call).
   String? fromFetchedPage(FetchedPage page) {
     if (!page.isHtml || fetchedPageLooksBlocked(page)) return null;
-    return _extractText(page.body, pageUrl: page.finalUrl);
+    return page.xhsNote?.content ??
+        _extractText(page.body, pageUrl: page.finalUrl);
   }
 
   /// Extracts page content and, for a post that embeds an X Article card,
   /// follows the card's canonical status page to prefer its full article text.
   Future<String?> extractFromFetchedPage(FetchedPage page) async {
+    if (XStatusTarget.tryParse(page.finalUrl) == null) {
+      return fromFetchedPage(page);
+    }
     if (!page.isHtml || fetchedPageLooksBlocked(page)) return null;
-
     final initialContent = fromFetchedPage(page);
     final xAssessment = assessXPage(page.body, page.finalUrl);
     final embeddedArticleUrl = xAssessment.embeddedArticleStatusUrl;

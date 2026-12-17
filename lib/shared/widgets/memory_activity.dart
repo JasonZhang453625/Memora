@@ -210,10 +210,6 @@ class _MemoryActivityState extends ConsumerState<MemoryActivity> {
             : (a.hasSummary
                   ? 'The previous summary is still available.'
                   : 'Your memory is saved. Processing stopped before the summary was ready.'),
-      _ when a.regenerateMemory && a.hasSummary =>
-        zh
-            ? '新摘要完成前，仍可阅读上一版。'
-            : 'You can read the previous summary while it updates.',
       _ when !a.hasSummary && !a.isFullText =>
         zh
             ? '可以先离开，摘要完成后会在应用内提醒你。'

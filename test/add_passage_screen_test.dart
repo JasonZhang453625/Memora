@@ -319,6 +319,23 @@ void main() {
     expect(recorder.attempts, 2);
   });
 
+  testWidgets('system paste of a complete Rednote share queues just the link', (
+    tester,
+  ) async {
+    final recorder = await open(tester);
+    await tester.enterText(
+      find.byType(TextField).first,
+      '徒步攻略 http://xhslink.com/o/Test123\n复制后打开【小红书】查看笔记',
+    );
+    await tester.pump();
+    expect(find.text('https://xhslink.com/o/Test123'), findsOneWidget);
+    await tester.tap(find.text('保存记忆'));
+    await tester.pumpAndSettle();
+    expect(recorder.saved!.url, 'https://xhslink.com/o/Test123');
+    expect(recorder.saved!.source.name, 'xiaohongshu');
+    expect(recorder.saved!.processingStatus, ProcessingStatus.pending);
+  });
+
   testWidgets('paste a link and queue AI memory', (tester) async {
     final recorder = await open(tester);
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(

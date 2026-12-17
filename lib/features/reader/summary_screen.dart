@@ -552,8 +552,12 @@ class SummaryContent extends ConsumerWidget {
                     ),
                   ),
                 if ((hasNotes || editor != null) && showAi)
-                  const SizedBox(height: 12),
-                if (showAi) _ContentCard(child: _SummarySection(article: a)),
+                  const SizedBox(height: 16),
+                if (showAi)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4, bottom: 4),
+                    child: _SummarySection(article: a),
+                  ),
                 if (tags.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   Wrap(

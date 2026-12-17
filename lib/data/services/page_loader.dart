@@ -3,7 +3,17 @@ import 'dart:developer' as developer;
 
 import 'package:html/parser.dart' as html_parser;
 
+import '../../shared/utils/url_helpers.dart';
 import 'x_page_support.dart';
+import 'xiaohongshu_page_support.dart';
+
+const articleHubMobileUserAgent =
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) '
+    'AppleWebKit/537.36 (KHTML, like Gecko) '
+    'Chrome/120.0.0.0 Mobile Safari/537.36';
+
+String pageLogUrl(String url) =>
+    isXiaohongshuUrl(url) ? extractDomain(url) : url;
 
 enum PageLoadSource { http, webView }
 
@@ -31,6 +41,14 @@ class FetchedPage {
 
   bool get isHtml =>
       contentType == null || contentType!.toLowerCase().contains('html');
+
+  // Readiness, metadata and extraction use the same immutable snapshot.
+  // Weak keys keep large pages out of a long-lived URL cache.
+  static final _notes = Expando<XiaohongshuNote>();
+  XiaohongshuNote? get xhsNote {
+    if (!isHtml || !isXiaohongshuUrl(finalUrl)) return null;
+    return _notes[this] ??= XiaohongshuNote.parse(body, finalUrl);
+  }
 }
 
 abstract interface class PageLoader {
@@ -64,6 +82,7 @@ bool looksLikeBlockedPage(String title, String bodyText) {
 
 bool fetchedPageLooksBlocked(FetchedPage page) {
   if (!page.isHtml) return false;
+  if (isXiaohongshuUrl(page.finalUrl)) return page.xhsNote == null;
   final document = html_parser.parse(page.body);
   return looksLikeBlockedPage(
     document.querySelector('title')?.text.trim() ?? '',
@@ -76,6 +95,7 @@ bool fetchedPageHasUsableDocument(
   int minimumTextLength = 100,
 }) {
   if (!page.isHtml) return false;
+  if (isXiaohongshuUrl(page.finalUrl)) return page.xhsNote != null;
   final document = html_parser.parse(page.body);
   final title = document.querySelector('title')?.text.trim() ?? '';
   final bodyText = document.body?.text.trim() ?? '';
@@ -84,6 +104,13 @@ bool fetchedPageHasUsableDocument(
 }
 
 bool fetchedPageHasUsableContentForUrl(FetchedPage page, String requestedUrl) {
+  if (isXiaohongshuUrl(requestedUrl) || isXiaohongshuUrl(page.finalUrl)) {
+    if (!page.isHtml) return false;
+    final expected = XiaohongshuNote.noteId(requestedUrl);
+    return (expected == null ||
+            expected == XiaohongshuNote.noteId(page.finalUrl)) &&
+        page.xhsNote != null;
+  }
   if (!page.isHtml || fetchedPageLooksBlocked(page)) {
     return false;
   }
@@ -139,6 +166,7 @@ class ResilientPageLoader implements PageLoader {
     String url, {
     PageLoadRequirement requirement = PageLoadRequirement.usableContent,
   }) async {
+    url = secureXhsUrl(url);
     final direct = await primary.fetch(url, requirement: requirement);
     if (direct != null &&
         fetchedPageMeetsLoadRequirement(direct, url, requirement)) {
@@ -148,12 +176,12 @@ class ResilientPageLoader implements PageLoader {
     if (direct != null) {
       developer.log(
         'direct HTTP returned unusable HTML; starting background WebView, '
-        'url: $url',
+        'url: ${pageLogUrl(url)}',
         name: 'memora.page_loader',
       );
     } else {
       developer.log(
-        'direct HTTP failed; starting background WebView fallback, url: $url',
+        'direct HTTP failed; starting background WebView fallback, url: ${pageLogUrl(url)}',
         name: 'memora.page_loader',
       );
     }
@@ -164,9 +192,10 @@ class ResilientPageLoader implements PageLoader {
       return recovered;
     }
 
+    if (isXiaohongshuUrl(url)) return null;
     if (requirement == PageLoadRequirement.completeArticleBody) {
       developer.log(
-        'full article body was unavailable after HTTP and WebView, url: $url',
+        'full article body was unavailable after HTTP and WebView, url: ${pageLogUrl(url)}',
         name: 'memora.page_loader',
       );
       return null;
@@ -178,7 +207,7 @@ class ResilientPageLoader implements PageLoader {
     if (direct != null && fetchedPageHasUsableDocument(direct)) {
       developer.log(
         'returning loadable original HTML after X candidate fallback failed, '
-        'url: $url',
+        'url: ${pageLogUrl(url)}',
         name: 'memora.page_loader',
       );
       return direct;
@@ -186,14 +215,14 @@ class ResilientPageLoader implements PageLoader {
     if (recovered != null && fetchedPageHasUsableDocument(recovered)) {
       developer.log(
         'returning loadable WebView HTML without a preferred content candidate, '
-        'url: $url',
+        'url: ${pageLogUrl(url)}',
         name: 'memora.page_loader',
       );
       return recovered;
     }
 
     developer.log(
-      'HTTP and background WebView both failed, url: $url',
+      'HTTP and background WebView both failed, url: ${pageLogUrl(url)}',
       name: 'memora.page_loader',
     );
     return null;

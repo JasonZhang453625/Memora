@@ -54,7 +54,19 @@ class UrlInputField extends ConsumerWidget {
             ),
             keyboardType: TextInputType.url,
             autocorrect: false,
-            onChanged: onChanged,
+            onChanged: (value) {
+              // System paste bypasses the clipboard button below.
+              final link = sharedUrl(value);
+              if (link != null &&
+                  link != value &&
+                  isXiaohongshuUrl(link) &&
+                  value.contains('://')) {
+                controller.text = link;
+                onChanged(link);
+              } else {
+                onChanged(value);
+              }
+            },
             validator: (value) =>
                 value != null &&
                     value.trim().isNotEmpty &&

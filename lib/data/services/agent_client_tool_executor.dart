@@ -21,6 +21,15 @@ class AgentClientToolBudgetExhausted implements Exception {
 }
 
 class AgentClientToolExecutor {
+  // Only the user's turn can request access to a source's private annotation.
+  static final _writing = RegExp(
+    r'笔记|备注|批注|注释|随笔|手写|我写|我的想法|我的评论|\b(?:notes?|annotations?|my writing|my comments?)\b',
+    caseSensitive: false,
+  );
+  static final _excludeWriting = RegExp(
+    r'(?:不要|不用|别|不许|禁止|排除|忽略|不含).{0,12}(?:笔记|备注|批注|注释|随笔|手写)|(?:do not|don.t|exclude|ignore|without).{0,24}(?:notes?|annotations?)',
+    caseSensitive: false,
+  );
   static const int localMaxResults = 5;
   static const int localMaxSnippetsPerResult = 2;
   static const int localMaxResultBytes = 16 * 1024;
@@ -48,6 +57,7 @@ class AgentClientToolExecutor {
     required HostedAgentClientToolsCapabilities capabilities,
     AgentToolGenerationGuard? guard,
     bool personalContext = false,
+    String question = '',
     NoteEditor? editor,
     List<Folder> folders = const [],
   }) async {
@@ -59,6 +69,8 @@ class AgentClientToolExecutor {
             call.tool == 'read_article')) {
       editor = null;
     }
+    final writing =
+        _writing.hasMatch(question) && !_excludeWriting.hasMatch(question);
     if (call.tool == 'list_notes' && !capabilities.noteListingAvailable) {
       throw const FormatException('Note listing unavailable.');
     }
@@ -72,6 +84,7 @@ class AgentClientToolExecutor {
         throw const FormatException('Note editor owner mismatch.');
       }
       return bound.execute(
+        allowAnnotations: writing,
         tool: call.tool,
         callId: call.callId,
         args: call.arguments,
@@ -124,6 +137,12 @@ class AgentClientToolExecutor {
       final query = (call.arguments['query'] as String).toLowerCase().trim();
       final matches = <(int, Article)>[];
       for (final article in articles) {
+        // A published article must keep its ranked passage reference. Only
+        // explicit annotation lookups or unpublished notes need the editor.
+        final annotation =
+            article.notes.toLowerCase().contains(query) &&
+            (writing || (!article.hasSummarySource && !article.hasMemory));
+        if (article.hasPublishedMemory && !annotation) continue;
         final title = article.title.toLowerCase();
         final link = article.link.toLowerCase();
         final score = title == query || link == query
@@ -132,9 +151,7 @@ class AgentClientToolExecutor {
             ? 3
             : article.tags.any((t) => t.toLowerCase().contains(query))
             ? 2
-            : article.notes.toLowerCase().contains(query) ||
-                  article.retrievalText.toLowerCase().contains(query) ||
-                  article.originalText.toLowerCase().contains(query)
+            : annotation
             ? 1
             : 0;
         if (score > 0) matches.add((score, article));

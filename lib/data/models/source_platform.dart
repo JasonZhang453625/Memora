@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../shared/utils/url_helpers.dart';
 
 enum SourcePlatform {
   web,
@@ -121,7 +122,7 @@ enum SourcePlatform {
       return SourcePlatform.bilibili;
     }
 
-    if (_matchesAny(host, const ['xiaohongshu.com', 'xhslink.com'])) {
+    if (isXiaohongshuHost(host)) {
       return SourcePlatform.xiaohongshu;
     }
 

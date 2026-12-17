@@ -64,6 +64,9 @@ String _stageLabel(String? stage) => switch (stage) {
 };
 
 String _localizedReason(String error) {
+  if (error.startsWith('no readable xiaohongshu post')) {
+    return '未读到小红书笔记，请重新复制分享链接。仅限 App 查看时，可单独导入截图。';
+  }
   if (error.trim().isEmpty || error == 'unknown error') {
     return '原因未知，请重试。';
   }

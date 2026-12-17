@@ -246,6 +246,7 @@ void main() {
                   articles: [],
                   folders: [],
                   refs: AgentClientToolStore(),
+                  allowAnnotations: false,
                   maxBytes: 24576,
                   maxTokens: 4000,
                 );
@@ -2055,14 +2056,55 @@ void main() {
       expect(find.byKey(const ValueKey('chat-user-copy-u1')), findsNothing);
       expect(find.byKey(const ValueKey('chat-user-edit-u1')), findsNothing);
 
-      // Tap u1 -> shows u1 copy & edit.
+      // Tap u1 -> shows u1 copy & edit, right-aligned and borderless.
       await tester.tap(find.byKey(const ValueKey('chat-user-bubble-u1')));
+      await tester.pumpAndSettle();
+      final copyFinder = find.byKey(const ValueKey('chat-user-copy-u1'));
+      final editFinder = find.byKey(const ValueKey('chat-user-edit-u1'));
+      final bubbleFinder = find.byKey(const ValueKey('chat-user-bubble-u1'));
+      expect(copyFinder, findsOneWidget);
+      expect(editFinder, findsOneWidget);
+      expect(
+        tester.getTopRight(editFinder).dx,
+        moreOrLessEquals(tester.getTopRight(bubbleFinder).dx, epsilon: 0.1),
+      );
+      expect(
+        tester.getTopRight(copyFinder).dx,
+        lessThan(tester.getTopLeft(editFinder).dx),
+      );
+      final copyMaterial = tester.widget<Material>(
+        find.descendant(of: copyFinder, matching: find.byType(Material)),
+      );
+      expect(copyMaterial.type, MaterialType.transparency);
+      expect(copyMaterial.color, isNull);
+      expect(
+        find.descendant(of: copyFinder, matching: find.byType(InkResponse)),
+        findsOneWidget,
+      );
+
+      // Tap u2 -> hides u1 actions and shows u2 actions.
+      await tester.tap(find.byKey(const ValueKey('chat-user-bubble-u2')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('chat-user-copy-u1')), findsNothing);
+      expect(find.byKey(const ValueKey('chat-user-copy-u2')), findsOneWidget);
+
+      // Long press u2 text -> hides u2 actions; long press u1 text -> shows u1 actions.
+      await tester.longPress(
+        find.text('Second question'),
+        warnIfMissed: false,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('chat-user-copy-u2')), findsNothing);
+      await tester.longPress(
+        find.text('First question'),
+        warnIfMissed: false,
+      );
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('chat-user-copy-u1')), findsOneWidget);
       expect(find.byKey(const ValueKey('chat-user-edit-u1')), findsOneWidget);
 
-      // Tap u2 -> hides u1 actions and shows u2 actions.
-      await tester.tap(find.byKey(const ValueKey('chat-user-bubble-u2')));
+      // Long press u2 bubble -> switches to u2 actions.
+      await tester.longPress(find.byKey(const ValueKey('chat-user-bubble-u2')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('chat-user-copy-u1')), findsNothing);
       expect(find.byKey(const ValueKey('chat-user-copy-u2')), findsOneWidget);

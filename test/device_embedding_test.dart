@@ -15,6 +15,7 @@ import 'package:memora/data/services/agent_client_tool_store.dart';
 import 'package:memora/data/services/device_embedding_service.dart';
 import 'package:memora/data/services/hosted_ai_capabilities.dart';
 import 'package:memora/data/services/index_service.dart';
+import 'package:memora/data/services/note_editor.dart';
 import 'package:memora/data/services/embedding_service.dart';
 import 'package:memora/data/services/retrieval_service.dart';
 import 'package:memora/shared/providers/passage_providers.dart';
@@ -49,6 +50,7 @@ void main() {
     version: 1,
     models: ['test'],
     tools: {'local_search', 'read_article'},
+    noteEditorAvailable: true,
     maxTotalCalls: 6,
     maxLocalSearchCalls: 4,
     maxReadArticleCalls: 4,
@@ -209,20 +211,26 @@ void main() {
         retrieval: retrieval,
         store: store,
       );
+      const binding = AgentToolRunBinding(
+        ownerUserId: 'test',
+        ownerDeviceId: 'device',
+        runId: 'source',
+      );
+      final editor = await NoteEditor.open(binding);
+      await editor.authorize('thread');
       Future<Map<String, dynamic>> execute(
         Article article, {
+        String search = query,
         String? ref,
         bool personal = false,
       }) => executor.execute(
-        binding: const AgentToolRunBinding(
-          ownerUserId: 'test',
-          ownerDeviceId: 'device',
-          runId: 'source',
-        ),
+        binding: binding,
+        editor: editor,
+        question: '查阅这篇文章，不要读取备注',
         call: AgentClientToolCall(
           callId: 'lookup',
           tool: ref == null ? 'local_search' : 'read_article',
-          arguments: ref == null ? {'query': query} : {'article_ref': ref},
+          arguments: ref == null ? {'query': search} : {'article_ref': ref},
           status: 'claimed',
           leaseEpoch: '1',
           remainingResultBytes: 65536,
@@ -233,6 +241,9 @@ void main() {
         capabilities: limits,
         personalContext: personal,
       );
+      final byWord = await execute(doc, search: '高收益债券');
+      expect(jsonEncode(byWord), contains('高收益债券'));
+      expect(jsonEncode(byWord), isNot(contains(doc.notes)));
       final response = await execute(doc);
       final ref = (response['results'] as List).single['article_ref'] as String;
       final read = await execute(doc, ref: ref);

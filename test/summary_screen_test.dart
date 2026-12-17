@@ -255,10 +255,14 @@ void main() {
         of: find.text('链接内容总结'),
         matching: find.byType(Card),
       );
-      expect(summaryCard, findsOneWidget);
+      expect(summaryCard, findsNothing);
       expect(
         tester.getTopLeft(find.text('科研')).dy,
-        greaterThan(tester.getBottomLeft(summaryCard).dy),
+        greaterThan(tester.getBottomLeft(find.text('链接内容总结')).dy),
+      );
+      expect(
+        tester.getTopLeft(find.text('链接内容总结')).dx,
+        lessThan(tester.getTopLeft(find.text('笔记')).dx),
       );
       expect(
         tester.getTopLeft(find.text('笔记')).dy,

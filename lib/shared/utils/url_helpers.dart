@@ -1,3 +1,22 @@
+bool _matchesHost(String host, String domain) =>
+    host == domain || host.endsWith('.$domain');
+
+bool isXhsShortHost(String host) =>
+    _matchesHost(host, 'xhslink.com') || _matchesHost(host, 'xhslink.cn');
+
+bool isXiaohongshuHost(String host) =>
+    isXhsShortHost(host) || _matchesHost(host, 'xiaohongshu.com');
+
+bool isXiaohongshuUrl(String url) =>
+    isXiaohongshuHost(Uri.tryParse(url)?.host ?? '');
+
+/// App shares often use HTTP. Upgrade the scheme without rewriting signed
+/// query parameters, including when retrying a link saved by an older client.
+String secureXhsUrl(String url) =>
+    url.startsWith('http://') && isXiaohongshuUrl(url)
+    ? 'https://${url.substring(7)}'
+    : url;
+
 String cleanUrl(String input) {
   String url = input.trim();
   if (url.isEmpty) return url;
@@ -7,7 +26,7 @@ String cleanUrl(String input) {
     url = 'https://$url';
   }
 
-  return url;
+  return secureXhsUrl(url);
 }
 
 /// Shared links often arrive with a platform caption. Keep the actual path,
@@ -16,6 +35,12 @@ String? sharedUrl(String text) {
   final matches = RegExp(r'https?://[^\s，。！？；、【】「」《》“”<>"]+').allMatches(text);
   for (final match in matches) {
     var url = match[0]!;
+    // Single-line Android fields can strip the newline before the share hint.
+    if (!url.contains('?') &&
+        !url.contains('#') &&
+        isXhsShortHost(Uri.tryParse(url)?.host ?? '')) {
+      url = url.replaceFirst(RegExp(r'复制(?:后打开|本条信息|链接).*'), '');
+    }
     if (text.trim() != url && !url.contains('?') && !url.contains('#')) {
       url = url.replaceFirst(RegExp(r'[.,;!]+$'), '');
     }
@@ -25,7 +50,7 @@ String? sharedUrl(String text) {
         url = url.substring(0, url.length - 1);
       }
     }
-    if (isValidUrl(url)) return url;
+    if (isValidUrl(url)) return secureXhsUrl(url);
   }
   final bare = cleanUrl(text);
   return isValidUrl(bare) ? bare : null;

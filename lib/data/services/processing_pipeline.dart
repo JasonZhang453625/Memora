@@ -1,4 +1,5 @@
 import '../../shared/utils/app_log.dart';
+import '../../shared/utils/url_helpers.dart';
 import 'dart:developer' as developer;
 import 'dart:io';
 import 'package:uuid/uuid.dart';
@@ -618,6 +619,13 @@ class ProcessingPipeline {
     try {
       final page = await _metadata.fetchPage(article.url);
       if (page == null) {
+        if (isXiaohongshuUrl(article.url)) {
+          return _fail(
+            article,
+            'metadata',
+            'No readable Xiaohongshu post. Copy a fresh share link or import screenshots for app-only posts.',
+          );
+        }
         return _fail(article, 'metadata', 'Could not load original page');
       }
 

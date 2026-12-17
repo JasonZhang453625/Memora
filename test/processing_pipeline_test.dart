@@ -127,6 +127,39 @@ void main() {
   });
 
   group('Stage 2: content extraction', () {
+    test('Rednote saves just the target text and cover, keeping private notes', () async {
+      final seed = seedArticle().copyWith(
+        url: 'http://xhslink.com/o/Share',
+        source: SourcePlatform.xiaohongshu,
+        notes: '我的备注',
+      );
+      var calls = 0;
+      final pipeline = ProcessingPipeline(
+        articles: await seedAndGetNotifier(seed),
+        getSettings: () => AppSettings(),
+        getFolders: () => const <Folder>[],
+        metadata: MetadataService(http: mockHttp((_) async {
+          calls++;
+          return http.Response.bytes(utf8.encode('''
+            <title>小红书</title>
+            <script>window.__INITIAL_STATE__={"noteData":{"data":{
+              "noteData":{"title":"山路","desc":"向北走 #旅行[话题]#",
+                "imageList":[{"url":"http://img.xhscdn.com/1.jpg"}]},
+              "commentData":{"comments":[{"desc":"路人的评论"}]}
+            }}}</script>'''), 200, headers: {'content-type':'text/html'});
+        })),
+      );
+      addTearDown(pipeline.dispose);
+      final result = await pipeline.processFullText(seed);
+      expect(calls, 1);
+      expect(result?.processingStatus, ProcessingStatus.completed);
+      final saved = repo.getById(seed.id)!;
+      expect(saved.title, '山路');
+      expect(saved.coverImageUrl, 'https://img.xhscdn.com/1.jpg');
+      expect(saved.originalText, '山路\n\n向北走 #旅行');
+      expect(saved.notes, '我的备注');
+    });
+
     test('HTTP non-200 marks the article failed at content stage', () async {
       final notifier = await seedAndGetNotifier(seedArticle());
       final pipeline = ProcessingPipeline(

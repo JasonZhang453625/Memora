@@ -197,6 +197,7 @@ void main() {
             call: call(tool, args),
             articles: [article],
             capabilities: combined,
+            question: '修改这篇文章的备注',
             personalContext: true,
             editor: editor,
           );
@@ -386,7 +387,26 @@ void main() {
         run('read_note', {'article_ref': reference, 'field': 'text'}),
         throwsFormatException,
       );
+      final ordinary = await local.execute(
+        binding: binding,
+        question: '查找文章内容',
+        call: call('read_note', {'article_ref': reference, 'field': 'text'}),
+        articles: repo.getAll(),
+        capabilities: capabilities,
+        editor: journal,
+      );
+      expect(ordinary['status'], 'denied');
+      final blind = await local.execute(
+        binding: binding,
+        question: '查找文章内容',
+        call: call('local_search', {'query': '保密备注'}),
+        articles: repo.getAll(),
+        capabilities: capabilities,
+        editor: journal,
+      );
+      expect(blind['status'], 'empty');
       final privateRead = await local.execute(
+        question: '阅读我的手写备注',
         binding: binding,
         call: call('read_note', {'article_ref': reference, 'field': 'text'}),
         articles: repo.getAll(),

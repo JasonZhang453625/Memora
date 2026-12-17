@@ -130,7 +130,14 @@ runs keep device tools disabled. The current app uses hosted AI.
 
 ## Privacy and ownership
 
-On Android, ordinary `local_search` fuses on-device keyword and BGE vector
+With `cloud_agent.library=true`, the server executes these tool names against
+the account's current synced items. The new backend builds BGE article and
+passage vectors from synced content, independently of the Android index.
+It combines semantic and lexical rankings and binds the matched passage to
+a run-scoped reference and the current sync sequence. The server validates
+that sequence again before publishing. The wire format is unchanged.
+
+On the Android device route, ordinary `local_search` fuses on-device keyword and BGE vector
 rankings with reciprocal rank fusion. It never calls an embedding endpoint.
 The parent vector covers the title, published retrieval text and tags.
 Child vectors cover the overview, individual key points, conclusion and
@@ -142,7 +149,9 @@ When a passage matches, ordinary search may send a bounded source excerpt
 to the hosted model. A run-scoped reference lets `read_article` expand that
 passage while the source fingerprint matches. Personal context remains
 limited to the published revision. Handwritten `notes` are excluded from
-the index. The note editor keeps its separate direct-match path.
+the index. Reading a saved article never appends the user's annotations.
+Access to those annotations uses the authorized note tool on a request
+about the user's writing. Standalone notes retain their editor lookup path.
 
 The Memora article vault is device-local, not account-partitioned. A newly
 signed-in account on the same device may deliberately start a new run against

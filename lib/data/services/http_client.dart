@@ -4,6 +4,7 @@ import 'dart:developer' as developer;
 import 'package:http/http.dart' as http;
 import 'package:charset/charset.dart';
 
+import '../../shared/utils/url_helpers.dart';
 import 'page_loader.dart';
 
 export 'page_loader.dart'
@@ -42,13 +43,14 @@ class AppHttpClient implements PageLoader {
     PageLoadRequirement requirement = PageLoadRequirement.usableContent,
   }) async {
     try {
-      final response = await _client
-          .get(Uri.parse(url), headers: _browserHeaders)
-          .timeout(timeout);
+      final uri = Uri.parse(secureXhsUrl(url));
+      final result = await _get(uri).timeout(timeout);
+      if (result == null) return null;
+      final (response, finalUri) = result;
 
       if (response.statusCode != 200) {
         developer.log(
-          'non-200 status: ${response.statusCode}, url: $url',
+          'non-200 status: ${response.statusCode}, url: ${pageLogUrl(url)}',
           name: 'memora.http',
         );
         return null;
@@ -57,7 +59,7 @@ class AppHttpClient implements PageLoader {
       final ct = response.headers['content-type'] ?? '';
       if (!ct.contains('html') && ct.isNotEmpty) {
         developer.log(
-          'non-HTML content-type: $ct, url: $url',
+          'non-HTML content-type: $ct, url: ${pageLogUrl(url)}',
           name: 'memora.http',
         );
         return null;
@@ -69,16 +71,54 @@ class AppHttpClient implements PageLoader {
         statusCode: response.statusCode,
         contentType: ct.isEmpty ? null : ct,
         body: body,
-        finalUrl: response.request?.url.toString() ?? url,
+        finalUrl: finalUri.toString(),
         source: PageLoadSource.http,
       );
     } on TimeoutException {
-      developer.log('timeout ($timeout), url: $url', name: 'memora.http');
+      developer.log(
+        'timeout ($timeout), url: ${pageLogUrl(url)}',
+        name: 'memora.http',
+      );
       return null;
     } catch (e) {
-      developer.log('fetch error: $e, url: $url', name: 'memora.http');
+      developer.log(
+        'fetch error: ${e.runtimeType}, url: ${pageLogUrl(url)}',
+        name: 'memora.http',
+      );
       return null;
     }
+  }
+
+  Future<(http.Response, Uri)?> _get(Uri uri) async {
+    if (!isXiaohongshuHost(uri.host)) {
+      final response = await _client.get(uri, headers: _browserHeaders);
+      return (response, response.request?.url ?? uri);
+    }
+
+    // Dart's automatic redirect can restore the client's default user agent
+    // on the second hop. On a share link that returns a desktop login screen.
+    // Keep the mobile headers and the original signed Location at each hop.
+    final visited = <Uri>{};
+    while (visited.length <= 5 && visited.add(uri)) {
+      if (uri.scheme != 'https' ||
+          uri.userInfo.isNotEmpty ||
+          !isXiaohongshuHost(uri.host)) {
+        return null;
+      }
+      final request = http.Request('GET', uri)
+        ..followRedirects = false
+        ..headers.addAll(_browserHeaders)
+        ..headers['User-Agent'] = articleHubMobileUserAgent;
+      final response = await _client.send(request);
+      if (!const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
+        return (await http.Response.fromStream(response), uri);
+      }
+      await response.stream.drain<void>();
+      final location = response.headers['location'];
+      if (location == null || location.isEmpty) return null;
+      uri = Uri.parse(secureXhsUrl(uri.resolve(location).toString()));
+    }
+    return null;
   }
 
   @override

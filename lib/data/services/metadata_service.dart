@@ -2,9 +2,11 @@ import 'dart:async';
 
 import 'package:html/parser.dart' as html_parser;
 
+import '../../shared/utils/url_helpers.dart';
 import 'default_page_loader.dart';
 import 'http_client.dart';
 import 'page_loader.dart';
+import 'xiaohongshu_page_support.dart';
 
 /// Lightweight page metadata extracted from a URL's HTML.
 class PageMetadata {
@@ -22,6 +24,10 @@ class PageMetadata {
 ///
 /// Pure and synchronous so it can be unit-tested without network access.
 PageMetadata parseHtmlMetadata(String htmlBody, String baseUrl) {
+  if (isXiaohongshuUrl(baseUrl)) {
+    final note = XiaohongshuNote.parse(htmlBody, baseUrl);
+    return PageMetadata(title: note?.title, imageUrl: note?.cover);
+  }
   final document = html_parser.parse(htmlBody);
 
   String? metaContent(List<String> propertyValues) {
@@ -150,12 +156,7 @@ class MetadataService {
 
   Future<PageMetadata> fetch(String url) async {
     final page = await fetchPage(url);
-    if (page == null ||
-        !page.isHtml ||
-        fetchedPageLooksBlocked(page)) {
-      return const PageMetadata();
-    }
-    return parseHtmlMetadata(page.body, page.finalUrl);
+    return page == null ? const PageMetadata() : fromFetchedPage(page);
   }
 
   /// Extract metadata from an already-fetched page (avoids a second HTTP call).
@@ -163,6 +164,8 @@ class MetadataService {
     if (!page.isHtml || fetchedPageLooksBlocked(page)) {
       return const PageMetadata();
     }
+    final note = page.xhsNote;
+    if (note != null) return PageMetadata(title: note.title, imageUrl: note.cover);
     return parseHtmlMetadata(page.body, page.finalUrl);
   }
 

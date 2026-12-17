@@ -173,6 +173,7 @@ class NoteEditor {
     required List<Article> articles,
     required List<Folder> folders,
     required AgentClientToolStore refs,
+    required bool allowAnnotations,
     required int maxBytes,
     required int maxTokens,
     void Function()? guard,
@@ -201,6 +202,7 @@ class NoteEditor {
 
     if (tool == 'list_notes') {
       return NoteListing.execute(
+        allowAnnotations: allowAnnotations,
         args: args,
         articles: articles,
         folders: folders,
@@ -222,6 +224,12 @@ class NoteEditor {
       guard?.call();
       current = articles.where((a) => a.id == reference?.articleId).firstOrNull;
       if (current == null) return result('not_found');
+      if (tool == 'read_note' &&
+          args['field'] == 'text' &&
+          !allowAnnotations &&
+          (current.hasSummarySource || current.hasMemory)) {
+        return result('denied');
+      }
     }
     if (tool == 'list_note_folders' || tool == 'read_note') {
       final response = result('ok');

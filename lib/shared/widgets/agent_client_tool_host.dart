@@ -880,6 +880,7 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
           );
         } else {
           final result = await executor.execute(
+            question: message.query ?? '',
             personalContext: personalContext,
             editor: editor,
             folders: folders?.valueOrNull ?? const [],

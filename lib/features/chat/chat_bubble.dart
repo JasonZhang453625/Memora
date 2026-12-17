@@ -121,6 +121,7 @@ class ChatBubble extends ConsumerWidget {
                   key: ValueKey('chat-user-bubble-${message.id}'),
                   behavior: HitTestBehavior.opaque,
                   onTap: onUserBubbleTap,
+                  onLongPress: onUserBubbleTap,
                   child: AnimatedContainer(
                     duration: reducedMotion
                         ? Duration.zero
@@ -169,12 +170,15 @@ class ChatBubble extends ConsumerWidget {
                             const SizedBox(height: 10),
                         ],
                         if (message.text.trim().isNotEmpty)
-                          SelectableText(
-                            message.text,
-                            onTap: onUserBubbleTap,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: theme.colorScheme.onPrimary,
-                              fontSize: 16,
+                          IgnorePointer(
+                            ignoring: onUserBubbleTap != null,
+                            child: SelectableText(
+                              message.text,
+                              onTap: onUserBubbleTap,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: theme.colorScheme.onPrimary,
+                                fontSize: 16,
+                              ),
                             ),
                           ),
                       ],
@@ -187,15 +191,22 @@ class ChatBubble extends ConsumerWidget {
                       : const Duration(milliseconds: 180),
                   switchInCurve: Curves.easeOutCubic,
                   switchOutCurve: Curves.easeInCubic,
+                  layoutBuilder: (currentChild, previousChildren) => Stack(
+                    alignment: Alignment.centerRight,
+                    children: [...previousChildren, ?currentChild],
+                  ),
                   transitionBuilder: (child, animation) => SizeTransition(
                     sizeFactor: animation,
                     axisAlignment: -1.0,
-                    child: FadeTransition(opacity: animation, child: child),
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: FadeTransition(opacity: animation, child: child),
+                    ),
                   ),
                   child: showUserActions
                       ? Padding(
                           key: ValueKey('chat-user-actions-${message.id}'),
-                          padding: const EdgeInsets.only(top: 6),
+                          padding: const EdgeInsets.only(top: 4),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -207,7 +218,7 @@ class ChatBubble extends ConsumerWidget {
                                     ? onCopyUserMessage
                                     : null,
                               ),
-                              const SizedBox(width: 6),
+                              const SizedBox(width: 4),
                               _UserMessageActionButton(
                                 key: ValueKey('chat-user-edit-${message.id}'),
                                 icon: Icons.edit_outlined,
@@ -867,7 +878,6 @@ class _UserMessageActionButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final dark = theme.brightness == Brightness.dark;
     final enabled = onPressed != null;
     final iconColor = theme.colorScheme.onSurfaceVariant.withValues(
       alpha: enabled ? 0.85 : 0.35,
@@ -878,13 +888,10 @@ class _UserMessageActionButton extends StatelessWidget {
       enabled: enabled,
       label: tooltip,
       child: Material(
-        color: dark
-            ? Colors.white.withValues(alpha: 0.08)
-            : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.7),
-        borderRadius: BorderRadius.circular(10),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
+        type: MaterialType.transparency,
+        child: InkResponse(
           onTap: onPressed,
+          radius: 18,
           child: SizedBox(
             width: 34,
             height: 34,

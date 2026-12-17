@@ -17,6 +17,7 @@ import 'package:memora/shared/providers/filter_providers.dart';
 import 'package:memora/shared/providers/passage_providers.dart';
 import 'package:memora/shared/providers/settings_providers.dart';
 import 'package:memora/shared/providers/user_guide_provider.dart';
+import 'package:memora/shared/widgets/glass_surface.dart';
 
 void main() {
   testWidgets(
@@ -50,6 +51,36 @@ void main() {
       );
       await tester.pumpAndSettle();
       final card = find.byType(PersonalMemoryCard);
+      final titleText = tester.widget<Text>(
+        find.descendant(of: card, matching: find.text('关于我')),
+      );
+      expect(titleText.style?.fontWeight, FontWeight.bold);
+      expect(
+        find.descendant(
+          of: card,
+          matching: find.byIcon(Icons.push_pin_rounded),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: card,
+          matching: find.byIcon(Icons.auto_awesome_rounded),
+        ),
+        findsNothing,
+      );
+      final logoImage = tester.widget<Image>(
+        find.descendant(of: card, matching: find.byType(Image)),
+      );
+      expect(
+        logoImage.image,
+        const AssetImage('assets/branding/memora_logo.png'),
+      );
+      final glassSurface = tester.widget<GlassSurface>(
+        find.descendant(of: card, matching: find.byType(GlassSurface)),
+      );
+      expect(glassSurface.optics?.shadowOpacity, 0.0);
+      expect(glassSurface.optics?.rim, greaterThan(0.5));
       expect(
         tester.getTopLeft(card).dy,
         lessThan(
@@ -141,6 +172,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.textContaining('Alice'), findsOneWidget);
+      final factsCard = tester.widget<GlassCard>(find.byType(GlassCard));
+      expect(factsCard.showShadow, isFalse);
       expect(find.textContaining('南京'), findsNothing);
       expect(find.textContaining('已过期目标'), findsNothing);
       expect(find.text('有记忆待确认'), findsOneWidget);

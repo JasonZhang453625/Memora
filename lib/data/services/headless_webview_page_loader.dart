@@ -4,13 +4,11 @@ import 'dart:ui';
 
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
+import '../../shared/utils/url_helpers.dart';
 import 'page_loader.dart';
 import 'x_page_support.dart';
 
-const articleHubMobileUserAgent =
-    'Mozilla/5.0 (Linux; Android 14; Pixel 8) '
-    'AppleWebKit/537.36 (KHTML, like Gecko) '
-    'Chrome/120.0.0.0 Mobile Safari/537.36';
+export 'page_loader.dart' show articleHubMobileUserAgent;
 
 final SerialPageLoadCoordinator _headlessWebViewCoordinator =
     SerialPageLoadCoordinator();
@@ -45,7 +43,7 @@ class HeadlessWebViewPageLoader implements PageLoader {
       );
     } on TimeoutException {
       developer.log(
-        'background WebView total timeout ($timeout), url: $url',
+        'background WebView total timeout ($timeout), url: ${pageLogUrl(url)}',
         name: 'memora.webview',
       );
       return null;
@@ -116,7 +114,7 @@ class HeadlessWebViewPageLoader implements PageLoader {
 
       if (mainFrameError != null) {
         developer.log(
-          'background WebView main document failed: $mainFrameError, url: $url',
+          'background WebView main document failed: $mainFrameError, url: ${pageLogUrl(url)}',
           name: 'memora.webview',
         );
         return null;
@@ -125,12 +123,13 @@ class HeadlessWebViewPageLoader implements PageLoader {
       final controller = webView.webViewController;
       if (controller == null) {
         developer.log(
-          'background WebView controller unavailable, url: $url',
+          'background WebView controller unavailable, url: ${pageLogUrl(url)}',
           name: 'memora.webview',
         );
         return null;
       }
       final xTarget = XStatusTarget.tryParse(url);
+      final isXhs = isXiaohongshuUrl(url);
       final effectiveDomWait = xTarget == null ? domWait : xDomWait;
       final domStartedAt = DateTime.now();
       final domDeadline = domStartedAt.add(effectiveDomWait);
@@ -152,14 +151,16 @@ class HeadlessWebViewPageLoader implements PageLoader {
           final sample = snapshot['textSample'] as String? ?? '';
           if (looksLikeBlockedPage(title, sample)) {
             developer.log(
-              'background WebView reached a blocked/verification page, url: $url',
+              'background WebView reached a blocked/verification page, url: ${pageLogUrl(url)}',
               name: 'memora.webview',
             );
             return null;
           }
 
           var length = snapshot['textLength'] as int? ?? 0;
-          var canStabilize = length >= 100;
+          var canStabilize = isXhs
+              ? snapshot['hasNote'] == true
+              : length >= 100;
           if (xTarget != null) {
             xReadiness = XWebViewReadiness.fromSnapshot(snapshot);
             if (xReadiness.hasUsableTarget) {
@@ -191,9 +192,9 @@ class HeadlessWebViewPageLoader implements PageLoader {
       }
 
       final textLength = snapshot?['textLength'] as int? ?? 0;
-      if (textLength < 100) {
+      if (!isXhs && textLength < 100) {
         developer.log(
-          'background WebView body too short: $textLength chars, url: $url',
+          'background WebView body too short: $textLength chars, url: ${pageLogUrl(url)}',
           name: 'memora.webview',
         );
         return null;
@@ -204,9 +205,9 @@ class HeadlessWebViewPageLoader implements PageLoader {
           source: 'document.documentElement?.outerHTML || ""',
         ),
       );
-      if (html is! String || html.length < 200) {
+      if (html is! String || (isXhs ? html.isEmpty : html.length < 200)) {
         developer.log(
-          'background WebView returned empty HTML, url: $url',
+          'background WebView returned empty HTML, url: ${pageLogUrl(url)}',
           name: 'memora.webview',
         );
         return null;
@@ -215,7 +216,7 @@ class HeadlessWebViewPageLoader implements PageLoader {
       final finalUrl =
           (await beforeDeadline(controller.getUrl()))?.toString() ?? url;
       developer.log(
-        'background WebView loaded ${html.length} HTML chars, finalUrl: $finalUrl',
+        'background WebView loaded ${html.length} HTML chars, finalUrl: ${pageLogUrl(finalUrl)}',
         name: 'memora.webview',
       );
       return FetchedPage(
@@ -227,13 +228,13 @@ class HeadlessWebViewPageLoader implements PageLoader {
       );
     } on TimeoutException {
       developer.log(
-        'background WebView timeout ($timeout), url: $url',
+        'background WebView timeout ($timeout), url: ${pageLogUrl(url)}',
         name: 'memora.webview',
       );
       return null;
     } catch (error, stackTrace) {
       developer.log(
-        'background WebView error, url: $url',
+        'background WebView error, url: ${pageLogUrl(url)}',
         name: 'memora.webview',
         error: error,
         stackTrace: stackTrace,
@@ -244,13 +245,13 @@ class HeadlessWebViewPageLoader implements PageLoader {
         if (webView != null) {
           await webView.dispose().timeout(_cleanupTimeout);
           developer.log(
-            'background WebView disposed, url: $url',
+            'background WebView disposed, url: ${pageLogUrl(url)}',
             name: 'memora.webview',
           );
         }
       } catch (error, stackTrace) {
         developer.log(
-          'background WebView dispose failed, url: $url',
+          'background WebView dispose failed, url: ${pageLogUrl(url)}',
           name: 'memora.webview',
           error: error,
           stackTrace: stackTrace,
@@ -271,6 +272,7 @@ String _pageSnapshotScript(XStatusTarget? xTarget) {
         return {
           title: document.title || '',
           textLength: text.length,
+          hasNote: !!document.querySelector('#detail-desc, .note-desc-text-opt, .note-content .desc'),
           textSample: text.slice(0, 2000),
           readyState: document.readyState
         };

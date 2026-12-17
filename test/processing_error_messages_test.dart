@@ -26,6 +26,8 @@ void main() {
 
   test('localizes the main actionable error categories', () {
     const cases = {
+      'metadata: No readable Xiaohongshu post. Copy a fresh share link.':
+          '获取网页信息失败：未读到小红书笔记，请重新复制分享链接。仅限 App 查看时，可单独导入截图。',
       'summary: task_invalid_output: The hosted model did not submit a result':
           '生成摘要失败：模型未返回有效结果，请重试。',
       'summary: provider_invalid_output': '生成摘要失败：模型未返回有效结果，请重试。',

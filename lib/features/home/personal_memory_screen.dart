@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -8,46 +10,312 @@ import '../../data/services/memory_retriever.dart';
 import '../../data/services/memory_sync_state.dart';
 import '../../shared/providers/auth_provider.dart';
 import '../../shared/providers/locale_provider.dart';
+import '../../shared/widgets/glass_physics.dart';
 import '../../shared/widgets/glass_surface.dart';
 
 String _title(bool zh) => zh ? '关于我' : 'About me';
 
-class PersonalMemoryCard extends ConsumerWidget {
+class PersonalMemoryCard extends ConsumerStatefulWidget {
   const PersonalMemoryCard({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<PersonalMemoryCard> createState() => _PersonalMemoryCardState();
+}
+
+class _PersonalMemoryCardState extends ConsumerState<PersonalMemoryCard>
+    with SingleTickerProviderStateMixin {
+  static const _borderRadius = 24.0;
+  static const _restHeight = 72.0;
+
+  late final Ticker _ticker;
+  Duration? _lastTick;
+
+  final GlassSpring _press = GlassSpring(0.0);
+  final GlassSpring _scale = GlassSpring(1.0);
+  final GlassPressLightState _light = GlassPressLightState();
+
+  int? _activePointer;
+  Offset? _downPosition;
+  bool _hovered = false;
+  bool _pressed = false;
+  Offset _lightDir = const Offset(0.7, -0.7);
+  double _lightLean = 0.0;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = createTicker(_onTick);
+  }
+
+  @override
+  void dispose() {
+    _ticker.dispose();
+    super.dispose();
+  }
+
+  void _wake() {
+    if (!mounted) return;
+    if (!_ticker.isActive) {
+      _lastTick = null;
+      _ticker.start();
+    }
+  }
+
+  void _onTick(Duration elapsed) {
+    final dt = _lastTick == null
+        ? 1.0 / 60.0
+        : (elapsed - _lastTick!).inMicroseconds / 1e6;
+    _lastTick = elapsed;
+
+    final reducedMotion =
+        mounted && MediaQuery.disableAnimationsOf(context);
+    final targetPress = !reducedMotion && _pressed ? 1.0 : 0.0;
+    final targetScale = reducedMotion
+        ? 1.0
+        : (_pressed
+              ? 0.985
+              : _hovered
+              ? 1.008
+              : 1.0);
+
+    var moving = false;
+    if (reducedMotion) {
+      _press.snap(0.0);
+      _scale.snap(1.0);
+      _light.reset();
+    } else {
+      if (_press.step(targetPress, GlassSprings.press, dt)) moving = true;
+      if (_scale.step(targetScale, GlassSprings.press, dt)) moving = true;
+      if (_light.step(dt, reducedMotion: false)) moving = true;
+    }
+
+    if (!moving && _ticker.isActive) {
+      _ticker.stop();
+      _lastTick = null;
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _handlePointerDown(PointerDownEvent event) {
+    if (_activePointer != null) return;
+    final box = context.findRenderObject();
+    final size = box is RenderBox && box.hasSize
+        ? box.size
+        : const Size(320, _restHeight);
+    final localFromCenter =
+        event.localPosition - Offset(size.width * 0.5, size.height * 0.5);
+
+    _activePointer = event.pointer;
+    _downPosition = event.position;
+    _pressed = true;
+    if (localFromCenter.distance > 1.0) {
+      _lightDir = localFromCenter / localFromCenter.distance;
+      _lightLean = 0.35;
+    }
+
+    if (!MediaQuery.disableAnimationsOf(context)) {
+      _light.pressDown(localFromCenter, size, isButton: true);
+      _wake();
+    }
+    setState(() {});
+  }
+
+  void _handlePointerMove(PointerMoveEvent event) {
+    if (_activePointer != event.pointer) return;
+    final down = _downPosition;
+    if (down != null && (event.position - down).distance > 14.0) {
+      _releasePointer();
+    }
+  }
+
+  void _releasePointer() {
+    if (_activePointer == null && !_pressed) return;
+    _activePointer = null;
+    _downPosition = null;
+    _pressed = false;
+    if (!_hovered) _lightLean = 0.0;
+    _light.release();
+    if (mounted && !MediaQuery.disableAnimationsOf(context)) {
+      _wake();
+    } else if (mounted) {
+      setState(() {});
+    }
+  }
+
+  void _handleHoverMove(PointerHoverEvent event) {
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return;
+    final delta =
+        event.localPosition - Offset(box.size.width * 0.5, box.size.height * 0.5);
+    if (delta.distance > 1.0) {
+      setState(() {
+        _lightDir = delta / delta.distance;
+        _lightLean = 0.36;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final zh = ref.watch(stringsProvider).isChinese;
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final pc = _press.x.clamp(0.0, 1.0);
+    final scaleVal = _scale.x.clamp(0.95, 1.03);
+
+    final optics = GlassOptics(
+      bevel: glassLerp(54.0, 60.0, pc),
+      refract: 38.0,
+      dispersion: 0.14,
+      bendCurve: 1.9,
+      bendDepth: 1.15,
+      frostBlur: 4.2,
+      tintCover: dark ? 0.42 : 0.56,
+      saturation: 1.45,
+      rim: dark ? 0.64 : 0.66,
+      topRefl: dark ? 0.20 : 0.04,
+      inner: dark ? 0.08 : 0.025,
+      caustic: 0.09,
+      shadowOpacity: 0.0,
+      shadowSoftness: 0.0,
+      shadowOffset: 0.0,
+      shadowFlush: true,
+      outlineColor: dark ? Colors.white : const Color(0xFF4A789B),
+      outlineAlpha: dark ? 0.22 : 0.15,
+      outlineWidth: 0.9,
+    );
+
+    final tintColor = dark
+        ? const Color(0xFF1D2936)
+        : Color.lerp(Colors.white, colors.primary, 0.05)!;
+
+    Widget card = RepaintBoundary(
+      child: GlassSurface(
+        material: GlassMaterial.clear,
+        optics: optics,
+        tintColor: tintColor,
+        borderRadius: _borderRadius,
+        restHeight: _restHeight,
+        canvasOverflow: const EdgeInsets.all(4),
+        glowCenter: _light.glowLocal,
+        glowRadius: _light.glowRadius,
+        glowAmount: _light.glowAmount,
+        lightCenter: _light.lightLocal,
+        lightRadius: _light.lightRadius,
+        lightStrength: _light.lightStrength,
+        lightDir: _lightDir,
+        lightLean: _lightLean,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(_borderRadius),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: dark
+                    ? [
+                        Colors.white.withValues(alpha: 0.08),
+                        Colors.white.withValues(alpha: 0.01),
+                        colors.primary.withValues(alpha: 0.05),
+                      ]
+                    : [
+                        Colors.white.withValues(alpha: 0.42),
+                        Colors.white.withValues(alpha: 0.06),
+                        colors.primary.withValues(alpha: 0.06),
+                      ],
+                stops: const [0.0, 0.52, 1.0],
+              ),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              child: Row(
+                children: [
+                  Image.asset(
+                    'assets/branding/memora_logo.png',
+                    width: 32,
+                    height: 32,
+                    fit: BoxFit.contain,
+                    excludeFromSemantics: true,
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _title(zh),
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          zh
+                              ? 'Memora 记住的关于你的事'
+                              : 'What Memora remembers about you',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    color: colors.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if ((scaleVal - 1.0).abs() > 0.001) {
+      card = Transform.scale(scale: scaleVal, child: card);
+    }
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      child: GlassCard(
-        borderRadius: 22,
-        child: Material(
-          color: Colors.transparent,
-          child: ListTile(
-            key: const ValueKey('personal-memory-card'),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(22),
+      child: Semantics(
+        button: true,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) {
+            _hovered = true;
+            if (!MediaQuery.disableAnimationsOf(context)) {
+              _wake();
+            } else {
+              setState(() {});
+            }
+          },
+          onHover: _handleHoverMove,
+          onExit: (_) {
+            _hovered = false;
+            _lightLean = 0.0;
+            if (!MediaQuery.disableAnimationsOf(context)) {
+              _wake();
+            } else {
+              setState(() {});
+            }
+          },
+          child: Listener(
+            behavior: HitTestBehavior.opaque,
+            onPointerDown: _handlePointerDown,
+            onPointerMove: _handlePointerMove,
+            onPointerUp: (_) => _releasePointer(),
+            onPointerCancel: (_) => _releasePointer(),
+            child: GestureDetector(
+              key: const ValueKey('personal-memory-card'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () => context.push(AppRoutes.personalMemory),
+              onTapCancel: _releasePointer,
+              child: card,
             ),
-            leading: Icon(Icons.auto_awesome_rounded, color: colors.primary),
-            title: Row(
-              children: [
-                Flexible(child: Text(_title(zh))),
-                const SizedBox(width: 6),
-                Icon(
-                  Icons.push_pin_rounded,
-                  size: 15,
-                  color: colors.primary,
-                  semanticLabel: zh ? '置顶' : 'Pinned',
-                ),
-              ],
-            ),
-            subtitle: Text(
-              zh ? 'Memora 记住的关于你的事' : 'What Memora remembers about you',
-            ),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => context.push(AppRoutes.personalMemory),
           ),
         ),
       ),
@@ -155,6 +423,7 @@ class PersonalMemoryScreen extends ConsumerWidget {
                         if (data.facts.isNotEmpty)
                           GlassCard(
                             borderRadius: 22,
+                            showShadow: false,
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
