@@ -14,7 +14,6 @@ import '../../data/services/hosted_ai_capabilities.dart';
 import '../../data/services/hosted_agent_service.dart';
 import '../../data/services/personal_context.dart';
 import '../../data/services/long_term_memory.dart';
-import '../../data/services/device_embedding_service.dart';
 import '../../data/services/recall_policy.dart';
 import '../providers/ai_providers.dart';
 import '../providers/article_providers.dart';
@@ -806,7 +805,6 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
             activeCall.tool != 'local_search' &&
             activeCall.tool != 'read_article';
         final retrieval = ref.read(retrievalServiceProvider);
-        if (retrieval == null) return;
         final articlesState = ref.read(articlesProvider);
         if (!articlesState.hasValue) return;
         final executor = AgentClientToolExecutor(
@@ -849,7 +847,6 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
             guard: current,
           );
           current();
-          final encoder = ref.read(embeddingServiceProvider);
           final user = repo == null
               ? null
               : LongTermMemory.boundUser(repo, message);
@@ -870,7 +867,6 @@ class _AgentClientToolHostState extends ConsumerState<AgentClientToolHost> {
                   revision: activeCall.arguments['revision'] as String,
                   requestId: message.aiRunRequestKey ?? '',
                   guard: current,
-                  embedding: encoder is DeviceEmbeddingService ? encoder : null,
                 )
               : LongTermMemory.result('denied');
           current();

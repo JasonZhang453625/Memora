@@ -43,8 +43,6 @@ final chatAttachmentPipelineProvider = Provider<ChatAttachmentPipeline>((ref) {
 
 final processingPipelineProvider = Provider<ProcessingPipeline>((ref) {
   final articles = ref.watch(articlesProvider.notifier);
-  final embedding = ref.watch(embeddingServiceProvider);
-  final index = ref.watch(indexServiceProvider);
   final aiGateway = ref.watch(summaryAiGatewayProvider);
   final imageUnderstanding = ref.watch(imageUnderstandingServiceProvider);
 
@@ -58,8 +56,6 @@ final processingPipelineProvider = Provider<ProcessingPipeline>((ref) {
         disposed ? const [] : ref.read(foldersProvider).valueOrNull ?? const [],
     metadata: MetadataService(loader: pageLoader, ownsLoader: false),
     extractor: ContentExtractor(loader: pageLoader, ownsLoader: false),
-    embedding: embedding,
-    index: index,
     aiGateway: aiGateway,
     imageUnderstanding: imageUnderstanding,
   );

@@ -1,7 +1,7 @@
 # Memora Pi device-client tools
 
 For the negotiated cloud execution path, see [Cloud Agent P1 and P2](CLOUD_AGENT.md).
-The same read and draft tool names can execute inside the backend. They do
+New chats use server-side `memory_search`, reading and draft tools. They do
 not require a device lease in that case. Review and approval remain separate.
 
 This document records the exact client-side contract. The backend harness
@@ -130,20 +130,9 @@ runs keep device tools disabled. The current app uses hosted AI.
 
 ## Privacy and ownership
 
-With `cloud_agent.library=true`, the server executes these tool names against
-the account's current synced items. The new backend builds BGE article and
-passage vectors from synced content, independently of the Android index.
-It combines semantic and lexical rankings and binds the matched passage to
-a run-scoped reference and the current sync sequence. The server validates
-that sequence again before publishing. The wire format is unchanged.
+The cloud Agent runs `memory_search` against current synced items, combining keyword and BGE passage rankings. References are bound to the run, account and sync revision. New chats never request device retrieval. When `agent.memorySearchVersion = 1` is advertised and library changes are pending, `cloud_only: true` with `library: false` keeps personal memory available without device tools. Older backends receive no library access until sync.
 
-On the Android device route, ordinary `local_search` fuses on-device keyword and BGE vector
-rankings with reciprocal rank fusion. It never calls an embedding endpoint.
-The parent vector covers the title, published retrieval text and tags.
-Child vectors cover the overview, individual key points, conclusion and
-passages of saved source text. Each article contributes at most one rank
-per channel. Missing, stale or incompatible vectors are ignored and keyword
-search remains available during indexing. Vectors stay on the device.
+The device contract below only applies to legacy requests. Pending `local_search` leases use keyword matching without an embedding model.
 
 When a passage matches, ordinary search may send a bounded source excerpt
 to the hosted model. A run-scoped reference lets `read_article` expand that

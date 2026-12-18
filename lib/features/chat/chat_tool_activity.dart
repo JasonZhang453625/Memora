@@ -285,7 +285,7 @@ class _Activity {
         'Forgetting memory',
         memory,
       ),
-      'local_search' => item(
+      'memory_search' || 'local_search' => item(
         Icons.manage_search_rounded,
         '检索记忆',
         'Memory search',

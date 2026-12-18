@@ -4,7 +4,7 @@
 //   article_providers.dart  — ArticlesNotifier, Hive init, search/filter state
 //   folder_providers.dart   — FoldersNotifier
 //   display_providers.dart  — filteredArticles, knowledgeBase, pending articles
-//   ai_providers.dart       — embedding, index, retrieval services
+//   ai_providers.dart       — hosted Agent and cloud memory
 //
 // New code should import from the specific files above directly.
 // ════════════════════════════════════════════════════════════════════════

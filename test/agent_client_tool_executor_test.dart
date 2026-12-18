@@ -16,9 +16,7 @@ import 'package:memora/data/models/source_platform.dart';
 import 'package:memora/data/services/agent_client_tool_api.dart';
 import 'package:memora/data/services/agent_client_tool_executor.dart';
 import 'package:memora/data/services/agent_client_tool_store.dart';
-import 'package:memora/data/services/embedding_service.dart';
 import 'package:memora/data/services/hosted_ai_capabilities.dart';
-import 'package:memora/data/services/index_service.dart';
 import 'package:memora/data/services/note_editor.dart';
 import 'package:memora/data/services/recall_policy.dart';
 import 'package:memora/data/services/retrieval_service.dart';
@@ -276,10 +274,7 @@ void main() {
       Hive.registerAdapter(ArticleAdapter());
       Hive.registerAdapter(SourcePlatformAdapter());
       final container = ProviderContainer(
-        overrides: [
-          hiveInitProvider.overrideWith((ref) async {}),
-          embeddingServiceProvider.overrideWithValue(null),
-        ],
+        overrides: [hiveInitProvider.overrideWith((ref) async {})],
       );
       final notifier = container.read(articlesProvider.notifier);
       await container.read(articleRepositoryProvider.future);
@@ -349,13 +344,9 @@ void main() {
 
       final secondStore = AgentClientToolStore();
       await secondStore.init();
-      final embedding = _CountingEmbeddingService();
       final local = AgentClientToolExecutor(
         store: secondStore,
-        retrieval: RetrievalService(
-          embedding: embedding,
-          index: IndexService(),
-        ),
+        retrieval: const RetrievalService(),
       );
       Future<Map<String, dynamic>> run(
         String tool,
@@ -414,7 +405,6 @@ void main() {
         editor: journal,
       );
       expect(privateRead['text'], restored.notes);
-      expect(embedding.calls, 0);
     },
   );
 
@@ -579,36 +569,26 @@ void main() {
   );
 
   test(
-    'multi-hop local_search never calls a configured embedding API',
+    'pre-upgrade local_search leases can still resolve keyword hits',
     () async {
-      final embedding = _CountingEmbeddingService();
       final localExecutor = AgentClientToolExecutor(
-        retrieval: RetrievalService(
-          embedding: embedding,
-          index: IndexService(),
-        ),
+        retrieval: const RetrievalService(),
         store: store,
       );
       for (final query in ['local evidence', 'Useful local evidence']) {
-        await localExecutor.execute(
+        final hit = await localExecutor.execute(
           binding: binding,
           call: call('local_search', {'query': query}),
           articles: [article(title: 'Local evidence')],
           capabilities: capabilities,
         );
+        expect(hit['status'], 'ok');
       }
-      expect(embedding.calls, 0);
     },
   );
 }
 
 class _FakeRetrievalService extends RetrievalService {
-  _FakeRetrievalService()
-    : super(
-        embedding: EmbeddingService(baseUrl: '', apiKey: '', model: ''),
-        index: IndexService(),
-      );
-
   @override
   Future<RetrievalResult> retrieveLocalOnly(
     String query,
@@ -620,22 +600,5 @@ class _FakeRetrievalService extends RetrievalService {
       duration: Duration.zero,
       candidateIds: articles.map((article) => article.id).toList(),
     );
-  }
-}
-
-class _CountingEmbeddingService extends EmbeddingService {
-  int calls = 0;
-
-  _CountingEmbeddingService()
-    : super(
-        baseUrl: 'https://embedding.example',
-        apiKey: 'configured-secret',
-        model: 'remote-embedding',
-      );
-
-  @override
-  Future<EmbeddingResult?> embed(String text) async {
-    calls++;
-    return const EmbeddingResult(vector: [1], model: 'remote-embedding');
   }
 }

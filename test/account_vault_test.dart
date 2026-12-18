@@ -15,7 +15,6 @@ import 'package:memora/data/repositories/passage_repository.dart';
 import 'package:memora/data/services/account_vault.dart';
 import 'package:memora/data/services/attachment_store.dart';
 import 'package:memora/data/services/auth_service.dart';
-import 'package:memora/data/services/index_service.dart';
 import 'package:memora/data/services/sync_apply_service.dart';
 import 'package:memora/data/services/sync_outbox_service.dart';
 import 'package:memora/data/services/sync_state_service.dart';
@@ -119,7 +118,6 @@ void main() {
       await a.init();
       expect(a.getAll().single.notes, 'A');
       final delayed = SyncApplyService(outbox: SyncOutboxService());
-      final index = IndexService();
       final files = AttachmentStore();
       final relative = await files.saveBytesForArticle(
         articleId: 'same-id',
@@ -134,15 +132,6 @@ void main() {
         itemId: 'same-id',
         payload: article('A updated').toJson(),
       );
-      await index.put(
-        const IndexRecord(
-          articleId: 'same-id',
-          model: 'test',
-          fingerprint: 1,
-          vector: [1],
-        ),
-      );
-      expect(await IndexService().getAll(), isEmpty);
       expect(b.getAll().single.notes, 'B');
       final other = AttachmentStore();
       expect(await other.resolve(absolute), isNull);
@@ -169,7 +158,6 @@ void main() {
       final restored = HiveArticleRepository();
       await restored.init();
       expect(restored.getAll().single.notes, 'A updated');
-      expect((await IndexService().getAll()).single.articleId, 'same-id');
     },
   );
 

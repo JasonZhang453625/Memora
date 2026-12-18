@@ -253,13 +253,6 @@ class LocaleStrings {
   final String batchProcessConfirm;
   final String start;
   final String processedN;
-  final String indexManagement;
-  final String nArticlesIndexed;
-  final String loadingIndexStatus;
-  final String rebuildIndex;
-  final String rebuilding;
-  final String indexedN;
-  final String configureEmbeddingFirst;
   final String data;
   final String backupRestore;
   final String backupDesc;
@@ -620,13 +613,6 @@ class LocaleStrings {
     required this.batchProcessConfirm,
     required this.start,
     required this.processedN,
-    required this.indexManagement,
-    required this.nArticlesIndexed,
-    required this.loadingIndexStatus,
-    required this.rebuildIndex,
-    required this.rebuilding,
-    required this.indexedN,
-    required this.configureEmbeddingFirst,
     required this.data,
     required this.backupRestore,
     required this.backupDesc,
@@ -936,7 +922,8 @@ class LocaleStrings {
     tokenConsumption: 'Token consumption',
     accountSecurity: 'Account Security',
     accountLogin: 'Sign in / Sign up',
-    loginDesc: 'Enter your email to receive a one-time code. Guest memories stay on this device and are available again after sign-out.',
+    loginDesc:
+        'Enter your email to receive a one-time code. Guest memories stay on this device and are available again after sign-out.',
     emailLabel: 'Email',
     emailRequired: 'Please enter your email',
     emailInvalid: 'Please enter a valid email',
@@ -946,7 +933,8 @@ class LocaleStrings {
     changeEmail: 'Change email',
     logout: 'Sign out',
     logoutConfirmTitle: 'Sign out',
-    logoutConfirm: 'Signing out switches to guest mode. Your memories and chats stay on this device and will reappear when you sign back into this account.',
+    logoutConfirm:
+        'Signing out switches to guest mode. Your memories and chats stay on this device and will reappear when you sign back into this account.',
     resendCode: 'Resend code',
     resendCountdown: 'Resend in {}s',
     loginErrorNetwork:
@@ -1000,10 +988,8 @@ class LocaleStrings {
     installNow: 'Install Now',
     skipVersion: 'Skip',
     mandatoryUpdateTitle: 'Required Update',
-    mandatoryUpdateNotice:
-        'This update is required to continue using Memora.',
-    updateReadyToInstall:
-        'Package downloaded and verified — ready to install.',
+    mandatoryUpdateNotice: 'This update is required to continue using Memora.',
+    updateReadyToInstall: 'Package downloaded and verified — ready to install.',
     updateReadySubtitle: 'Ready to install',
     updateErrorTimeout:
         'Network timed out. Check your connection and try again.',
@@ -1028,7 +1014,8 @@ class LocaleStrings {
     knowledgeSectionLabel: 'Memory Management',
     knowledgeBatchTitle: 'Backfill AI Memories',
     knowledgeify: 'Knowledge-ify Old Memories',
-    knowledgeifyDesc: 'Summarize links, attachments and saved pages that have no summary. Handwritten text stays unchanged.',
+    knowledgeifyDesc:
+        'Summarize links, attachments and saved pages that have no summary. Handwritten text stays unchanged.',
     processAll: 'Process All',
     batchProcessing: 'Batch Processing',
     allProcessed: 'All memories have been processed.',
@@ -1040,14 +1027,6 @@ class LocaleStrings {
         'Use Memora AI to generate summaries and tags for these items?',
     start: 'Start',
     processedN: 'Processed',
-    indexManagement: 'Index Management',
-    nArticlesIndexed: 'memories indexed',
-    loadingIndexStatus: 'Loading index status...',
-    rebuildIndex: 'Rebuild Index',
-    rebuilding: 'Rebuilding...',
-    indexedN: 'Indexed',
-    configureEmbeddingFirst:
-        'Vector search is currently unavailable; local keyword search is used instead.',
     data: 'Data',
     backupRestore: 'Backup & Restore',
     backupDesc:
@@ -1108,7 +1087,8 @@ class LocaleStrings {
     chatNew: 'New Chat',
     chatNoHistory: 'No saved chats yet',
     chatDelete: 'Delete Chat',
-    chatDeleteConfirm: 'Delete this chat and its messages? Sync will also remove them from your other devices.',
+    chatDeleteConfirm:
+        'Delete this chat and its messages? Sync will also remove them from your other devices.',
     chatPin: 'Pin',
     chatUnpin: 'Unpin',
     chatSettings: 'Chat Settings',
@@ -1128,7 +1108,8 @@ class LocaleStrings {
     chatSkillsSubtitle:
         'Choose workflow guidance the model may load as needed. Deselecting a Skill does not disable tools; web access is controlled separately.',
     chatSkillsEmpty: 'The backend currently provides no selectable Skills.',
-    chatSkillsUnavailable: 'Skills are unavailable. Sign in or try again later.',
+    chatSkillsUnavailable:
+        'Skills are unavailable. Sign in or try again later.',
     chatHostedToolsLoading:
         'Connecting to Memora Agent. Skills and web search will be available when ready.',
     chatHostedToolsUnavailable:
@@ -1202,8 +1183,7 @@ class LocaleStrings {
     addArticle: '添加记忆',
     importFile: '导入文件',
     selectImages: '选择图片',
-    imagePrivacyNotice:
-        '记忆海会将图片发送给你选择的识图模型处理。是否继续？',
+    imagePrivacyNotice: '记忆海会将图片发送给你选择的识图模型处理。是否继续？',
     imageSelectionLimit: '最多选择 9 张图片。',
     fileReadError: '无法读取文件',
     pdfExtracting: '正在提取 PDF 文本…',
@@ -1422,13 +1402,6 @@ class LocaleStrings {
     batchProcessConfirm: '使用记忆海 AI 为这些记忆生成总结和标签？',
     start: '开始',
     processedN: '已处理',
-    indexManagement: '索引管理',
-    nArticlesIndexed: '条记忆已索引',
-    loadingIndexStatus: '加载索引状态…',
-    rebuildIndex: '重建索引',
-    rebuilding: '重建中…',
-    indexedN: '已索引',
-    configureEmbeddingFirst: '向量检索暂不可用，当前已自动使用本地关键词检索。',
     data: '数据',
     backupRestore: '备份与恢复',
     backupDesc: '导出所有记忆、筛选、文件夹和设置到 JSON 文件。导入会合并到当前数据。',

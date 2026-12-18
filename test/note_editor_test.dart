@@ -197,7 +197,6 @@ void main() {
           ),
         ),
         summaryAiGatewayProvider.overrideWithValue(null),
-        embeddingServiceProvider.overrideWithValue(null),
       ],
     );
     notifier = container.read(articlesProvider.notifier);

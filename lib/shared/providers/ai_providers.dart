@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:developer' as developer;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/models/ai_image_input.dart';
@@ -9,14 +8,11 @@ import '../../data/models/settings.dart';
 import '../../data/services/agent_client_tool_store.dart';
 import '../../data/services/conversation_feedback_service.dart';
 import '../../data/services/diagnostic_report_service.dart';
-import '../../data/services/embedding_service.dart';
-import '../../data/services/device_embedding_service.dart';
 import '../../data/services/hosted_ai_capabilities.dart';
 import '../../data/services/hosted_agent_service.dart';
 import '../../data/services/hosted_ai_service.dart';
 import '../../data/services/hosted_task_run_service.dart';
 import '../../data/services/hosted_task_run_store.dart';
-import '../../data/services/index_service.dart';
 import '../../data/services/prompt_service.dart';
 import '../../data/services/rag_conversation_service.dart';
 import '../../data/services/retrieval_service.dart';
@@ -26,70 +22,8 @@ import 'article_providers.dart';
 import 'auth_provider.dart';
 import 'settings_providers.dart';
 
-final embeddingServiceProvider = Provider<EmbeddingService?>((ref) {
-  return DeviceEmbeddingService();
-});
-
-final embeddingConfiguredProvider = Provider<bool>((ref) {
-  return ref.watch(embeddingServiceProvider)?.isConfigured == true;
-});
-
-final indexServiceProvider = Provider<IndexService>((ref) {
-  ref.watch(hiveInitProvider);
-  return IndexService();
-});
-
-/// Backfill on first load, restore and sync. Discard work from an old
-/// snapshot if an edit, deletion or account switch occurs during inference.
-final deviceIndexMaintenanceProvider = Provider<void>((ref) {
-  final embedding = ref.watch(embeddingServiceProvider);
-  if (embedding is! DeviceEmbeddingService || !embedding.isConfigured) return;
-  final index = ref.watch(indexServiceProvider);
-  Timer? debounce;
-  var generation = 0;
-  ref.listen(articlesProvider, (_, next) {
-    final snapshot = next.asData?.value;
-    final revision = ++generation;
-    debounce?.cancel();
-    if (snapshot == null) return;
-    debounce = Timer(const Duration(seconds: 1), () async {
-      try {
-        await rebuildIndex(
-          articles: snapshot,
-          embedding: embedding,
-          index: index,
-          batchSize: 1,
-          isCurrent: () => generation == revision,
-        );
-      } catch (error) {
-        developer.log(
-          'Local index maintenance failed: ${error.runtimeType}',
-          name: 'memora.index',
-        );
-      }
-    });
-  }, fireImmediately: true);
-  ref.onDispose(() {
-    generation++;
-    debounce?.cancel();
-  });
-});
-
-final indexCountProvider = StreamProvider<int>((ref) async* {
-  final index = ref.watch(indexServiceProvider);
-  final box = await index.openBox();
-  yield box.length;
-  await for (final _ in box.watch()) {
-    yield box.length;
-  }
-});
-
-final retrievalServiceProvider = Provider<RetrievalService?>((ref) {
-  final embedding = ref.watch(embeddingServiceProvider);
-  final index = ref.watch(indexServiceProvider);
-  if (embedding == null) return null;
-  return RetrievalService(embedding: embedding, index: index, topK: 10);
-});
+/// Only used to finish device leases issued before cloud-only search.
+final retrievalServiceProvider = Provider((ref) => const RetrievalService());
 
 final retrievalLogServiceProvider = Provider<RetrievalLogService>((ref) {
   return RetrievalLogService();
@@ -499,9 +433,8 @@ typedef RagConversationFactory =
     RagConversationService Function(HostedAgentService?);
 
 final ragConversationFactoryProvider = Provider<RagConversationFactory?>((ref) {
-  final retrieval = ref.watch(retrievalServiceProvider);
   final ai = ref.watch(chatAiGatewayProvider);
-  if (ai == null || retrieval == null) return null;
+  if (ai == null) return null;
 
   final logService = ref.watch(retrievalLogServiceProvider);
   final webSearch = ref.watch(webSearchServiceProvider);
@@ -513,7 +446,8 @@ final ragConversationFactoryProvider = Provider<RagConversationFactory?>((ref) {
   final container = ref.container;
 
   return (hostedAgent) => RagConversationService(
-    retrieve: retrieval.retrieve,
+    retrieve: (_, _) =>
+        throw StateError('Memory search requires the cloud Agent.'),
     complete:
         ({
           required String systemPrompt,

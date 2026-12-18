@@ -12,14 +12,6 @@ class PassageSpan {
 
   const PassageSpan(this.original, this.start, this.end, [this.label = '']);
 
-  List<Object> encode() => [original, start, end, label];
-  factory PassageSpan.decode(List values) => PassageSpan(
-    values[0] as bool,
-    values[1] as int,
-    values[2] as int,
-    values[3] as String,
-  );
-
   String excerpt(PassageSource source, {int padding = 0}) {
     final text = original ? source.original : source.published;
     if (start < 0 || end <= start || end > text.length) return '';
@@ -38,23 +30,6 @@ class PassageSpan {
 }
 
 bool _lowSurrogate(int c) => c >= 0xdc00 && c <= 0xdfff;
-
-class IndexedPassage {
-  final PassageSpan span;
-  final Float32List vector;
-  const IndexedPassage(this.span, this.vector);
-
-  List<Object> encode() => [span.encode(), Uint8List.sublistView(vector)];
-
-  factory IndexedPassage.decode(List values) {
-    // Hive can return a byte view with an unaligned offset.
-    final bytes = Uint8List.fromList(values[1] as Uint8List);
-    return IndexedPassage(
-      PassageSpan.decode(values[0] as List),
-      Float32List.view(bytes.buffer),
-    );
-  }
-}
 
 /// Only published material and persisted source text. Never read Article.notes.
 class PassageSource {
@@ -100,7 +75,7 @@ class PassageSource {
       }
     } else if (published.length > _maximum &&
         published.runes.take(_maximum + 1).length > _maximum) {
-      // Short plain text already has a full-coverage parent embedding.
+      // Short plain text is already covered by the parent excerpt.
       yield* _split(published, PassageSpan(false, 0, published.length));
     }
     if (original.isNotEmpty) {

@@ -1,5 +1,4 @@
 import '../../data/services/account_vault.dart';
-import 'package:flutter/foundation.dart' show listEquals;
 import '../../data/services/user_guide_store.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
@@ -15,16 +14,12 @@ import '../../data/models/folder.dart';
 import '../../data/repositories/passage_repository.dart';
 import '../../data/repositories/article_repository.dart';
 import '../../data/services/attachment_store.dart';
-import '../../data/services/index_service.dart';
-import '../../data/services/embedding_service.dart';
-import '../../data/services/device_embedding_service.dart';
 import '../../data/services/sync_outbox_service.dart';
 import '../../data/models/note_proposal.dart';
 import '../../data/services/note_editor.dart';
 import '../utils/url_helpers.dart';
 import 'auth_provider.dart';
 import 'folder_providers.dart';
-import 'ai_providers.dart';
 import 'sync_providers.dart';
 
 final hiveInitProvider = FutureProvider<void>((ref) async {
@@ -49,9 +44,6 @@ final hiveInitProvider = FutureProvider<void>((ref) async {
   }
   if (!Hive.isAdapterRegistered(Folder.typeId)) {
     Hive.registerAdapter(FolderAdapter());
-  }
-  if (!Hive.isAdapterRegistered(IndexRecordAdapter().typeId)) {
-    Hive.registerAdapter(IndexRecordAdapter());
   }
   if (!Hive.isAdapterRegistered(ChatThread.typeId)) {
     Hive.registerAdapter(ChatThreadAdapter());
@@ -103,7 +95,7 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
   Future<void> _writes = Future.value();
 
   // Serialize local writes and their matching outbox changes. Network work
-  // (AI, embeddings) must stay outside this critical section.
+  // (AI) must stay outside this critical section.
   Future<T> _write<T>(Future<T> Function() action) {
     final result = _writes.then((_) => action());
     _writes = result.then<void>((_) {}, onError: (Object _) {});
@@ -133,10 +125,6 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
     _cached.add(article);
     _cached.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     _emit();
-    if (article.hasMemory &&
-        (article.url.startsWith('memora://chat/') || article.isTextNote)) {
-      _updateIndex(article);
-    }
   });
 
   /// The only write boundary for chat drafts. It is shared with manual edits
@@ -228,7 +216,6 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
       throw const NoteChangeError('revision_conflict');
     }
     final mutations = _ref.read(syncMutationProvider);
-    final index = _ref.read(indexServiceProvider);
     if (target == null) {
       if (!alreadySaved) await repo.delete(id);
       await mutations.delete(
@@ -236,7 +223,6 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
         collection: SyncCollections.articles,
         itemId: id,
       );
-      await index.delete(id).catchError((_) {});
     } else {
       final next = alreadySaved
           ? current!
@@ -260,13 +246,6 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
         itemId: id,
         payload: next.toJson(),
       );
-      if (mounted) {
-        if (next.hasPublishedMemory) {
-          _updateIndex(next);
-        } else {
-          await index.delete(id).catchError((_) {});
-        }
-      }
     }
     if (mounted) {
       _cached = repo.getAll();
@@ -347,7 +326,7 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
   });
 
   Future<void> updateDetails(Article before, Article edited) async {
-    final updated = await _change(before.id, (latest) {
+    await _change(before.id, (latest) {
       final removed = before.tags.toSet().difference(edited.tags.toSet());
       return latest.copyWith(
         title: before.title == edited.title ? latest.title : edited.title,
@@ -369,14 +348,6 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
             Article.clearValue,
       );
     });
-    if (updated != null &&
-        mounted &&
-        updated.hasPublishedMemory &&
-        (edited.title != before.title ||
-            edited.retrievalText != before.retrievalText ||
-            !listEquals(edited.tags, before.tags))) {
-      _updateIndex(updated);
-    }
   }
 
   Future<void> saveQueueState(Article next) async {
@@ -466,25 +437,6 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
     return saved;
   }
 
-  Future<void> putCurrentIndex(IndexService index, IndexRecord record) =>
-      _write(() async {
-        if (!mounted) return;
-        final repo = await _ref.read(articleRepositoryProvider.future);
-        final current = repo.getById(record.articleId);
-        if (!mounted ||
-            current == null ||
-            !current.hasPublishedMemory ||
-            record.fingerprint !=
-                contentFingerprint(
-                  current.title,
-                  current.retrievalText,
-                  current.tags,
-                )) {
-          return;
-        }
-        await index.put(record);
-      });
-
   Future<void> updateGeneratedSummary(
     String articleId,
     String? generatedTitle,
@@ -492,7 +444,7 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
     List<String> generatedTags,
     String? coverImageUrl,
   ) async {
-    final updated = await _change(
+    await _change(
       articleId,
       (current) => current.copyWith(
         title: current.hasCustomTitle
@@ -508,39 +460,6 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
         regenerateMemory: false,
       ),
     );
-    if (updated != null && mounted) _updateIndex(updated);
-  }
-
-  void _updateIndex(Article article) {
-    final embedding = _ref.read(embeddingServiceProvider);
-    final index = _ref.read(indexServiceProvider);
-    // Device maintenance owns the complete parent and passage record.
-    if (embedding is DeviceEmbeddingService) return;
-    if (embedding == null) return;
-    if (!article.hasMemory) return;
-
-    final input = IndexService.buildEmbeddingInput(article);
-    embedding
-        .embed(input)
-        .then((result) async {
-          if (result == null) return;
-          await putCurrentIndex(
-            index,
-            IndexRecord(
-              articleId: article.id,
-              model: result.model,
-              fingerprint: contentFingerprint(
-                article.title,
-                article.retrievalText,
-                article.tags,
-              ),
-              vector: result.vector,
-            ),
-          );
-        })
-        .catchError((e) {
-          // Index update is best-effort; don't fail the summary save.
-        });
   }
 
   Future<void> delete(String id) => _write(() async {
@@ -554,7 +473,6 @@ class ArticlesNotifier extends StateNotifier<AsyncValue<List<Article>>> {
           collection: SyncCollections.articles,
           itemId: id,
         );
-    await _ref.read(indexServiceProvider).delete(id).catchError((_) {});
     _cached.removeWhere((a) => a.id == id);
     _emit();
   });

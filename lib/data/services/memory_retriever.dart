@@ -1,6 +1,3 @@
-import 'dart:math' as math;
-
-import 'device_embedding_service.dart';
 import 'memory_commands.dart';
 
 class MemoryFact {
@@ -107,45 +104,5 @@ class MemoryRetriever {
           query.contains(row.key),
     );
     return matches.length == 1 ? matches.single.evidence : '';
-  }
-
-  /// Optional older-peer reads never contact an external embedding provider.
-  /// The closed service type prevents a remote embedding fallback.
-  static Future<String> semantic(
-    String question,
-    Iterable<MemoryFact> facts,
-    DeviceEmbeddingService embedding,
-  ) async {
-    if (!embedding.isConfigured) return '';
-    final candidates =
-        facts
-            .where(
-              (v) => !v.identity && v.kind != 'style' && v.source != 'pattern',
-            )
-            .toList()
-          ..sort((a, b) => b.at.compareTo(a.at));
-    if (candidates.isEmpty) return '';
-    final elapsed = Stopwatch()..start();
-    final query = (await embedding.embed(question))?.vector;
-    if (query == null) return '';
-    double best = 0.64;
-    MemoryFact? match;
-    for (final fact in candidates.take(8)) {
-      if (elapsed.elapsedMilliseconds > 1200) break;
-      final v = (await embedding.embed(fact.line))?.vector;
-      if (v == null) continue;
-      double xy = 0, xx = 0, yy = 0;
-      for (var i = 0; i < v.length; i++) {
-        xy += v[i] * query[i];
-        xx += v[i] * v[i];
-        yy += query[i] * query[i];
-      }
-      final score = xy / math.sqrt(xx * yy);
-      if (score > best) {
-        best = score;
-        match = fact;
-      }
-    }
-    return match?.evidence ?? '';
   }
 }

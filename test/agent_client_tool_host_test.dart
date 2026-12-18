@@ -20,11 +20,9 @@ import 'package:memora/data/repositories/article_repository.dart';
 import 'package:memora/data/repositories/chat_repository.dart';
 import 'package:memora/data/services/agent_client_tool_store.dart';
 import 'package:memora/data/services/auth_service.dart';
-import 'package:memora/data/services/embedding_service.dart';
 import 'package:memora/data/services/hosted_agent_service.dart';
 import 'package:memora/data/services/hosted_ai_capabilities.dart';
 import 'package:memora/data/services/hosted_ai_service.dart';
-import 'package:memora/data/services/index_service.dart';
 import 'package:memora/data/services/rag_conversation_service.dart';
 import 'package:memora/data/services/retrieval_service.dart';
 import 'package:memora/data/services/recall_policy.dart';
@@ -1910,12 +1908,6 @@ class _TestAuthService extends AuthService {
 
 class _FakeRetrievalService extends RetrievalService {
   int calls = 0;
-
-  _FakeRetrievalService()
-    : super(
-        embedding: EmbeddingService(baseUrl: '', apiKey: '', model: ''),
-        index: IndexService(),
-      );
 
   @override
   Future<RetrievalResult> retrieveLocalOnly(

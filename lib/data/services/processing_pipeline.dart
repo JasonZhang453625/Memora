@@ -10,11 +10,8 @@ import '../models/folder.dart';
 import '../../shared/providers/article_providers.dart';
 import 'attachment_store.dart';
 import 'content_extractor.dart';
-import 'embedding_service.dart';
-import 'device_embedding_service.dart';
 import 'hosted_ai_service.dart';
 import 'hosted_task_run_service.dart';
-import 'index_service.dart';
 import 'image_understanding_service.dart';
 import 'local_file_importer.dart';
 import 'metadata_service.dart';
@@ -37,8 +34,6 @@ class ProcessingPipeline {
   final List<Folder> Function() _getFolders;
   final MetadataService _metadata;
   final ContentExtractor _extractor;
-  final EmbeddingService? _embedding;
-  final IndexService? _index;
   final HostedAiService? _aiGateway;
   final ImageUnderstandingGateway? _imageUnderstanding;
   final AttachmentStore _attachments;
@@ -60,8 +55,6 @@ class ProcessingPipeline {
     required List<Folder> Function() getFolders,
     MetadataService? metadata,
     ContentExtractor? extractor,
-    EmbeddingService? embedding,
-    IndexService? index,
     HostedAiService? aiGateway,
     ImageUnderstandingGateway? imageUnderstanding,
     AttachmentStore? attachmentStore,
@@ -70,8 +63,6 @@ class ProcessingPipeline {
        _getFolders = getFolders,
        _metadata = metadata ?? MetadataService(),
        _extractor = extractor ?? ContentExtractor(),
-       _embedding = embedding,
-       _index = index,
        _aiGateway = aiGateway,
        _imageUnderstanding = imageUnderstanding,
        _attachments = attachmentStore ?? AttachmentStore();
@@ -124,7 +115,7 @@ class ProcessingPipeline {
   }
 
   /// Full-text save path: metadata → extract body → store body as summary
-  /// (no AI compression) → tags → folder → index.
+  /// (no AI compression) → tags → folder.
   ///
   /// Title still comes from metadata. Tags/folder still use AI when configured.
   /// User thoughts remain in [Article.notes] and are never overwritten.
@@ -608,7 +599,6 @@ class ProcessingPipeline {
     await _finalizeHostedGeneration(current.id, current.hostedTaskGeneration);
     // Chat drafts are processed before being added to the repository.
     if (saved == null) return completed;
-    await _updateIndex(saved);
     return saved;
   }
 
@@ -942,46 +932,6 @@ class ProcessingPipeline {
         'hosted task generation cleanup failed: $error',
         name: 'memora.pipeline',
       );
-    }
-  }
-
-  Future<void> _updateIndex(Article article) async {
-    final embedding = _embedding;
-    final index = _index;
-    // Device maintenance owns the complete parent and passage record.
-    if (embedding is DeviceEmbeddingService) return;
-    if (embedding == null || index == null) return;
-    if (!article.hasMemory) return;
-
-    try {
-      final input = IndexService.buildEmbeddingInput(article);
-      final result = await embedding.embed(input);
-      if (result == null) {
-        developer.log(
-          'embedding returned null, skipping index put for ${article.id}',
-          name: 'memora.pipeline',
-        );
-        return;
-      }
-      await _articles.putCurrentIndex(
-        index,
-        IndexRecord(
-          articleId: article.id,
-          model: result.model,
-          fingerprint: contentFingerprint(
-            article.title,
-            article.retrievalText,
-            article.tags,
-          ),
-          vector: result.vector,
-        ),
-      );
-      developer.log(
-        'index updated for article ${article.id}',
-        name: 'memora.pipeline',
-      );
-    } catch (e) {
-      developer.log('index update failed: $e', name: 'memora.pipeline');
     }
   }
 

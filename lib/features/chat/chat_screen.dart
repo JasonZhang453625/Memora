@@ -19,7 +19,6 @@ import '../../data/services/account_vault.dart';
 import '../../data/services/agent_client_tool_store.dart';
 import '../../data/services/chat_attachment_pipeline.dart';
 import '../../data/services/chat_attachment_service.dart';
-import '../../data/services/device_embedding_service.dart';
 import '../../data/services/hosted_agent_service.dart';
 import '../../data/services/hosted_ai_capabilities.dart';
 import '../../data/services/hosted_task_run_service.dart';
@@ -30,7 +29,6 @@ import '../../shared/providers/connectivity_provider.dart';
 import '../../data/services/long_term_memory.dart';
 import '../../data/services/memory_commands.dart';
 import '../../data/services/recall_policy.dart';
-import '../../data/services/recall_selector.dart';
 import '../../data/services/rag_citation.dart';
 import '../../data/services/rag_conversation_service.dart';
 import '../../data/services/retrieval_service.dart';
@@ -60,15 +58,8 @@ import '../../shared/utils/skill_mentions.dart';
 import 'chat_tool_log.dart';
 import 'chat_tools_sheet.dart';
 import 'note_review_card.dart';
-import '../../data/services/note_editor.dart';
 
 enum _ChatToolAction { image, file, skill }
-
-typedef _PreparedRecall = ({
-  RecallScope? scope,
-  ChatRecall? record,
-  HostedPersonalContext? request,
-});
 
 /// Builds only complete user/assistant history pairs for hosted chat.
 ///
@@ -932,7 +923,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       await _runAnswer(
         pending: pending,
         userMessage: editResult.userMessage,
-        previousRunId: _previousRun(editResult.priorMessages),
         previousMessages: editResult.priorMessages,
         threadPrivateEvidenceContext: threadPrivateEvidenceContext,
         runControl: runControl,
@@ -967,7 +957,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   // A signed-in session alone is not permission to move an unsynced
-  // library to a hosted agent. Keep the device route until v3 bootstrap.
+  // library to a hosted agent. Do not advertise library tools before v3 bootstrap.
   bool get _cloudCandidate =>
       ref
               .read(hostedAgentClientToolsCapabilitiesProvider)
@@ -1166,7 +1156,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       await _runAnswer(
         pending: pending,
         userMessage: persistedUser.message,
-        previousRunId: _previousRun(chatState.messages),
         previousMessages: chatState.messages,
         threadPrivateEvidenceContext: threadPrivateEvidenceContext,
         runControl: runControl,
@@ -1259,7 +1248,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       await _runAnswer(
         pending: retried,
         userMessage: retrySourceUser,
-        previousRunId: _previousRun(retryHistoryMessages),
         previousMessages: retryHistoryMessages,
         threadPrivateEvidenceContext: threadPrivateEvidenceContext,
         runControl: runControl,
@@ -1277,159 +1265,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
-  String? _previousRun(List<ChatMessageRecord> messages) {
-    for (final message in messages.reversed) {
-      if (message.role == ChatMessageRole.assistant &&
-          message.status == ChatMessageStatus.completed) {
-        return message.aiRunId;
-      }
-    }
-    return null;
-  }
-
-  Future<_PreparedRecall> _prepareRecall({
-    required ChatMessageRecord pending,
-    required ChatMessageRecord user,
-    required List<ChatMessageRecord> previous,
-    required List<Article> articles,
-    required _AnswerRunControl run,
-    required int mode,
-    required bool supported,
-    required bool supportsDeviceMemory,
-    LongTermMemory? deviceMemory,
-    MemoryPlan? memory,
-    int memoryBarrier = 0,
-    Set<String> hiddenHistory = const {},
-  }) async {
-    final session = ref.read(currentSessionProvider);
-    if (session == null) return (scope: null, record: null, request: null);
-    RecallScope scopeFor(String? epoch) => RecallScope(
-      userId: session.user.id,
-      deviceId: session.device.id,
-      threadId: pending.threadId,
-      epoch: epoch,
-    );
-    final plain = (scope: scopeFor(null), record: null, request: null);
-    if (!supported ||
-        run.wantsWeb ||
-        run.editorOwner != _ownerKey ||
-        session.device.userId != session.user.id ||
-        session.user.id.trim().isEmpty ||
-        session.device.id.trim().isEmpty ||
-        user.attachments.isNotEmpty ||
-        user.attachmentContext != null ||
-        user.attachmentIdsForCleanup.isNotEmpty) {
-      return plain;
-    }
-    final vault = ref.read(syncStateProvider);
-    if (!vault.permitsVaultAccess(session.user.id, automatic: true)) {
-      return plain;
-    }
-    final repository = ref.read(chatRepositoryProvider).valueOrNull;
-    if (repository == null) return plain;
-    // A personal statement is device evidence, even in knowledge-only mode.
-    // Servers predating device memory accept excerpts only in hybrid mode.
-    final epoch =
-        (mode == 1 || (mode == 0 && supportsDeviceMemory)) &&
-            run.recallEpoch == ref.read(recallPreferencesProvider)?.epoch
-        ? run.recallEpoch
-        : null;
-    final question = pending.query ?? '';
-    final private =
-        MemoryCommands.excludesMemory(question) ||
-        MemoryCommands.isUnsafe(question);
-    final eligible = !private && allowsRecall(question);
-    final scope = scopeFor(eligible ? epoch : null);
-    PersonalContext? selected;
-    if (eligible) {
-      final embedding = ref.read(embeddingServiceProvider);
-      final last = previous.lastOrNull;
-      try {
-        final now = DateTime.now();
-        var timedOut = false;
-        selected =
-            await selectRecall(
-              isCancelled: () =>
-                  timedOut ||
-                  !mounted ||
-                  run.cancelRequested ||
-                  run.editorOwner != _ownerKey ||
-                  (scope.epoch != null &&
-                      scope.epoch !=
-                          ref.read(recallPreferencesProvider)?.epoch),
-              question: question,
-              articles: memory?.tryChatHistory == true ? const [] : articles,
-              statements: scope
-                  .statements(repository, now)
-                  .where(
-                    (item) =>
-                        item.at.millisecondsSinceEpoch > memoryBarrier &&
-                        !hiddenHistory.contains(item.answerId) &&
-                        !hiddenHistory.contains(item.questionId),
-                  )
-                  .toList(),
-              previous: last != null && scope.includes(last) ? last : null,
-              embedding: embedding is DeviceEmbeddingService ? embedding : null,
-              index: ref.read(indexServiceProvider),
-              now: now,
-            ).timeout(
-              const Duration(seconds: 3),
-              onTimeout: () {
-                timedOut = true;
-                return null;
-              },
-            );
-      } catch (_) {
-        // Local recall is optional. Index failure must not block chat.
-      }
-    }
-    final inherited =
-        scope.epoch != null &&
-        previous.any((m) => m.recall?.epoch == epoch && scope.includes(m));
-    if (selected == null && !inherited) return plain;
-
-    bool isCurrent() =>
-        mounted &&
-        !run.cancelRequested &&
-        _ownerKey == run.editorOwner &&
-        vault.permitsVaultAccess(session.user.id, automatic: true) &&
-        !ref.read(chatWebSearchEnabledProvider) &&
-        ref.read(settingsProvider).valueOrNull?.chatKnowledgeSourceIndex ==
-            mode &&
-        ref
-                .read(hostedAgentClientToolsCapabilitiesProvider)
-                ?.personalContextAvailable ==
-            true &&
-        (epoch == null ||
-            ref.read(recallPreferencesProvider)?.epoch == epoch) &&
-        repository.getMessage(user.id)?.content == question &&
-        repository.getMessage(pending.id)?.aiRunRequestKey ==
-            pending.aiRunRequestKey &&
-        (deviceMemory?.permitsStatements(selected?.statements ?? const []) ??
-            true) &&
-        (selected?.isCurrent(
-              scope,
-              repository,
-              ref.read(articlesProvider).asData?.value ?? const [],
-              DateTime.now(),
-            ) ??
-            true);
-    if (!isCurrent()) return plain;
-    return (
-      scope: scope,
-      record: ChatRecall(
-        epoch: epoch,
-        lookupArticleId: selected?.articleId,
-        historyArticleIds: selected?.historyRevisions.keys.toList() ?? const [],
-        sources: selected?.sources ?? const [],
-      ),
-      request: (evidence: selected?.evidence, isCurrent: isCurrent),
-    );
-  }
-
   /// Runs the RAG pipeline and writes the outcome back onto [pending].
   Future<void> _runAnswer({
-    required String? previousRunId,
     required ChatMessageRecord pending,
     required ChatMessageRecord userMessage,
     required List<ChatMessageRecord> previousMessages,
@@ -1450,7 +1287,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final memorySupport = ref
         .read(hostedAgentClientToolsCapabilitiesProvider)
         ?.longTermMemoryAvailable;
-    final useCloud = await _cloudReady();
+    var useCloud = await _cloudReady();
     if (!mounted ||
         runControl.cancelRequested ||
         _ownerKey != runControl.editorOwner) {
@@ -1558,6 +1395,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (ref.read(hostedAiEnabledProvider) &&
         ref.read(hostedAgentServiceProvider) == null) {
       await _refreshHostedCapabilities(forceNetwork: true);
+      if (mounted) useCloud = await _cloudReady();
       if (!mounted || runControl.cancelRequested) {
         await _finishUnstartedCancellation(runControl, sessions);
         return;
@@ -1594,11 +1432,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return;
     }
 
-    final articles = ref.read(articlesProvider).valueOrNull ?? [];
-    final completedArticles = articles
-        .where((a) => a.hasPublishedMemory)
-        .toList();
-
     final usesHostedAgent = hostedAgentForCreate != null;
     final agentClientTools = usesHostedAgent
         ? ref.read(hostedAgentClientToolsCapabilitiesProvider)
@@ -1631,9 +1464,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         return;
       }
     }
-    MemoryPlan? memory;
-    LongTermMemory? deviceMemory;
-    var memoryPaused = false;
+    var deniedMemoryWrite = false;
     int memoryBarrier = 0;
     Set<String> hiddenHistory = const {};
     final query = pending.query ?? '';
@@ -1662,24 +1493,29 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         final learn =
             useMemory &&
             (preferences.isEmpty || preferences['chatSince'] != null);
-        hostedAgentForCreate.cloudAgent = {
-          'version': 1,
-          'thread_id': pending.threadId,
-          'question_id': userMessage.id,
-          'answer_id': pending.id,
-          'library': cloudLibrary,
-          'memory': useMemory,
-          'learn':
-              learn &&
-              userMessage.attachments.isEmpty &&
-              userMessage.attachmentContext == null &&
-              userMessage.attachmentIdsForCleanup.isEmpty,
-          'history':
-              learn &&
-              userMessage.attachments.isEmpty &&
-              !pendingChanges.withdrawal &&
-              runControl.recallEpoch != null,
-        };
+        // A legacy server interprets library=false as permission to ask the
+        // phone. Suppress that route entirely unless it supports cloud_only.
+        if (cloudLibrary || agentClientTools!.memorySearchAvailable) {
+          hostedAgentForCreate.cloudAgent = {
+            'version': 1,
+            'thread_id': pending.threadId,
+            'question_id': userMessage.id,
+            'answer_id': pending.id,
+            'library': cloudLibrary,
+            if (!cloudLibrary) 'cloud_only': true,
+            'memory': useMemory,
+            'learn':
+                learn &&
+                userMessage.attachments.isEmpty &&
+                userMessage.attachmentContext == null &&
+                userMessage.attachmentIdsForCleanup.isEmpty,
+            'history':
+                learn &&
+                userMessage.attachments.isEmpty &&
+                !pendingChanges.withdrawal &&
+                runControl.recallEpoch != null,
+          };
+        }
       } catch (_) {
         if (!mounted || runControl.cancelRequested) return;
         await finish(
@@ -1724,22 +1560,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           guard: check,
         );
         check();
-        deviceMemory = local;
-        memoryPaused = local.paused;
         if (!local.chatLearning) runControl.recallEpoch = null;
         memoryBarrier = local.historySince;
         hiddenHistory = local.hiddenHistory;
-        memory = local.plan(
-          query,
-          previous: local.previousDisclosure(
-            query,
-            ref.read(chatRepositoryProvider).valueOrNull,
-            pending,
-            device,
-          ),
-          attachments: userMessage.attachments.isNotEmpty,
-        );
-        hostedAgentForCreate.memoryAction = memory?.wire;
+        // Keep the pre-upload privacy check without attaching a device action.
+        deniedMemoryWrite =
+            local
+                .plan(
+                  query,
+                  previous: local.previousDisclosure(
+                    query,
+                    ref.read(chatRepositoryProvider).valueOrNull,
+                    pending,
+                    device,
+                  ),
+                  attachments: userMessage.attachments.isNotEmpty,
+                )
+                ?.failure ==
+            'denied';
       } catch (_) {
         if (!mounted || runControl.cancelRequested) {
           await _finishUnstartedCancellation(runControl, sessions);
@@ -1761,7 +1599,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         agentClientTools?.longTermMemoryAvailable == true &&
         userMessage.attachments.isEmpty &&
         MemoryCommands.privateDisclosure(query);
-    if (skipLearning || memory?.failure == 'denied') {
+    if (skipLearning || deniedMemoryWrite) {
       // Declined requests may themselves contain credentials. Do not start
       // an AI run or replay this pair into a later prompt.
       await finish(
@@ -1780,33 +1618,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       );
       return;
     }
-    // On an older server, keep the editor rather than silently dropping it.
-    final supportsCombinedContext =
-        agentClientTools?.combinedContextNoteTools == true &&
-        hostedAgentForCreate?.combinedContextNoteTools == true;
-    final prepared = await _prepareRecall(
-      pending: pending,
-      user: userMessage,
-      previous: previousMessages,
-      articles: completedArticles,
-      run: runControl,
-      mode: activeSettings.chatKnowledgeSourceIndex,
-      memoryBarrier: memoryBarrier,
-      hiddenHistory: hiddenHistory,
-      memory: memory,
-      deviceMemory: deviceMemory,
-      supportsDeviceMemory:
-          agentClientTools?.longTermMemoryAvailable == true &&
-          hostedAgentForCreate?.longTermMemoryAvailable == true,
-      supported:
-          hostedAgentForCreate?.cloudAgent == null &&
-          (memory == null || memory.tryChatHistory) &&
-          !memoryPaused &&
-          agentClientTools?.personalContextAvailable == true &&
-          hostedAgentForCreate?.personalContextAvailable == true &&
-          (agentClientTools?.noteEditorAvailable != true ||
-              supportsCombinedContext),
-    );
+    final cloudTools = hostedAgentForCreate?.cloudAgent != null;
+    if (usesHostedAgent && !cloudLibrary && userMessage.attachments.isEmpty) {
+      final message = s.isChinese
+          ? '记忆搜索暂不可用，请联网并完成同步后再试。'
+          : 'Memory search is unavailable. Connect and finish syncing first.';
+      if (!cloudTools &&
+          activeSettings.chatKnowledgeSourceIndex == 0 &&
+          !wantsWeb) {
+        await finish(
+          pending.copyWith(
+            content: message,
+            status: ChatMessageStatus.failed,
+            errorCode: 'library_sync_required',
+          ),
+        );
+        return;
+      }
+      if (mounted) showAppSnackBar(context, message: message);
+    }
     if (!mounted || runControl.cancelRequested) {
       await _finishUnstartedCancellation(runControl, sessions);
       return;
@@ -1823,19 +1653,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     final history = buildCompletedChatHistory(
       previousMessages,
-      scope: prepared.scope,
-      sources: prepared.record?.sources ?? const [],
+      scope: account == null
+          ? null
+          : RecallScope(
+              userId: account.user.id,
+              deviceId: account.device.id,
+              threadId: pending.threadId,
+              epoch: null,
+            ),
       memoryBarrier: memoryBarrier,
       hiddenHistory: hiddenHistory,
     );
-    final hasContext = prepared.request?.evidence != null;
-    if (hasContext && memory?.tryChatHistory == true) {
-      // An exact earlier statement outranks an empty profile lookup or
-      // speculative semantic retrieval. Keep v4 contexts mutually exclusive.
-      hostedAgentForCreate?.memoryAction = null;
-    }
-    // Older servers reject note tools in web or attachment runs.
     final privateContext =
+        hostedAgentForCreate?.cloudAgent?['memory'] == true ||
         threadPrivateEvidenceContext ||
         chatRequestHasPrivateEvidence(
           currentUser: userMessage,
@@ -1843,7 +1673,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         );
     final combined = agentClientTools?.combinedNoteTools == true;
     final noteEditing =
-        (!hasContext || supportsCombinedContext) &&
+        cloudLibrary &&
         agentClientTools?.noteEditorAvailable == true &&
         runControl.editorOwner != null &&
         runControl.editorOwner == _ownerKey &&
@@ -1929,7 +1759,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
     // With an empty knowledge base, web search (explicitly enabled) is still
     // a valid source — only block when the user expects local-only answers.
-    if (completedArticles.isEmpty &&
+    if (!usesHostedAgent &&
+        (ref.read(articlesProvider).valueOrNull ?? []).every(
+          (a) => !a.hasPublishedMemory,
+        ) &&
         activeSettings.chatKnowledgeSourceIndex == 0 &&
         !wantsWeb &&
         userMessage.attachments.isEmpty &&
@@ -2041,7 +1874,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       final ownerUserId = hostedAgentForCreate.currentUserId;
       final hasAttachments = userMessage.attachments.isNotEmpty;
       final usesDeviceClientTools =
-          (!hasAttachments || noteEditing) && agentClientTools != null;
+          (!hasAttachments || noteEditing) &&
+          cloudTools &&
+          agentClientTools != null;
       final ownerDeviceId = hostedAgentForCreate.currentDeviceId;
       if (requestKey == null ||
           ownerUserId == null ||
@@ -2075,7 +1910,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               knowledgeMode: knowledgeMode,
               cloudAgent: hostedAgentForCreate.cloudAgent != null,
               cloudLibrary: cloudLibrary,
-              recall: prepared.record,
             )
           : await sessions.markServerRunCreateStarted(
               messageId: pending.id,
@@ -2112,7 +1946,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         RagConversationRequest(
           question: pending.query ?? '',
           history: history,
-          articles: completedArticles,
+          articles: const [],
+          libraryToolsEnabled: cloudTools,
           knowledgeOnly: activeSettings.chatKnowledgeSourceIndex == 0,
           detailedAnswer: activeSettings.chatAnswerLengthIndex == 1,
           languageHint: aiChatLanguagePrompt(activeSettings.languageIndex),
@@ -2124,12 +1959,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           ),
           webSearch: webSearch,
           noteEditing: noteEditing,
-          personalContext: prepared.request,
           attachmentContext: preparedAttachments.textContext,
           textAttachments: preparedAttachments.textInputs,
           imageInputs: preparedAttachments.imageInputs,
           fileInputs: preparedAttachments.fileInputs,
-          privateEvidenceContext: hasContext || noteEditing || privateContext,
+          privateEvidenceContext: noteEditing || privateContext,
         ),
         onDelta: publishDelta,
         onAgentEvent: publishAgentEvent,
@@ -2137,26 +1971,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           runControl.serverRunId = serverRunId;
           liveServerRunId = serverRunId;
           _liveServerRunIds.add(serverRunId);
-          NoteEditor? editor;
-          if (noteEditing &&
-              !cloudLibrary &&
-              !runControl.cancelRequested &&
-              _ownerKey == runControl.editorOwner) {
-            editor = await NoteEditor.open(
-              AgentToolRunBinding(
-                ownerUserId: activePending.aiRunOwnerUserId!,
-                ownerDeviceId: activePending.aiRunOwnerDeviceId!,
-                runId: serverRunId,
-              ),
-            );
-            if (!runControl.cancelRequested &&
-                _ownerKey == runControl.editorOwner) {
-              await editor.authorize(
-                pending.threadId,
-                previousRunId: previousRunId,
-              );
-            }
-          }
           final attached = await sessions.attachServerRun(
             messageId: pending.id,
             expectedRequestKey: pending.aiRunRequestKey,
@@ -2168,9 +1982,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             runId: serverRunId,
           );
           if (attached == null) {
-            if (editor != null && editor.belongsToThread(pending.threadId)) {
-              await editor.forgetRun();
-            }
             // Delete/retry won the repository CAS. Never resurrect or
             // overwrite that state: persist a deletion compensation when the
             // thread is gone, otherwise cancel this superseded run directly.

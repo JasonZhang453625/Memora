@@ -88,6 +88,14 @@ void main() {
     expect(enabled(), isFalse);
     agent['cloudAgentVersion'] = 1;
     expect(enabled(), isTrue);
+    bool cloudOnly() => HostedAgentClientToolsCapabilities.fromAgentSection(
+      agent,
+    )!.memorySearchAvailable;
+    expect(cloudOnly(), isFalse);
+    agent['memorySearchVersion'] = 1;
+    expect(cloudOnly(), isTrue);
+    agent['memorySearchVersion'] = '1';
+    expect(cloudOnly(), isFalse);
     for (final v in [null, '1', 2, true, 1.0]) {
       agent['cloudAgentVersion'] = v;
       expect(enabled(), isFalse);

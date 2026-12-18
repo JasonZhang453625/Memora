@@ -149,6 +149,7 @@ class RagConversationRequest {
   /// When true (and a web search backend is configured), local retrieval and
   /// live web search run together and both may contribute evidence.
   final bool webSearch;
+  final bool libraryToolsEnabled;
   final bool noteEditing;
   final HostedPersonalContext? personalContext;
   final int contextTokenBudget;
@@ -177,6 +178,7 @@ class RagConversationRequest {
     required this.languageHint,
     this.rewriteLanguage = HostedTaskRewriteLanguage.followQuestion,
     this.webSearch = false,
+    this.libraryToolsEnabled = true,
     this.noteEditing = false,
     this.personalContext,
     this.contextTokenBudget = 2200,
@@ -417,7 +419,7 @@ class RagConversationService {
 
     if (_hostedChatRunStream != null || _agentRunStreamV3 != null) {
       _configureThinking?.call(request.thinkingLevel);
-      return _askWithDeviceKnowledge(
+      return _askHostedAgent(
         request,
         question: question,
         logId: logId,
@@ -785,10 +787,8 @@ class RagConversationService {
     }
   }
 
-  /// Protocol-v3 hosted path. Local evidence remains on the authenticated
-  /// current device and is supplied only through local_search/read_article;
-  /// no query rewrite, retrieval result, or packed context is uploaded here.
-  Future<RagConversationResult> _askWithDeviceKnowledge(
+  /// The hosted Agent selects its own sources. Only send the question and history.
+  Future<RagConversationResult> _askHostedAgent(
     RagConversationRequest request, {
     required String question,
     required String logId,
@@ -852,7 +852,7 @@ class RagConversationService {
         temperature: 0.3,
         maxTokens: maxTokens,
         webSearch: request.webSearch,
-        localKnowledge: _agentClientToolsEnabled,
+        localKnowledge: request.libraryToolsEnabled && _agentClientToolsEnabled,
         noteEditing: request.noteEditing,
         personalContext: request.personalContext,
         knowledgeMode: knowledgeMode,
@@ -1045,7 +1045,10 @@ class RagConversationService {
         temperature: 0.3,
         maxTokens: maxTokens,
         webSearch: request.webSearch,
-        localKnowledge: request.noteEditing && _agentClientToolsEnabled,
+        localKnowledge:
+            request.libraryToolsEnabled &&
+            request.noteEditing &&
+            _agentClientToolsEnabled,
         noteEditing: request.noteEditing,
         hostedKnowledgeMode: request.knowledgeOnly
             ? HostedChatKnowledgeMode.only

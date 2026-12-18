@@ -8,7 +8,6 @@ import '../models/passage.dart';
 import '../models/source_platform.dart';
 import '../repositories/chat_repository.dart';
 import 'account_vault.dart';
-import 'device_embedding_service.dart';
 import 'memory_commands.dart';
 import 'memory_retriever.dart';
 import 'personal_context.dart';
@@ -1011,7 +1010,6 @@ class LongTermMemory {
     required String revision,
     required String requestId,
     required void Function() guard,
-    DeviceEmbeddingService? embedding,
     ChatMessageRecord? attempt,
     ChatRepository? repository,
     ChatMessageRecord? user,
@@ -1077,23 +1075,9 @@ class LongTermMemory {
         if (data.length > page * _pageSize) rows.add('下一页：查看长期记忆第${page + 1}页');
         return result('listed', rows.join('\n'));
       }
-      var evidence =
+      final evidence =
           p.evidence ??
           (p.optional ? MemoryRetriever.literal(question, data.values) : '');
-      if (evidence.isEmpty &&
-          !p.direct &&
-          p.target == null &&
-          embedding != null &&
-          !MemoryRetriever.identity.hasMatch(question) &&
-          !MemoryCommands.isUnsafe(question)) {
-        evidence = await MemoryRetriever.semantic(
-          question,
-          data.values,
-          embedding,
-        ).timeout(const Duration(seconds: 2), onTimeout: () => '');
-        guard();
-        if (!active || revision != this.revision) return result('conflict');
-      }
       return evidence.isEmpty ? result('empty') : result('found', evidence);
     }
     // Retries retain their original creation time but get a new run and a

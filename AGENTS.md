@@ -48,7 +48,7 @@ flutter build apk --debug               # 本地调试包
 - 来源枚举在 `lib/data/models/source_platform.dart`，目前为 9 类网页来源加本地来源；来源识别不代表每个平台都能稳定提取正文。
 - AI 能力统一经由 Memora 后端托管提供，客户端不再支持本地 BYOK 或第三方 API Key 配置；用户仅在「设置 → AI 模型」中选择后端提供的对话、摘要与识图模型。当前托管聊天请求为协议 v4、`memora.chat@2`，使用持久化 `/ai/runs` 与 SSE 恢复。模型、工具和附件能力以 `/ai/capabilities` 及客户端校验为准，优先于模型名称推断。
 - 同步协议为 v3，与聊天协议版本分开。本地修改进入持久化发送队列（outbox），通过服务端版本和客户端基线副本（shadow）处理冲突。同步经 HTTPS 传输，当前不是端到端加密。
-- 客户端不再存储第三方 Provider API Key（`SyncPayloadPolicy` 保留对历史遗留密钥字段的防御性过滤）；向量索引是本地可重建数据，不进入核心备份。
+- 客户端不再存储第三方 Provider API Key（`SyncPayloadPolicy` 保留对历史遗留密钥字段的防御性过滤）；新对话由云端 memory_search 检索已同步记忆，回忆页的关键词筛选在本机执行。向量不进入核心备份。
 
 ### 存储兼容
 
@@ -61,7 +61,7 @@ Hive 使用手写 `TypeAdapter`。已有类型编号和字段编号保持稳定�
 | `AppSettings` | 2 | 应用设置 |
 | `FilterGroup` | 3 | 筛选组 |
 | `Folder` | 4 | 文件夹 |
-| `IndexRecord` | 6 | 定义在 `lib/data/services/index_service.dart`，索引箱名为 `vector_index` |
+| 旧向量索引 | 6 | 已停用，保留编号以免与历史数据冲突 |
 
 这不是全部适配器清单。新增类型时检查现有注册，避免编号冲突。
 

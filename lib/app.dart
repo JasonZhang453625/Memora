@@ -6,7 +6,6 @@ import 'config/theme.dart';
 import 'config/routes.dart';
 import 'features/shell/share_handler.dart';
 import 'shared/providers/locale_provider.dart';
-import 'shared/providers/ai_providers.dart';
 import 'shared/providers/settings_providers.dart';
 import 'shared/widgets/glass_toast.dart';
 import 'shared/widgets/auto_sync_host.dart';
@@ -42,7 +41,6 @@ class App extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    ref.watch(deviceIndexMaintenanceProvider);
     final themeMode = ref.watch(themeModeProvider);
     final fontSize = ref.watch(fontSizeProvider);
     final fontWeightIdx = ref.watch(fontWeightIndexProvider);

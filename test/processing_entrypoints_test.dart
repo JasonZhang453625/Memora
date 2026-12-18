@@ -84,7 +84,6 @@ void main() {
         authServiceProvider.overrideWithValue(_Auth()),
         settingsProvider.overrideWith((ref) => _Settings(ref)),
         languageIndexProvider.overrideWithValue(1),
-        indexCountProvider.overrideWith((ref) => Stream.value(0)),
         summaryAiGatewayProvider.overrideWithValue(
           configured ? _gateway() : null,
         ),

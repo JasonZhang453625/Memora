@@ -66,7 +66,8 @@ class ChatToolLog {
       final tool = event.data['tool'];
       final id = _text(event.data['callId']);
       if (id == null ||
-          (tool != 'local_search' &&
+          (tool != 'memory_search' &&
+              tool != 'local_search' &&
               tool != 'read_article' &&
               !LongTermMemory.tools.contains(tool) &&
               tool != 'list_notes' &&

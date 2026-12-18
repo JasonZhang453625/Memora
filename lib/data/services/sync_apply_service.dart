@@ -11,7 +11,6 @@ import '../models/folder.dart';
 import '../models/passage.dart';
 import '../models/settings.dart';
 import '../repositories/passage_repository.dart';
-import 'index_service.dart';
 import 'sync_conflict_service.dart';
 import 'sync_outbox_service.dart';
 import 'sync_payload_policy.dart';
@@ -42,7 +41,6 @@ class SyncApplyService {
   static const String _filterGroupsBoxName = 'filter_groups';
   static const String _settingsBoxName = 'app_settings';
   static const String _settingsKey = 'settings';
-  static const String _vectorIndexBoxName = 'vector_index';
 
   final SyncOutboxService outbox;
   final SyncShadowService shadow;
@@ -223,7 +221,8 @@ class SyncApplyService {
                   payload != null
               ? mergeSyncPayloads(
                   collection: collection,
-                  base: existingConflict.basePayload ?? const <String, dynamic>{},
+                  base:
+                      existingConflict.basePayload ?? const <String, dynamic>{},
                   local: existingConflict.payload!,
                   remote: payload,
                 )
@@ -495,9 +494,6 @@ class SyncApplyService {
     if (!Hive.isAdapterRegistered(Folder.typeId)) {
       Hive.registerAdapter(FolderAdapter());
     }
-    if (!Hive.isAdapterRegistered(IndexRecordAdapter().typeId)) {
-      Hive.registerAdapter(IndexRecordAdapter());
-    }
   }
 
   bool _isSupportedCollection(String collection) {
@@ -561,7 +557,9 @@ class SyncApplyService {
         if (article.id != itemId) {
           throw const SyncApplyException('Article sync item id mismatch.');
         }
-        final box = await _vault.openBox<Article>(HiveArticleRepository.boxName);
+        final box = await _vault.openBox<Article>(
+          HiveArticleRepository.boxName,
+        );
         await box.put(article.id, article);
         return;
       case SyncCollections.folders:
@@ -628,8 +626,6 @@ class SyncApplyService {
           HiveArticleRepository.boxName,
         );
         await articles.delete(itemId);
-        final index = await _vault.openBox<IndexRecord>(_vectorIndexBoxName);
-        await index.delete(itemId);
         return;
       case SyncCollections.folders:
         final box = await _vault.openBox<Folder>(_foldersBoxName);

@@ -195,6 +195,8 @@ void main() {
         '{"tool":"local_search","state":"completed"}',
       ]);
       expect(find.text('1 次调用'), findsOneWidget);
+      await render(tester, ['{"tool":"memory_search","state":"completed"}']);
+      expect(find.text('检索记忆'), findsOneWidget);
       await render(tester, ['{"tool":"remember","state":"completed"}']);
       expect(find.text('保存长期记忆'), findsOneWidget);
     },

@@ -22,7 +22,6 @@ class SyncCollections {
   static const String chatThreads = 'chat_threads';
   static const String chatMessages = 'chat_messages';
   static const String personalMemories = MemorySyncState.collection;
-  static const String vectorIndex = 'vector_index';
 }
 
 class SyncOutboxRecord {

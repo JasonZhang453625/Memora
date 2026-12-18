@@ -16,11 +16,9 @@ import 'package:memora/data/repositories/passage_repository.dart';
 import 'package:memora/data/services/attachment_store.dart';
 import 'package:memora/data/services/auth_service.dart';
 import 'package:memora/data/services/backup_data.dart';
-import 'package:memora/data/services/embedding_service.dart';
 import 'package:memora/data/services/hosted_ai_service.dart';
 import 'package:memora/data/services/hosted_task_run_service.dart';
 import 'package:memora/data/services/http_client.dart';
-import 'package:memora/data/services/index_service.dart';
 import 'package:memora/data/services/metadata_service.dart';
 import 'package:memora/data/services/note_importer.dart';
 import 'package:memora/data/services/local_file_importer.dart';
@@ -115,15 +113,6 @@ class _PausedHostedTaskGateway implements HostedTaskGateway {
         );
     }
   }
-}
-
-class _FixedEmbedding extends EmbeddingService {
-  _FixedEmbedding() : super(baseUrl: '', apiKey: '', model: 'fixture');
-  @override
-  bool get isConfigured => true;
-  @override
-  Future<EmbeddingResult?> embed(String text) async =>
-      EmbeddingResult(vector: const [1, 0], model: model);
 }
 
 void main() {
@@ -664,10 +653,7 @@ void main() {
         return c.read(knowledgeBaseArticlesProvider).requireValue.length;
       }
 
-      final service = RetrievalService(
-        embedding: EmbeddingService(baseUrl: '', apiKey: '', model: ''),
-        index: IndexService(),
-      );
+      const service = RetrievalService();
       Future<int> localHits(String q) async =>
           (await service.retrieveLocalOnly(q, [a])).articles.length;
       expect([listHits('信用利差'), listHits('答辩第二页')], [1, 1]);
@@ -680,41 +666,11 @@ void main() {
         [1, 0, 1],
       );
       expect(
-        (await service.retrieve('信用利差受什么影响？', [a])).articles,
+        (await service.retrieveLocalOnly('信用利差受什么影响？', [a])).articles,
         hasLength(1),
       );
     },
   );
-  test('replacing a record via import excludes stale vectors', () async {
-    final old = sample('same').copyWith(
-      memory: MemoryDocument.fullText(body: 'planets'),
-      processingStatus: ProcessingStatus.completed,
-    );
-    await articles.add(old);
-    final index = IndexService();
-    await index.put(
-      IndexRecord(
-        articleId: old.id,
-        model: 'fixture',
-        vector: [1, 0],
-        fingerprint: contentFingerprint(old.title, old.retrievalText, old.tags),
-      ),
-    );
-    final replacement = old.copyWith(
-      memory: MemoryDocument.fullText(body: 'bread'),
-    );
-    final service = RetrievalService(
-      embedding: _FixedEmbedding(),
-      index: index,
-    );
-    final before = await service.retrieve('space', repo.getAll());
-    expect(before.articles.single.id, old.id);
-    await articles.importAll([replacement]);
-    final result = await service.retrieve('planets', repo.getAll());
-    expect(result.method, RetrievalMethod.none);
-    expect(result.articles, isEmpty);
-  });
-
   test(
     'successful regeneration swaps memory only on completion and resets feedback',
     () async {

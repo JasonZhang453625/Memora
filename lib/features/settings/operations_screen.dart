@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/models/passage.dart';
-import '../../data/services/index_service.dart';
 import '../../shared/providers/pipeline_provider.dart';
 import '../../shared/providers/passage_providers.dart';
 import '../../shared/providers/locale_provider.dart';
@@ -20,60 +19,8 @@ class OperationsScreen extends ConsumerStatefulWidget {
 }
 
 class _OperationsScreenState extends ConsumerState<OperationsScreen> {
-  bool _rebuilding = false;
-  String? _rebuildResult;
   String? _batchResult;
   String? _regenResult;
-
-  Future<void> _rebuildIndex() async {
-    setState(() {
-      _rebuilding = true;
-      _rebuildResult = null;
-    });
-    final embedding = ref.read(embeddingServiceProvider);
-    if (embedding == null || !embedding.isConfigured) {
-      if (mounted) {
-        setState(() {
-          _rebuilding = false;
-          _rebuildResult = ref.read(stringsProvider).configureEmbeddingFirst;
-        });
-      }
-      return;
-    }
-    final index = ref.read(indexServiceProvider);
-    final articles = ref.read(articlesProvider).asData?.value;
-    if (articles == null) {
-      setState(() => _rebuilding = false);
-      return;
-    }
-    try {
-      final count = await rebuildIndex(
-        articles: articles,
-        embedding: embedding,
-        index: index,
-        batchSize: 1,
-        isCurrent: () =>
-            mounted &&
-            identical(ref.read(articlesProvider).asData?.value, articles),
-      );
-      if (mounted) {
-        setState(() {
-          final s = ref.read(stringsProvider);
-          _rebuildResult = '${s.indexedN} $count';
-        });
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(
-          () => _rebuildResult = ref.read(stringsProvider).isChinese
-              ? '索引重建失败，请稍后再试。'
-              : 'Could not rebuild the index.',
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _rebuilding = false);
-    }
-  }
 
   bool _needsSummary(Article article) =>
       article.hasSummarySource && !article.hasSummary;
@@ -196,8 +143,6 @@ class _OperationsScreenState extends ConsumerState<OperationsScreen> {
         )
         .length;
     final queueBusy = queuedCount > 0;
-    final countAsync = ref.watch(indexCountProvider);
-    final indexedCount = countAsync.valueOrNull;
     final settings = ref.watch(settingsProvider).valueOrNull;
 
     return Scaffold(
@@ -478,77 +423,6 @@ class _OperationsScreenState extends ConsumerState<OperationsScreen> {
                                     ),
                                   ],
                                 ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ),
-
-                  const SizedBox(height: 16),
-                  // Index rebuild
-                  SectionLabel(label: s.indexManagement, theme: theme),
-                  const SizedBox(height: 8),
-                  GlassCard(
-                    borderRadius: 24,
-                    padding: const EdgeInsets.all(16),
-                    showShadow: false,
-                    child: SizedBox(
-                      width: double.infinity,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            s.indexManagement,
-                            style: theme.textTheme.titleMedium,
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            indexedCount != null
-                                ? '$indexedCount ${s.nArticlesIndexed}'
-                                : s.loadingIndexStatus,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: mutedColor,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          SizedBox(
-                            width: double.infinity,
-                            child: GlassButton(
-                              dimension: 46,
-                              material: GlassMaterial.tinted,
-                              tintColor: theme.colorScheme.primary,
-                              foregroundColor: Colors.white,
-                              onPressed: _rebuilding ? null : _rebuildIndex,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (_rebuilding)
-                                    const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: Colors.white,
-                                      ),
-                                    )
-                                  else
-                                    const Icon(Icons.build_rounded, size: 18),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    _rebuilding ? s.rebuilding : s.rebuildIndex,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                          if (_rebuildResult != null) ...[
-                            const SizedBox(height: 8),
-                            Text(
-                              _rebuildResult!,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.primary,
                               ),
                             ),
                           ],

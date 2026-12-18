@@ -107,7 +107,7 @@ void main() {
   }
 
   testWidgets(
-    'ordinary chat offers note tools without a separate mode and reviews drafts',
+    'chat never grants device retrieval before sync or when the cloud library is pending',
     (tester) async {
       Hive.registerAdapter(ChatThreadAdapter());
       Hive.registerAdapter(ChatMessageRecordAdapter());
@@ -186,6 +186,8 @@ void main() {
       );
       final contexts = <HostedPersonalContext?>[];
       final turns = <bool>[];
+      final knowledge = <bool>[];
+      final web = <bool>[];
       final granted = <bool>[];
       final conversation = RagConversationService(
         agentClientToolsEnabled: true,
@@ -219,6 +221,8 @@ void main() {
             }) async* {
               contexts.add(personalContext);
               turns.add(noteEditing);
+              knowledge.add(localKnowledge);
+              web.add(webSearch);
               final runId = 'test-run-${turns.length}';
               await onRunCreated!(runId);
               final editor = await NoteEditor.open(
@@ -229,31 +233,7 @@ void main() {
                 ),
               );
               granted.add(editor.enabled);
-              if (noteEditing &&
-                  localKnowledge &&
-                  webSearch &&
-                  question == '请新建研究笔记') {
-                await editor.execute(
-                  tool: 'propose_note',
-                  callId: 'create-note',
-                  args: {
-                    'action': 'create',
-                    'title': '第一条研究笔记',
-                    'operations': [
-                      {'type': 'set', 'field': 'text', 'text': '先核对样本区间。'},
-                    ],
-                  },
-                  articles: [],
-                  folders: [],
-                  refs: AgentClientToolStore(),
-                  allowAnnotations: false,
-                  maxBytes: 24576,
-                  maxTokens: 4000,
-                );
-                yield 'I shortened the title to keep the date visible.';
-              } else {
-                yield 'Ordinary reply';
-              }
+              yield 'Ordinary reply';
             },
         saveLog: (_) async {},
         promptService: _TestChatPromptService(),
@@ -271,7 +251,6 @@ void main() {
               (ref) => ref.watch(cloudGate),
             ),
             connectivityProvider.overrideWith((ref) => Stream.value(true)),
-            embeddingServiceProvider.overrideWithValue(null),
             chatWebSearchEnabledProvider.overrideWith((ref) => true),
             settingsProvider.overrideWith(
               (ref) => _TestSettingsNotifier(
@@ -292,6 +271,7 @@ void main() {
                       tools: {'local_search', 'read_article'},
                       longTermMemoryAvailable: true,
                       cloudAgentAvailable: true,
+                      memorySearchAvailable: true,
                       noteEditorAvailable: true,
                       combinedNoteTools: true,
                       personalContextAvailable: true,
@@ -344,31 +324,10 @@ void main() {
       await tester.enterText(find.byType(TextField), '请新建研究笔记');
       await tester.tap(find.byIcon(Icons.send_rounded));
       await tester.pumpAndSettle();
-      expect(turns, [true]);
-      expect(granted, [true]);
-      expect(find.text('确认创建'), findsOneWidget);
-      expect(
-        find.text('I shortened the title to keep the date visible.'),
-        findsOneWidget,
-      );
-      expect(find.textContaining('本轮编辑笔记'), findsNothing);
-      expect(vault.getAll(), isEmpty);
-      await tester.ensureVisible(find.text('拒绝'));
-      await tester.tap(find.text('拒绝'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.pump();
-      expect(find.text('已拒绝 · 未写入'), findsOneWidget);
-      await tester.enterText(find.byType(TextField), '你可以编辑本地记忆吗？');
-      await tester.tap(find.byIcon(Icons.send_rounded));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.pump();
-      expect(find.text('仅本轮允许'), findsNothing);
+      expect(turns, [false]);
+      expect(knowledge, [false]);
+      expect(granted, [false]);
       expect(find.text('Ordinary reply'), findsOneWidget);
-      expect(turns, [true, true]);
-      expect(granted, [true, true]);
-      expect(vault.getAll(), isEmpty);
       container.read(chatWebSearchEnabledProvider.notifier).state = false;
       await vault.add(
         Article(
@@ -385,9 +344,9 @@ void main() {
       await tester.enterText(find.byType(TextField), '帮我修改陶瓷工艺的备注');
       await tester.tap(find.byIcon(Icons.send_rounded));
       await tester.pumpAndSettle();
-      expect(turns, [true, true, true]);
-      expect(granted.last, isTrue);
-      expect(contexts.last?.evidence?['lookup']?['title'], '陶瓷工艺');
+      expect(turns, [false, false]);
+      expect(granted.last, isFalse);
+      expect(contexts.last, isNull);
       // Enabling the negotiated cloud route must skip local recall and
       // avoid granting the device editor any authority for the cloud run.
       await Hive.openBox<dynamic>('long_term_memory_v1', bytes: Uint8List(0));
@@ -411,7 +370,8 @@ void main() {
       await tester.enterText(find.byType(TextField), '我平时骑自行车上班');
       await tester.tap(find.byIcon(Icons.send_rounded));
       await tester.pumpAndSettle();
-      expect(turns, hasLength(4));
+      expect(turns, [false, false, true]);
+      expect(knowledge.last, isTrue);
       expect(granted.last, isFalse);
       expect(contexts.last, isNull);
       expect(currentRun?.cloudAgent?['library'], isTrue);
@@ -423,6 +383,7 @@ void main() {
       expect(cloudAnswer.recall, isNull);
       expect(currentRun?.cloudAgent?['answer_id'], cloudAnswer.id);
       container.read(cloudGate.notifier).state = true;
+      container.read(chatWebSearchEnabledProvider.notifier).state = true;
       await outbox.enqueue(
         SyncOutboxRecord.create(
           accountId: session.user.id,
@@ -437,12 +398,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(currentRun?.cloudAgent?['library'], isFalse);
       expect(currentRun?.cloudAgent?['memory'], isTrue);
-      expect(granted.last, isTrue);
+      expect(currentRun?.cloudAgent?['cloud_only'], isTrue);
+      expect(web.last, isFalse);
+      expect(knowledge.last, isTrue);
+      expect(granted.last, isFalse);
+      expect(turns.last, isFalse);
       await owners.put('local_vault_owner', 'different-owner');
       await tester.enterText(find.byType(TextField), '陶瓷工艺该怎么学？');
       await tester.tap(find.byIcon(Icons.send_rounded));
       await tester.pumpAndSettle();
-      expect(turns, hasLength(5));
+      expect(turns, hasLength(4));
       final thread = repository.getThreads().single;
       final messages = repository.getMessages(thread.id);
       expect(
@@ -450,7 +415,7 @@ void main() {
             .where((m) => m.role == ChatMessageRole.assistant)
             .first
             .privateEvidenceUsed,
-        isTrue,
+        isFalse,
       );
       await tester.pumpWidget(const SizedBox());
       await repository.deleteThread(thread.id);
@@ -2089,16 +2054,10 @@ void main() {
       expect(find.byKey(const ValueKey('chat-user-copy-u2')), findsOneWidget);
 
       // Long press u2 text -> hides u2 actions; long press u1 text -> shows u1 actions.
-      await tester.longPress(
-        find.text('Second question'),
-        warnIfMissed: false,
-      );
+      await tester.longPress(find.text('Second question'), warnIfMissed: false);
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('chat-user-copy-u2')), findsNothing);
-      await tester.longPress(
-        find.text('First question'),
-        warnIfMissed: false,
-      );
+      await tester.longPress(find.text('First question'), warnIfMissed: false);
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('chat-user-copy-u1')), findsOneWidget);
       expect(find.byKey(const ValueKey('chat-user-edit-u1')), findsOneWidget);
