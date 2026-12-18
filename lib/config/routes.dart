@@ -11,6 +11,7 @@ import '../features/add_passage/add_passage_screen.dart';
 import '../features/add_passage/add_memory_transition.dart';
 import '../features/inbox/diagnostics_screen.dart';
 import '../features/inbox/inbox_screen.dart';
+import '../features/reader/memory_detail_transition.dart';
 import '../features/reader/reader_screen.dart';
 import '../features/reader/summary_screen.dart';
 import '../features/detail/detail_screen.dart';
@@ -25,6 +26,7 @@ import '../features/settings/account_screen.dart';
 import '../features/settings/login_screen.dart';
 import '../features/settings/subscription_screen.dart';
 import '../features/settings/sync_conflicts_screen.dart';
+import '../features/shell/animated_branch_container.dart';
 import '../features/shell/app_shell.dart';
 
 class AppRoutes {
@@ -136,9 +138,15 @@ GoRouter createAppRouter() => GoRouter(
       path: '/login-callback',
       redirect: (context, state) => AppRoutes.settingsAccount,
     ),
-    StatefulShellRoute.indexedStack(
+    StatefulShellRoute(
       builder: (context, state, navigationShell) {
         return AppShell(navigationShell: navigationShell);
+      },
+      navigatorContainerBuilder: (context, navigationShell, children) {
+        return AnimatedShellBranchContainer(
+          currentIndex: navigationShell.currentIndex,
+          children: children,
+        );
       },
       branches: [
         // Tab 0: Chat
@@ -215,7 +223,8 @@ GoRouter createAppRouter() => GoRouter(
       path: '${AppRoutes.summary}/:id',
       pageBuilder: (context, state) {
         final article = state.extra as Article?;
-        return _buildPage(
+        return MemoryDetailTransition.page(
+          context: context,
           state: state,
           child: ArticleResolver(
             article: article,

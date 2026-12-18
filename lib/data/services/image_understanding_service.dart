@@ -10,6 +10,7 @@ import '../../config/backend_config.dart';
 import '../models/article_attachment.dart';
 import '../models/image_understanding_document.dart';
 import 'auth_service.dart';
+import 'image_mime_utils.dart';
 import 'local_image_importer.dart';
 
 const String imageUnderstandingPromptVersion = 'image-understanding-v1';
@@ -179,7 +180,9 @@ class ImageUnderstandingService implements IdentifiedImageUnderstandingGateway {
                 {
                   'attachmentId': upload.attachment.id,
                   'order': upload.attachment.order,
-                  'mimeType': upload.attachment.mimeType.toLowerCase(),
+                  'mimeType':
+                      detectSupportedImageMimeFromBytes(upload.bytes) ??
+                      upload.attachment.mimeType.toLowerCase(),
                   'byteLength': upload.attachment.byteLength,
                   'sha256': upload.attachment.sha256,
                 },
@@ -187,6 +190,9 @@ class ImageUnderstandingService implements IdentifiedImageUnderstandingGateway {
           });
 
     for (final upload in images) {
+      final effectiveMime =
+          detectSupportedImageMimeFromBytes(upload.bytes) ??
+          upload.attachment.mimeType.toLowerCase();
       request.files.add(
         http.MultipartFile.fromBytes(
           'images',
@@ -194,7 +200,7 @@ class ImageUnderstandingService implements IdentifiedImageUnderstandingGateway {
           filename: upload.attachment.originalFileName,
           contentType: http.MediaType(
             'image',
-            upload.attachment.mimeType.toLowerCase().replaceFirst('image/', ''),
+            effectiveMime.replaceFirst('image/', ''),
           ),
         ),
       );

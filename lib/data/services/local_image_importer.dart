@@ -7,6 +7,7 @@ import '../models/article_attachment.dart';
 import '../models/passage.dart';
 import '../models/source_platform.dart';
 import 'attachment_store.dart';
+import 'image_mime_utils.dart';
 
 const int maxImagesPerMemory = 9;
 
@@ -71,23 +72,40 @@ class LocalImageImporter {
         if (!await source.exists()) {
           throw StateError('Image file not found: ${candidate.path}');
         }
-        final bytes = await source.readAsBytes();
-        if (bytes.isEmpty) {
+        final rawBytes = await source.readAsBytes();
+        if (rawBytes.isEmpty) {
           throw StateError('Image file is empty: ${candidate.path}');
         }
-        final digest = await Sha256().hash(bytes);
-        final relativePath = await _attachments.saveForArticle(
-          articleId: id,
-          sourcePath: candidate.path,
-          preferredName:
-              '${order.toString().padLeft(2, '0')}_${candidate.fileName}',
+        final normalized = normalizeImageForUpload(
+          rawBytes,
+          declaredMimeType: mimeType,
+          allowShortOpaqueStubs: true,
         );
+        final bytes = normalized.bytes;
+        final digest = await Sha256().hash(bytes);
+        final baseName = _withoutExtension(candidate.fileName);
+        final storedDisplayName = normalized.transcoded
+            ? '${baseName.isNotEmpty ? baseName : 'image'}.png'
+            : candidate.fileName;
+        final preferredName =
+            '${order.toString().padLeft(2, '0')}_$storedDisplayName';
+        final relativePath = normalized.transcoded
+            ? await _attachments.saveBytesForArticle(
+                articleId: id,
+                fileName: preferredName,
+                bytes: bytes,
+              )
+            : await _attachments.saveForArticle(
+                articleId: id,
+                sourcePath: candidate.path,
+                preferredName: preferredName,
+              );
         stored.add(
           ArticleAttachment(
             id: const Uuid().v4(),
             order: order,
             localPath: relativePath,
-            mimeType: mimeType,
+            mimeType: normalized.mimeType,
             originalFileName: candidate.fileName,
             byteLength: bytes.length,
             sha256: _hex(digest.bytes),

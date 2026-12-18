@@ -46,6 +46,34 @@ class ArticleAttachment {
 
   bool get isImage => kind == ArticleAttachmentKind.image;
 
+  ArticleAttachment copyWith({
+    int? schemaVersion,
+    String? id,
+    ArticleAttachmentKind? kind,
+    int? order,
+    String? localPath,
+    String? mimeType,
+    String? originalFileName,
+    int? byteLength,
+    String? sha256,
+    int? width,
+    int? height,
+  }) {
+    return ArticleAttachment(
+      schemaVersion: schemaVersion ?? this.schemaVersion,
+      id: id ?? this.id,
+      kind: kind ?? this.kind,
+      order: order ?? this.order,
+      localPath: localPath ?? this.localPath,
+      mimeType: mimeType ?? this.mimeType,
+      originalFileName: originalFileName ?? this.originalFileName,
+      byteLength: byteLength ?? this.byteLength,
+      sha256: sha256 ?? this.sha256,
+      width: width ?? this.width,
+      height: height ?? this.height,
+    );
+  }
+
   /// Legacy single-image records have no byte length or hash. They are useful
   /// for display compatibility but must be re-fingerprinted before upload.
   bool get hasUploadFingerprint =>

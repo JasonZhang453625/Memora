@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 
 import 'package:memora/data/models/chat_attachment.dart';
 import 'package:memora/data/services/attachment_store.dart';
@@ -101,6 +102,24 @@ void main() {
       ),
     );
     expect(store.saved, isEmpty);
+  });
+
+  test('detects actual PNG bytes on a .jpg chat image attachment', () async {
+    final store = _FakeAttachmentStore();
+    final service = ChatAttachmentService(store: store);
+    final pngBytes = Uint8List.fromList(
+      img.encodePng(img.Image(width: 1, height: 1)),
+    );
+
+    final drafts = await service.importPickedFiles([
+      PlatformFile(
+        name: 'disguised.jpg',
+        size: pngBytes.length,
+        bytes: pngBytes,
+      ),
+    ], kind: ChatAttachmentKind.image);
+
+    expect(drafts.single.attachment.mimeType, 'image/png');
   });
 
   test('ignores restored attachment metadata with an unsafe id', () {

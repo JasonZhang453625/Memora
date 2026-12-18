@@ -6,6 +6,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:image/image.dart' as img;
 import 'package:memora/data/models/article_attachment.dart';
 import 'package:memora/data/models/image_understanding_document.dart';
 import 'package:memora/data/services/attachment_store.dart';
@@ -113,6 +114,128 @@ void main() {
         }
       },
     );
+
+    test(
+      'sniffs WebP and PNG bytes even when filename ends in .jpg',
+      () async {
+        final temp = await Directory.systemTemp.createTemp('memora-images-');
+        final webp = File('${temp.path}/disguised-webp.jpg');
+        final png = File('${temp.path}/disguised-png.jpeg');
+        final webpBytes = Uint8List.fromList([
+          ...'RIFF'.codeUnits,
+          0x12,
+          0x00,
+          0x00,
+          0x00,
+          ...'WEBP'.codeUnits,
+          ...'VP8 '.codeUnits,
+        ]);
+        final pngBytes = Uint8List.fromList(
+          img.encodePng(img.Image(width: 1, height: 1)),
+        );
+        await webp.writeAsBytes(webpBytes);
+        await png.writeAsBytes(pngBytes);
+        final importer = LocalImageImporter(
+          attachments: _FakeAttachmentStore(),
+        );
+
+        try {
+          final article = await importer.prepare(
+            images: [
+              LocalImageCandidate(
+                path: webp.path,
+                fileName: 'disguised-webp.jpg',
+                mimeType: 'image/jpeg',
+              ),
+              LocalImageCandidate(
+                path: png.path,
+                fileName: 'disguised-png.jpeg',
+                mimeType: 'image/jpeg',
+              ),
+            ],
+          );
+
+          expect(article.attachments[0].mimeType, 'image/webp');
+          expect(article.attachments[1].mimeType, 'image/png');
+        } finally {
+          await temp.delete(recursive: true);
+        }
+      },
+    );
+
+    test(
+      'transcodes decodable non-standard image bytes (BMP) to PNG',
+      () async {
+        final temp = await Directory.systemTemp.createTemp('memora-images-');
+        final bmp = File('${temp.path}/bitmap.jpg');
+        final bmpBytes = Uint8List.fromList(
+          img.encodeBmp(img.Image(width: 2, height: 2)),
+        );
+        await bmp.writeAsBytes(bmpBytes);
+        final store = _FakeAttachmentStore();
+        final importer = LocalImageImporter(attachments: store);
+
+        try {
+          final article = await importer.prepare(
+            images: [
+              LocalImageCandidate(
+                path: bmp.path,
+                fileName: 'bitmap.jpg',
+                mimeType: 'image/jpeg',
+              ),
+            ],
+          );
+
+          final attachment = article.attachments.single;
+          expect(attachment.mimeType, 'image/png');
+          expect(attachment.localPath, endsWith('00_bitmap.png'));
+          expect(store.savedBytes.keys, ['00_bitmap.png']);
+          final savedBytes = store.savedBytes['00_bitmap.png']!;
+          expect(attachment.byteLength, savedBytes.length);
+          final digest = await Sha256().hash(savedBytes);
+          final hex = digest.bytes
+              .map((b) => b.toRadixString(16).padLeft(2, '0'))
+              .join();
+          expect(attachment.sha256, hex);
+        } finally {
+          await temp.delete(recursive: true);
+        }
+      },
+    );
+
+    test('rejects HEIC or non-image payloads masquerading as .jpg', () async {
+      final temp = await Directory.systemTemp.createTemp('memora-images-');
+      final heic = File('${temp.path}/photo.jpg');
+      await heic.writeAsBytes([
+        0x00,
+        0x00,
+        0x00,
+        0x18,
+        ...'ftypheic'.codeUnits,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+      ]);
+      final importer = LocalImageImporter(attachments: _FakeAttachmentStore());
+
+      try {
+        await expectLater(
+          importer.prepare(
+            images: [
+              LocalImageCandidate(
+                path: heic.path,
+                fileName: 'photo.jpg',
+                mimeType: 'image/jpeg',
+              ),
+            ],
+          ),
+          throwsFormatException,
+        );
+      } finally {
+        await temp.delete(recursive: true);
+      }
+    });
   });
 
   group('ImageUnderstandingService', () {
@@ -262,6 +385,54 @@ void main() {
       service.dispose();
     });
 
+    test(
+      'overrides a mismatched attachment mimeType from real image magic bytes',
+      () async {
+        final bytes = Uint8List.fromList(
+          img.encodePng(img.Image(width: 1, height: 1)),
+        );
+        final attachment = await _attachmentFor(bytes); // declared image/jpeg
+        final captured = <http.BaseRequest>[];
+        final client = MockClient((request) async {
+          captured.add(request);
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'schemaVersion': 1,
+                'requestId': 'backend-request-mime',
+                'clientRequestId': 'client-request-mime',
+                'result': _resultJson(attachment),
+              }),
+            ),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        });
+        final service = ImageUnderstandingService(
+          client: client,
+          getSession: () => _session('access-1'),
+          refreshSession: () async => null,
+        );
+
+        await service.understand(
+          articleId: 'article-1',
+          images: [
+            ImageUnderstandingUpload(attachment: attachment, bytes: bytes),
+          ],
+          locale: 'zh-CN',
+        );
+
+        final body = utf8.decode(
+          (captured.single as http.Request).bodyBytes,
+          allowMalformed: true,
+        );
+        expect(body, contains('"mimeType":"image/png"'));
+        expect(body.toLowerCase(), contains('content-type: image/png'));
+        expect(body, isNot(contains('"mimeType":"image/jpeg"')));
+        service.dispose();
+      },
+    );
+
     test('surfaces backend error codes with retryable flag', () async {
       final bytes = Uint8List.fromList([1, 2, 3, 4]);
       final attachment = await _attachmentFor(bytes);
@@ -376,6 +547,7 @@ AuthSession _session(String accessToken) {
 
 class _FakeAttachmentStore extends AttachmentStore {
   final List<String> savedNames = [];
+  final Map<String, List<int>> savedBytes = {};
 
   @override
   Future<String> saveForArticle({
@@ -385,6 +557,16 @@ class _FakeAttachmentStore extends AttachmentStore {
   }) async {
     savedNames.add(preferredName!);
     return 'attachments/$articleId/$preferredName';
+  }
+
+  @override
+  Future<String> saveBytesForArticle({
+    required String articleId,
+    required String fileName,
+    required List<int> bytes,
+  }) async {
+    savedBytes[fileName] = List.of(bytes);
+    return 'attachments/$articleId/$fileName';
   }
 
   @override

@@ -13,6 +13,7 @@ import 'package:uuid/uuid.dart';
 import '../../data/models/passage.dart';
 import '../../data/models/source_platform.dart';
 import '../../data/services/attachment_store.dart';
+import '../../data/services/image_mime_utils.dart';
 import '../../data/services/local_image_importer.dart';
 import '../../data/services/note_importer.dart';
 import '../../shared/providers/locale_provider.dart';
@@ -360,7 +361,12 @@ class _ShareHandlerState extends ConsumerState<ShareHandler>
     for (final file in media) {
       final path = file.path;
       if (path.startsWith('http://') || path.startsWith('https://')) continue;
-      final mime = (file.mimeType ?? mimeFromPath(path))?.toLowerCase();
+      var mime = (file.mimeType ?? mimeFromPath(path))?.toLowerCase();
+      if (mime == 'image/jpg') {
+        mime = 'image/jpeg';
+      } else if (mime == null || mime == 'image/*') {
+        mime = await detectSupportedImageMimeFromFile(path) ?? mimeFromPath(path);
+      }
       if (mime == null ||
           !supportedImageUnderstandingMimeTypes.contains(mime)) {
         continue;

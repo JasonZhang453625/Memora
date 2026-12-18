@@ -283,13 +283,13 @@ void main() {
       }
       await tester.tap(row);
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 560));
       expect(find.text('正在生成摘要并归类'), findsOneWidget);
       expect(find.text('我的感想'), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsNothing);
       appRouter.pop();
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 320));
+      await tester.pump(const Duration(milliseconds: 380));
       await notifier.saveProgress(_publish(article), started: article);
       expect(c.read(summaryReadyProvider)?.articleId, article.id);
       await tester.pump(const Duration(milliseconds: 400));

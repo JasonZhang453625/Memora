@@ -3,11 +3,11 @@ import 'dart:io';
 import 'package:cryptography/cryptography.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
-import 'package:image/image.dart' as image;
 import 'package:uuid/uuid.dart';
 
 import '../models/chat_attachment.dart';
 import 'attachment_store.dart';
+import 'image_mime_utils.dart';
 
 const int maxChatAttachments = 9;
 const int maxChatAttachmentBytes = 10 * 1024 * 1024;
@@ -163,20 +163,41 @@ class ChatAttachmentService {
           throw const ChatAttachmentException('total_too_large');
         }
 
-        final mimeType = _mimeType(file.name, kind);
-        if (kind == ChatAttachmentKind.image &&
-            !_imageMatchesMime(bytes, mimeType)) {
-          throw ChatAttachmentException(
-            'unsupported_type',
-            fileName: file.name,
-          );
+        var mimeType = _mimeType(file.name, kind);
+        var effectiveBytes = bytes;
+        if (kind == ChatAttachmentKind.image) {
+          try {
+            final normalized = normalizeImageForUpload(
+              bytes,
+              declaredMimeType: mimeType,
+            );
+            mimeType = normalized.mimeType;
+            if (normalized.transcoded) {
+              effectiveBytes = normalized.bytes;
+              if (effectiveBytes.length > maxFileBytes) {
+                throw ChatAttachmentException(
+                  'too_large',
+                  fileName: file.name,
+                );
+              }
+              selectedBytes += effectiveBytes.length - bytes.length;
+              if (selectedBytes > remainingBytes) {
+                throw const ChatAttachmentException('total_too_large');
+              }
+            }
+          } on FormatException {
+            throw ChatAttachmentException(
+              'unsupported_type',
+              fileName: file.name,
+            );
+          }
         }
         final id = const Uuid().v4();
-        final digest = await Sha256().hash(bytes);
+        final digest = await Sha256().hash(effectiveBytes);
         final relativePath = await _store.saveBytesForChatAttachment(
           attachmentId: id,
           fileName: file.name,
-          bytes: bytes,
+          bytes: effectiveBytes,
         );
         drafts.add(
           ChatAttachmentDraft(
@@ -186,10 +207,10 @@ class ChatAttachmentService {
               localPath: relativePath,
               mimeType: mimeType,
               originalFileName: file.name,
-              byteLength: bytes.length,
+              byteLength: effectiveBytes.length,
               sha256: _hex(digest.bytes),
             ),
-            previewBytes: bytes,
+            previewBytes: effectiveBytes,
           ),
         );
       }
@@ -278,14 +299,3 @@ Set<String> chatImageExtensionsForMimeTypes(Set<String> mimeTypes) =>
           ),
         )
         .toSet();
-
-bool _imageMatchesMime(Uint8List bytes, String mimeType) {
-  final image.Decoder decoder = switch (mimeType) {
-    'image/png' => image.PngDecoder(),
-    'image/jpeg' => image.JpegDecoder(),
-    'image/gif' => image.GifDecoder(),
-    'image/webp' => image.WebPDecoder(),
-    _ => throw ArgumentError.value(mimeType, 'mimeType'),
-  };
-  return decoder.isValidFile(bytes);
-}

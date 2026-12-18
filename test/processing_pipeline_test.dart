@@ -1198,6 +1198,55 @@ void main() {
         }
       },
     );
+
+    test(
+      'reconciles persisted mismatched image mimeType before retrying upload',
+      () async {
+        final temp = await Directory.systemTemp.createTemp(
+          'memora-pipeline-mime-',
+        );
+        final image = File('${temp.path}/disguised.jpg');
+        final pngBytes = <int>[
+          0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+          0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        ];
+        await image.writeAsBytes(pngBytes);
+        final attachment = _imageAttachment(
+          image.path,
+        ).copyWith(byteLength: pngBytes.length);
+        final article = Article(
+          id: 'image-mime-fix',
+          url: 'local-images://image-mime-fix',
+          title: 'Image',
+          source: SourcePlatform.local,
+          attachments: [attachment],
+          isFullText: true,
+          processingStatus: ProcessingStatus.failed,
+          processingStage: ProcessingStage.imageUnderstanding,
+          processingError:
+              'image_understanding: invalid_input: Native image bytes must match the declared MIME type.',
+        );
+        final notifier = await seedAndGetNotifier(article);
+        final gateway = _FakeImageUnderstandingGateway();
+        final pipeline = ProcessingPipeline(
+          articles: notifier,
+          getSettings: () => null,
+          getFolders: () => const <Folder>[],
+          imageUnderstanding: gateway,
+          attachmentStore: _FakeAttachmentStore(image),
+        );
+
+        try {
+          final retried = await pipeline.retry(article);
+          expect(retried?.processingStatus, ProcessingStatus.completed);
+          expect(retried?.attachments.single.mimeType, 'image/png');
+          expect(gateway.calls, 1);
+        } finally {
+          pipeline.dispose();
+          await temp.delete(recursive: true);
+        }
+      },
+    );
   });
 }
 

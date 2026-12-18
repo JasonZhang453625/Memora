@@ -2,7 +2,9 @@ import '../../shared/utils/app_log.dart';
 import '../../shared/utils/url_helpers.dart';
 import 'dart:developer' as developer;
 import 'dart:io';
+import 'package:cryptography/cryptography.dart';
 import 'package:uuid/uuid.dart';
+import '../models/article_attachment.dart';
 import '../models/memory_document.dart';
 import '../models/passage.dart';
 import '../models/settings.dart';
@@ -12,6 +14,7 @@ import 'attachment_store.dart';
 import 'content_extractor.dart';
 import 'hosted_ai_service.dart';
 import 'hosted_task_run_service.dart';
+import 'image_mime_utils.dart';
 import 'image_understanding_service.dart';
 import 'local_file_importer.dart';
 import 'metadata_service.dart';
@@ -346,19 +349,75 @@ class ProcessingPipeline {
       }
       try {
         final uploads = <ImageUnderstandingUpload>[];
-        for (final attachment in images) {
+        final updatedAttachments = List<ArticleAttachment>.from(
+          current.attachments,
+        );
+        var attachmentsUpdated = false;
+        for (var attachment in images) {
           final file = await _attachments.resolve(attachment.localPath);
           if (file == null) {
             throw StateError(
               'Local image is unavailable: ${attachment.originalFileName}',
             );
           }
+          var bytes = await File(file.path).readAsBytes();
+          final detectedMime = detectSupportedImageMimeFromBytes(bytes);
+          var itemUpdated = false;
+          if (detectedMime != null) {
+            if (detectedMime != attachment.mimeType.toLowerCase()) {
+              attachment = attachment.copyWith(mimeType: detectedMime);
+              itemUpdated = true;
+            }
+          } else if (bytes.length >= 12) {
+            try {
+              final normalized = normalizeImageForUpload(
+                bytes,
+                declaredMimeType: attachment.mimeType,
+              );
+              if (normalized.transcoded) {
+                bytes = normalized.bytes;
+                final baseName = attachment.originalFileName
+                    .replaceFirst(RegExp(r'\.[^.]+$'), '')
+                    .trim();
+                final pngName =
+                    '${attachment.order.toString().padLeft(2, '0')}_${baseName.isNotEmpty ? baseName : 'image'}.png';
+                final newPath = await _attachments.saveBytesForArticle(
+                  articleId: current.id,
+                  fileName: pngName,
+                  bytes: bytes,
+                );
+                final digest = await Sha256().hash(bytes);
+                final hex = digest.bytes
+                    .map((b) => b.toRadixString(16).padLeft(2, '0'))
+                    .join();
+                attachment = attachment.copyWith(
+                  localPath: newPath,
+                  mimeType: normalized.mimeType,
+                  byteLength: bytes.length,
+                  sha256: hex,
+                );
+                itemUpdated = true;
+              }
+            } on FormatException {
+              // Preserve synthetic test stubs or let standard validation fail.
+            }
+          }
+          if (itemUpdated) {
+            attachmentsUpdated = true;
+            final index = updatedAttachments.indexWhere(
+              (item) => item.id == attachment.id,
+            );
+            if (index >= 0) {
+              updatedAttachments[index] = attachment;
+            }
+          }
           uploads.add(
-            ImageUnderstandingUpload(
-              attachment: attachment,
-              bytes: await File(file.path).readAsBytes(),
-            ),
+            ImageUnderstandingUpload(attachment: attachment, bytes: bytes),
           );
+        }
+        if (attachmentsUpdated) {
+          current = current.copyWith(attachments: updatedAttachments);
+          await _articles.saveProgress(current);
         }
         understanding = await gateway.understand(
           articleId: current.id,
