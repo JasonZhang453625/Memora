@@ -94,6 +94,74 @@ void main() {
     Map<String, dynamic> data,
   ) => memory.acceptMemorySync(sent, data, device: 'd1');
   test(
+    'negotiated profile is bound to the exact account snapshot, including unchanged replies',
+    () async {
+      final sent = await memory.prepareMemorySync();
+      final first = snapshot(sent, [wire('项目', '开发小舟')])
+        ..['personalProfileVersion'] = 1;
+      await accept(sent, first);
+      expect(memory.hasProfileSnapshot, isTrue);
+      final unchanged = await memory.prepareMemorySync();
+      Map<String, dynamic> updated(String seq) => {
+        'accountId': account,
+        'deviceId': 'd1',
+        'protocolVersion': 3,
+        'cursor': '1',
+        'personalMemoryVersion': 1,
+        'personalProfileVersion': 1,
+        'results': [],
+        'unchanged': true,
+        'profile': {
+          'version': 1,
+          'head': '1',
+          'pending': false,
+          'sections': [
+            {
+              'title': '开发项目',
+              'items': [
+                {
+                  'text': '正在开发小舟',
+                  'refs': [seq],
+                },
+              ],
+            },
+          ],
+        },
+      };
+      Future<Map> current() =>
+          MemorySyncState.read(AccountVault.current, account);
+      await accept(unchanged, updated('1'));
+      expect((await current())['personalProfile']['sections'], isNotEmpty);
+      expect((await memory.prepareMemorySync()).events, isEmpty);
+      await accept(unchanged, updated('2'));
+      expect((await current())['personalProfile'], isNull);
+      await accept(unchanged, updated('1'));
+      await command('忘记我的项目');
+      expect((await current())['personalProfile'], isNull);
+      await accept(unchanged, updated('1'));
+      expect((await current())['personalProfile'], isNull);
+      expect((await memory.prepareMemorySync()).events, isNotEmpty);
+    },
+  );
+
+  test('full extended snapshot on upgrade and conservative rollback', () async {
+    final sent = await memory.prepareMemorySync();
+    final rows = [
+      for (int i = 1; i <= 115; i++) wire('field $i', 'value $i', seq: i),
+    ];
+    final legacy = snapshot(sent, rows, head: 115);
+    await expectLater(accept(sent, legacy), throwsFormatException);
+    await accept(sent, {...legacy, 'personalProfileVersion': 1});
+    expect(memory.facts, hasLength(115));
+    expect((await memory.prepareMemorySync()).events, isEmpty);
+    final prior = await memory.prepareMemorySync();
+    await accept(prior, snapshot(prior, rows.take(100).toList(), head: 115));
+    expect(memory.facts, hasLength(100));
+    expect(memory.hasProfileSnapshot, isFalse);
+    expect((await memory.prepareMemorySync()).events, isEmpty);
+  });
+
+  test(
     'reads V2-derived facts using the unchanged V1 wire and rejects a mismatched evaluator owner',
     () async {
       final initial = await memory.prepareMemorySync();

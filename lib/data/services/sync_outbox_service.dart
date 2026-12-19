@@ -482,30 +482,64 @@ class SyncOutboxService {
   /// Never let the agent replace an unsent edit with an older cloud copy.
   /// Inspect only routing metadata. Do not deserialize, normalize or write
   /// full article payloads just to choose the executor for a chat turn.
-  Future<({bool library, bool withdrawal})> pendingAgentChanges(
-    String accountId,
-  ) => _serialize(() async {
-    final box = await _openBox();
-    var library = false, withdrawal = false;
-    for (final row in box?.values ?? _memoryRecords.values) {
-      if (row is! Map ||
-          (row['accountId'] != null && row['accountId'] != accountId)) {
-        continue;
+  Stream<void> get agentSourceChanges => _changes.stream;
+
+  Future<({bool library, bool withdrawal, Set<String> blockedSources})>
+  pendingAgentChanges(String accountId, {bool readOnly = false}) {
+    Future<({bool library, bool withdrawal, Set<String> blockedSources})>
+    inspect() async {
+      final existingOnly =
+          readOnly &&
+          !_vault.isBoxOpen(_boxName) &&
+          !await _vault.boxExists(_boxName);
+      final box = existingOnly ? null : await _openBox();
+      var library = false, withdrawal = false;
+      final blockedSources = <String>{};
+      for (final row in box?.values ?? _memoryRecords.values) {
+        if (row is! Map ||
+            (row['accountId'] != null && row['accountId'] != accountId)) {
+          continue;
+        }
+        final collection = row['collection'];
+        if (collection == SyncCollections.articles ||
+            collection == SyncCollections.folders) {
+          library = true;
+        }
+        final deleted = row['operation'] == SyncOperation.delete.name;
+        final after = row['payload'], before = row['basePayload'];
+        if (collection == SyncCollections.articles && row['itemId'] is String) {
+          blockedSources.add(row['itemId'] as String);
+        }
+        final revised =
+            collection == SyncCollections.chatMessages &&
+            after is Map &&
+            (after['feedback'] == -1 ||
+                after['isNoResult'] == true ||
+                (after['role'] == 'user' &&
+                    before is Map &&
+                    before['content'] != null &&
+                    before['content'] != after['content']));
+        if (((collection == SyncCollections.chatMessages ||
+                    collection == SyncCollections.chatThreads) &&
+                deleted) ||
+            revised) {
+          withdrawal = true;
+          if (row['itemId'] is String) {
+            blockedSources.add(row['itemId'] as String);
+          }
+        }
       }
-      final collection = row['collection'];
-      if (collection == SyncCollections.articles ||
-          collection == SyncCollections.folders) {
-        library = true;
-      }
-      if ((collection == SyncCollections.chatMessages ||
-              collection == SyncCollections.chatThreads) &&
-          row['operation'] == SyncOperation.delete.name) {
-        withdrawal = true;
-      }
-      if (library && withdrawal) break;
+      return (
+        library: library,
+        withdrawal: withdrawal,
+        blockedSources: blockedSources,
+      );
     }
-    return (library: library, withdrawal: withdrawal);
-  });
+
+    // The read-only screen observes the last committed snapshot and
+    // subscribes before reading. It must not join the writer chain.
+    return readOnly ? inspect() : _serialize(inspect);
+  }
 
   Future<List<SyncOutboxRecord>> forEntity({
     required String accountId,

@@ -1,7 +1,7 @@
 part of 'long_term_memory.dart';
 
 /// Each request carries only changed subjects. The response is either
-/// unchanged or an authoritative snapshot (at most 100 facts), so a device
+/// unchanged or the complete negotiated snapshot, so a device
 /// does not have to replay superseded personal information to catch up.
 typedef MemorySyncBatch = ({int cursor, List<Map<String, dynamic>> events});
 
@@ -87,6 +87,62 @@ bool _same(MemoryFact? a, MemoryFact? b) =>
 extension PersonalMemorySync on LongTermMemory {
   String _id(String key) => MemorySyncState.item(_userId, key);
   int get memoryCursor => _state['syncCursor'] as int? ?? 0;
+  bool get hasProfileSnapshot =>
+      _state['profileVersion'] == PersonalProfile.version &&
+      _state['syncSequences'] is Map;
+
+  bool _applyProfile(
+    Map<String, dynamic> state,
+    Map<String, dynamic> reply,
+    Map<String, MemoryFact> data, {
+    Map<String, int>? sequences,
+  }) {
+    final old = state.remove('personalProfile');
+    final prior = state['profileVersion'];
+    if (reply['personalProfileVersion'] != PersonalProfile.version) {
+      state.remove('profileVersion');
+      state.remove('syncSequences');
+      state.remove('syncSourceIds');
+      return prior != null || old != null;
+    }
+    if (sequences != null) {
+      state['syncSequences'] = sequences;
+      state['profileVersion'] = PersonalProfile.version;
+    }
+    final profile = reply['profile'];
+    if (profile is Map &&
+        profile['version'] == PersonalProfile.version &&
+        profile['head'] == state['syncCursor'].toString() &&
+        state['profileVersion'] == PersonalProfile.version &&
+        state['paused'] != true &&
+        state['chatSince'] != null &&
+        _map(state['syncPending']).isEmpty) {
+      final disputed = Set<String>.from(
+        state['syncDisputed'] as List? ?? const [],
+      );
+      final conflicts = _map(state['syncConflicts']);
+      final live = data.values.where(
+        (f) =>
+            !disputed.contains(_id(f.key)) &&
+            !conflicts.containsKey(_id(f.key)) &&
+            !f.expired(_now),
+      );
+      final next = {
+        'version': PersonalProfile.version,
+        'head': profile['head'],
+        'sections': profile['sections'],
+        'pending': profile['pending'] == true,
+      };
+      state['personalProfile'] = next;
+      final checked = PersonalProfile.read(_userId, state, live);
+      if (profile['sections'] is! List ||
+          checked.length != (profile['sections'] as List).length) {
+        state.remove('personalProfile');
+      }
+    }
+    return prior != state['profileVersion'] ||
+        jsonEncode(old) != jsonEncode(state['personalProfile']);
+  }
 
   Future<void> _saveSyncState(Map<String, dynamic> state) async {
     if (!active) throw StateError('Memory account changed.');
@@ -293,14 +349,19 @@ extension PersonalMemorySync on LongTermMemory {
       }
       final state = _state;
       final engineChanged = _applyEvaluator(state, reply);
-      if (_applyAccountPolicy(state, reply['agentPolicy']) || engineChanged) {
+      final policyChanged = _applyAccountPolicy(state, reply['agentPolicy']);
+      final profileChanged = _applyProfile(state, reply, facts);
+      if (policyChanged || engineChanged || profileChanged) {
         await _commit(state, facts, fromSync: true);
       }
       return (pushed: 0, applied: 0, conflicts: 0, more: false);
     }
     final rows = reply['items'];
     if (rows is! List ||
-        rows.length > LongTermMemory._limit ||
+        rows.length >
+            (reply['personalProfileVersion'] == PersonalProfile.version
+                ? PersonalProfile.maxFacts
+                : LongTermMemory._limit) ||
         reply['history'] is! Map) {
       throw const FormatException('Missing personal memory snapshot.');
     }
@@ -312,6 +373,7 @@ extension PersonalMemorySync on LongTermMemory {
       _state['syncDisputed'] as List? ?? const [],
     );
     final revisions = <String, int>{}, sequences = <String, int>{};
+    final sourceIds = <String, List<String>>{};
     for (final row in rows) {
       final id = row['itemId'] as String;
       final seq = _sequence(row['serverSeq']);
@@ -330,6 +392,16 @@ extension PersonalMemorySync on LongTermMemory {
       if (row['recreated'] == false) updatedInPlace.add(id);
       revisions[id] = version;
       sequences[id] = seq;
+      final sources = row['sourceIds'];
+      if (reply['personalProfileVersion'] == PersonalProfile.version &&
+          sources != null) {
+        if (sources is! List ||
+            sources.length > 36 ||
+            sources.any((v) => v is! String || v.isEmpty || v.length > 128)) {
+          throw const FormatException('Invalid memory source references.');
+        }
+        sourceIds[id] = List<String>.from(sources);
+      }
     }
     final barriers = _map(reply['barriers']);
     final reset = <String>{};
@@ -546,13 +618,23 @@ extension PersonalMemorySync on LongTermMemory {
         !priorDisputes.containsAll(disputed);
     state['syncDisputed'] = disputed.toList();
     state['syncVersions'] = revisions;
+    if (reply['personalProfileVersion'] == PersonalProfile.version) {
+      state['syncSourceIds'] = sourceIds;
+    }
     state['syncConflicts'] = conflicts;
     state['syncPending'] = pending;
     state['syncRemote'] = remote.toList();
     state['syncCursor'] = head;
     final engineChanged = _applyEvaluator(state, reply);
     final policyChanged = _applyAccountPolicy(state, reply['agentPolicy']);
+    final profileChanged = _applyProfile(
+      state,
+      reply,
+      next,
+      sequences: sequences,
+    );
     final affected =
+        profileChanged ||
         engineChanged ||
         policyChanged ||
         disputeChanged ||
@@ -618,7 +700,7 @@ extension PersonalMemorySync on LongTermMemory {
     }
     final target = _fact(_userId, conflict.itemId, saved['localPayload']);
     final data = facts;
-    if (data.length >= LongTermMemory._limit && !data.containsKey(target.key)) {
+    if (data.length >= _capacity && !data.containsKey(target.key)) {
       throw StateError('长期记忆已满，请先释放空间。');
     }
     data[target.key] = target;

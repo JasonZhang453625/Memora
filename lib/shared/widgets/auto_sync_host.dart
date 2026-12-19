@@ -91,6 +91,8 @@ class _AutoSyncHostState extends ConsumerState<AutoSyncHost>
     if (!mounted || _running) return;
 
     _running = true;
+    Duration? refresh;
+    String? refreshOwner;
     try {
       await ref.read(authControllerProvider.notifier).initialLoad;
       if (!mounted) return;
@@ -113,7 +115,9 @@ class _AutoSyncHostState extends ConsumerState<AutoSyncHost>
 
       _lastAttemptAt = now;
       ref.invalidate(syncNowProvider);
-      await ref.read(syncNowProvider.future);
+      final result = await ref.read(syncNowProvider.future);
+      refresh = result?.memoryRefreshAfter;
+      refreshOwner = session.user.id;
     } catch (_) {
       // Automatic sync must stay silent; the account page exposes manual
       // sync errors where the user can act on them.
@@ -127,8 +131,14 @@ class _AutoSyncHostState extends ConsumerState<AutoSyncHost>
               .count(accountId: accountId, readyOnly: true);
           // A reconnect or a new edit may already have scheduled a nearer
           // attempt while count() waited for Hive. Keep that wake-up.
-          if (pending > 0 && _scheduledSync?.isActive != true) {
-            _scheduleSync(_minInterval);
+          if (mounted &&
+              ref.read(currentSessionProvider)?.user.id == accountId &&
+              _scheduledSync?.isActive != true) {
+            if (pending > 0) {
+              _scheduleSync(_minInterval);
+            } else if (refreshOwner == accountId && refresh != null) {
+              _scheduleSync(refresh);
+            }
           }
         }
       }

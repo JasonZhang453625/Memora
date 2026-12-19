@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -8,8 +10,10 @@ import '../../config/routes.dart';
 import '../../data/services/account_vault.dart';
 import '../../data/services/memory_retriever.dart';
 import '../../data/services/memory_sync_state.dart';
+import '../../data/services/personal_profile.dart';
 import '../../shared/providers/auth_provider.dart';
 import '../../shared/providers/locale_provider.dart';
+import '../../shared/providers/sync_providers.dart';
 import '../../shared/widgets/glass_physics.dart';
 import '../../shared/widgets/glass_surface.dart';
 
@@ -67,8 +71,7 @@ class _PersonalMemoryCardState extends ConsumerState<PersonalMemoryCard>
         : (elapsed - _lastTick!).inMicroseconds / 1e6;
     _lastTick = elapsed;
 
-    final reducedMotion =
-        mounted && MediaQuery.disableAnimationsOf(context);
+    final reducedMotion = mounted && MediaQuery.disableAnimationsOf(context);
     final targetPress = !reducedMotion && _pressed ? 1.0 : 0.0;
     final targetScale = reducedMotion
         ? 1.0
@@ -146,7 +149,8 @@ class _PersonalMemoryCardState extends ConsumerState<PersonalMemoryCard>
     final box = context.findRenderObject();
     if (box is! RenderBox || !box.hasSize) return;
     final delta =
-        event.localPosition - Offset(box.size.width * 0.5, box.size.height * 0.5);
+        event.localPosition -
+        Offset(box.size.width * 0.5, box.size.height * 0.5);
     if (delta.distance > 1.0) {
       setState(() {
         _lightDir = delta / delta.distance;
@@ -323,7 +327,13 @@ class _PersonalMemoryCardState extends ConsumerState<PersonalMemoryCard>
   }
 }
 
-typedef _Snapshot = ({List<MemoryFact> facts, bool disputed, bool paused});
+typedef _Snapshot = ({
+  List<MemoryFact> facts,
+  List<ProfileTopic> topics,
+  bool disputed,
+  bool paused,
+  bool pending,
+});
 
 // Reading this page must never initialize a learner or create sync events.
 final _snapshot = FutureProvider.autoDispose.family<_Snapshot, String>((
@@ -331,11 +341,21 @@ final _snapshot = FutureProvider.autoDispose.family<_Snapshot, String>((
   account,
 ) async {
   final vault = AccountVault.current;
+  final outbox = ref.watch(syncOutboxProvider);
+  final sourceChanges = outbox.agentSourceChanges.listen(
+    (_) => ref.invalidateSelf(),
+  );
+  ref.onDispose(sourceChanges.cancel);
   final changes = MemorySyncState.changes
       .where((id) => id == account)
       .listen((_) => ref.invalidateSelf());
   ref.onDispose(changes.cancel);
   final state = await MemorySyncState.read(vault, account);
+  final sources = state['syncSourceIds'] as Map?;
+  final pendingSources = sources == null
+      ? null
+      : await outbox.pendingAgentChanges(account, readOnly: true);
+  final blocked = pendingSources?.blockedSources ?? const <String>{};
   if (!identical(vault, AccountVault.current) || !vault.permits(account)) {
     throw StateError('Account changed');
   }
@@ -348,11 +368,38 @@ final _snapshot = FutureProvider.autoDispose.family<_Snapshot, String>((
     final id = MemorySyncState.item(account, key);
     if (disputed.contains(id) || conflicts.containsKey(id)) continue;
     final fact = MemoryFact.fromMap(key, entry.value as Map);
+    if (blocked.isNotEmpty && !fact.explicit) {
+      final ids =
+          (sources?[id] as List?)?.whereType<String>() ?? const <String>[];
+      if (ids.any(blocked.contains) ||
+          blocked.contains(fact.origin) ||
+          blocked.contains(fact.questionId) ||
+          fact.support.any(blocked.contains) ||
+          (ids.isEmpty &&
+              pendingSources?.withdrawal == true &&
+              fact.source != 'note')) {
+        continue;
+      }
+    }
     if (!fact.expired(now)) facts.add(fact);
   }
   facts.sort((a, b) => b.at.compareTo(a.at));
+  final nextExpiry = facts
+      .map((f) => f.expiresAt)
+      .whereType<int>()
+      .fold<int?>(null, (n, t) => n == null || t < n ? t : n);
+  if (nextExpiry != null) {
+    final timer = Timer(
+      Duration(milliseconds: nextExpiry - now),
+      ref.invalidateSelf,
+    );
+    ref.onDispose(timer.cancel);
+  }
+  final doc = state['personalProfile'];
   return (
     facts: facts,
+    topics: PersonalProfile.read(account, state, facts),
+    pending: doc is Map && doc['pending'] == true,
     disputed: disputed.isNotEmpty || conflicts.isNotEmpty,
     paused: state['paused'] == true,
   );
@@ -420,35 +467,24 @@ class PersonalMemoryScreen extends ConsumerWidget {
                             onTap: () =>
                                 context.push(AppRoutes.settingsSyncConflicts),
                           ),
-                        if (data.facts.isNotEmpty)
-                          GlassCard(
-                            borderRadius: 22,
-                            showShadow: false,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                for (final (index, fact)
-                                    in data.facts.indexed) ...[
-                                  if (index != 0)
-                                    const Divider(
-                                      height: 1,
-                                      indent: 18,
-                                      endIndent: 18,
-                                    ),
-                                  Padding(
-                                    padding: const EdgeInsets.all(18),
-                                    child: Text(
-                                      fact.evidence,
-                                      style: Theme.of(
-                                        context,
-                                      ).textTheme.bodyLarge,
-                                    ),
+                        if (data.pending && !data.paused)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+                            child: Text(
+                              zh
+                                  ? '正在整理最近的对话'
+                                  : 'Organizing recent conversations',
+                              style: Theme.of(context).textTheme.bodyMedium
+                                  ?.copyWith(
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.onSurfaceVariant,
                                   ),
-                                ],
-                              ],
                             ),
-                          )
-                        else if (!data.disputed)
+                          ),
+                        if (data.facts.isNotEmpty)
+                          ..._profileRows(data, zh)
+                        else if (!data.disputed && !data.pending)
                           Padding(
                             padding: const EdgeInsets.only(top: 48, bottom: 12),
                             child: Text(
@@ -474,6 +510,141 @@ class PersonalMemoryScreen extends ConsumerWidget {
                       ],
                     ),
                   ),
+      ),
+    );
+  }
+}
+
+class _ProfileSection extends StatelessWidget {
+  const _ProfileSection({required this.topic, required this.zh});
+  final ProfileTopic topic;
+  final bool zh;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: GlassCard(
+        borderRadius: 22,
+        showShadow: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (topic.title.isNotEmpty)
+                Semantics(
+                  header: true,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 10, 18, 6),
+                    child: Text(
+                      topic.title,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: theme.colorScheme.onSurface,
+                      ),
+                    ),
+                  ),
+                ),
+              for (final (i, p) in topic.points.indexed) ...[
+                if (i != 0)
+                  Divider(
+                    height: 1,
+                    thickness: .7,
+                    indent: 18,
+                    endIndent: 18,
+                    color: theme.colorScheme.onSurface.withValues(alpha: .1),
+                  ),
+                if (p.sources.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 12,
+                    ),
+                    child: Text(p.text, style: theme.textTheme.bodyLarge),
+                  )
+                else
+                  ExpansionTile(
+                    key: ObjectKey(p.sources),
+                    iconColor: theme.colorScheme.primary,
+                    collapsedIconColor: theme.colorScheme.onSurfaceVariant
+                        .withValues(alpha: .74),
+                    shape: const Border(),
+                    collapsedShape: const Border(),
+                    tilePadding: const EdgeInsets.symmetric(horizontal: 18),
+                    title: Text(
+                      p.text,
+                      style: theme.textTheme.bodyLarge?.copyWith(height: 1.5),
+                    ),
+                    childrenPadding: const EdgeInsets.fromLTRB(18, 0, 18, 14),
+                    expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        p.sources.every((f) => f.source == 'pattern')
+                            ? (zh
+                                  ? '多次对话中的线索'
+                                  : 'Patterns across conversations')
+                            : (zh ? '依据的内容' : 'Supporting memories'),
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      for (final f in p.sources)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Text(
+                            f.text,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+Iterable<Widget> _profileRows(_Snapshot data, bool zh) sync* {
+  final represented = {
+    for (final t in data.topics)
+      for (final p in t.points)
+        for (final f in p.sources) f.key,
+  };
+  final remaining = data.facts
+      .where((f) => !represented.contains(f.key))
+      .toList();
+  final identities = remaining.where((f) => f.identity).toList();
+  ProfilePoint raw(MemoryFact f) => (text: f.evidence, sources: <MemoryFact>[]);
+  if (data.topics.isNotEmpty && identities.isNotEmpty) {
+    yield _ProfileSection(
+      topic: (
+        title: zh ? '基本信息' : 'About you',
+        points: identities.map(raw).toList(),
+      ),
+      zh: zh,
+    );
+    remaining.removeWhere((f) => f.identity);
+  }
+  for (final topic in data.topics) {
+    yield _ProfileSection(zh: zh, topic: topic);
+  }
+  // Keep an unabridged fallback, including newly synced and legacy facts.
+  // Bound the amount of text a single lazy list child has to lay out.
+  for (var first = 0; first < remaining.length; first += 8) {
+    yield _ProfileSection(
+      zh: zh,
+      topic: (
+        title: data.topics.isNotEmpty && first == 0
+            ? (zh ? '其他记忆' : 'Other memories')
+            : '',
+        points: remaining.skip(first).take(8).map(raw).toList(),
       ),
     );
   }

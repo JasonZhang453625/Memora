@@ -24,6 +24,7 @@ class SyncResult {
   final int conflicts;
   final int cursor;
   final int processed;
+  final Duration? memoryRefreshAfter;
 
   const SyncResult({
     required this.pushed,
@@ -33,6 +34,7 @@ class SyncResult {
     this.skippedConflicts = 0,
     this.conflicts = 0,
     this.processed = 0,
+    this.memoryRefreshAfter,
     required this.cursor,
   });
 
@@ -45,6 +47,7 @@ class SyncResult {
       skippedConflicts: skippedConflicts + other.skippedConflicts,
       conflicts: conflicts + other.conflicts,
       processed: processed + other.processed,
+      memoryRefreshAfter: other.memoryRefreshAfter ?? memoryRefreshAfter,
       cursor: other.cursor,
     );
   }
@@ -59,6 +62,7 @@ class SyncService {
   final http.Client _client;
   final _vault = AccountVault.current;
   bool _memorySupported = false;
+  bool _profileSupported = false;
   (String, String)? _activeOwner;
 
   Future<SyncResult>? _activeSync;
@@ -132,6 +136,7 @@ class SyncService {
     }
     check();
     var pushed = 0, applied = 0, pendingConflicts = 0;
+    Duration? refresh;
     while (true) {
       final batch = await memory.prepareMemorySync();
       check();
@@ -142,6 +147,10 @@ class SyncService {
             body: jsonEncode({
               'protocolVersion': SyncProtocol.protocolVersion,
               'personalMemoryVersion': 1,
+              if (_profileSupported) ...{
+                'personalProfileVersion': 1,
+                if (!memory.hasProfileSnapshot) 'fullMemorySnapshot': true,
+              },
               'deviceId': session.device.id,
               'accountId': account,
               'cursor': batch.cursor.toString(),
@@ -151,9 +160,16 @@ class SyncService {
           .timeout(const Duration(seconds: 30));
       check();
       _throwIfFailed(response);
+      final decoded = _decodeObject(response);
+      final profile = decoded['profile'];
+      final seconds = profile is Map ? profile['refreshAfterSeconds'] : null;
+      refresh =
+          _profileSupported && seconds is int && seconds >= 30 && seconds <= 620
+          ? Duration(seconds: seconds)
+          : null;
       final result = await memory.acceptMemorySync(
         batch,
-        _decodeObject(response),
+        decoded,
         device: session.device.id,
         repository: chats,
       );
@@ -169,6 +185,7 @@ class SyncService {
       applied: applied,
       appliedCollections: {if (applied > 0) SyncCollections.personalMemories},
       conflicts: pendingConflicts,
+      memoryRefreshAfter: refresh,
       cursor: cursor,
     );
   }
@@ -508,6 +525,7 @@ class SyncService {
 
     final decoded = _decodeObject(response);
     _memorySupported = decoded['personalMemoryVersion'] == 1;
+    _profileSupported = decoded['personalProfileVersion'] == 1;
     outbox.setMemorySupported(_memorySupported);
     final nextCursor = _extractCursor(decoded) ?? cursor;
     final events = _extractEvents(decoded);
@@ -573,6 +591,7 @@ class SyncService {
         chatOnly: chatOnly,
       );
       _memorySupported = decoded['personalMemoryVersion'] == 1;
+      _profileSupported = decoded['personalProfileVersion'] == 1;
       _chatSupported = decoded['chatHistoryVersion'] == 1;
       outbox.setMemorySupported(_memorySupported);
       outbox.setChatSupported(_chatSupported);

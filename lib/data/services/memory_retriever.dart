@@ -46,8 +46,14 @@ class MemoryFact {
   bool get explicit => source == 'explicit';
   bool get identity =>
       key == MemoryCommands.name || key == MemoryCommands.alias;
-  bool expired(int now) =>
-      !explicit && now - at > const Duration(days: 180).inMilliseconds;
+  int? get expiresAt => explicit
+      ? null
+      : at +
+            Duration(
+              days: source == 'pattern' && kind == 'preference' ? 42 : 180,
+            ).inMilliseconds +
+            1;
+  bool expired(int now) => !explicit && now >= expiresAt!;
   String get line {
     if (text.toLowerCase() == key ||
         text.toLowerCase().contains(key) ||

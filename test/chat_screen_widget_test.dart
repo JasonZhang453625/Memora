@@ -403,11 +403,25 @@ void main() {
       expect(knowledge.last, isTrue);
       expect(granted.last, isFalse);
       expect(turns.last, isFalse);
+      await outbox.enqueue(
+        SyncOutboxRecord.create(
+          accountId: session.user.id,
+          collection: SyncCollections.chatThreads,
+          itemId: 'withdrawn-thread',
+          operation: SyncOperation.delete,
+        ),
+      );
+      await tester.enterText(find.byType(TextField), '我平时做什么？');
+      await tester.tap(find.byIcon(Icons.send_rounded));
+      await tester.pumpAndSettle();
+      expect(currentRun?.cloudAgent?['memory'], isFalse);
+      expect(currentRun?.cloudAgent?['history'], isFalse);
+      expect(currentRun?.cloudAgent?['learn'], isFalse);
       await owners.put('local_vault_owner', 'different-owner');
       await tester.enterText(find.byType(TextField), '陶瓷工艺该怎么学？');
       await tester.tap(find.byIcon(Icons.send_rounded));
       await tester.pumpAndSettle();
-      expect(turns, hasLength(4));
+      expect(turns, hasLength(5));
       final thread = repository.getThreads().single;
       final messages = repository.getMessages(thread.id);
       expect(

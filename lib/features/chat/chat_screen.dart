@@ -1489,7 +1489,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           throw StateError('Cloud Agent ownership changed.');
         }
         cloudLibrary = !pendingChanges.library;
-        final useMemory = preferences['paused'] != true;
+        // A deletion on this phone must take precedence over the still
+        // readable cloud fact and any summary derived from that source.
+        final useMemory =
+            preferences['paused'] != true && !pendingChanges.withdrawal;
         final learn =
             useMemory &&
             (preferences.isEmpty || preferences['chatSince'] != null);

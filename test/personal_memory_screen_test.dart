@@ -10,6 +10,8 @@ import 'package:memora/config/routes.dart';
 import 'package:memora/data/services/account_vault.dart';
 import 'package:memora/data/services/auth_service.dart';
 import 'package:memora/data/services/memory_sync_state.dart';
+import 'package:memora/data/services/sync_outbox_service.dart';
+import 'package:memora/shared/providers/sync_providers.dart';
 import 'package:memora/features/home/home_screen.dart';
 import 'package:memora/features/home/personal_memory_screen.dart';
 import 'package:memora/shared/providers/auth_provider.dart';
@@ -139,6 +141,7 @@ void main() {
         Hive.init(temp.path);
         final vault = await AccountVault.select('alpha');
         box = await vault.openBox<dynamic>(MemorySyncState.boxName);
+        await vault.openBox<dynamic>('sync_outbox');
         await box.put(owner, {
           'facts': {
             '姓名': {
@@ -151,6 +154,45 @@ void main() {
             '目标': {'text': '已过期目标', 'kind': 'goal', 'source': 'chat', 'at': 1},
           },
           'syncDisputed': [MemorySyncState.item('alpha', '城市')],
+          'syncSequences': {
+            MemorySyncState.item('alpha', '姓名'): 1,
+            MemorySyncState.item('alpha', '城市'): 2,
+            MemorySyncState.item('alpha', '目标'): 3,
+          },
+          'syncCursor': 3,
+          'personalProfile': {
+            'version': 1,
+            'head': '3',
+            'sections': [
+              {
+                'title': '基本情况',
+                'items': [
+                  {
+                    'text': '称呼是 Alice',
+                    'refs': ['1'],
+                  },
+                ],
+              },
+              {
+                'title': '有争议的地区',
+                'items': [
+                  {
+                    'text': '居住南京',
+                    'refs': ['2'],
+                  },
+                ],
+              },
+              {
+                'title': '已过期的个人信息',
+                'items': [
+                  {
+                    'text': '旧目标',
+                    'refs': ['3'],
+                  },
+                ],
+              },
+            ],
+          },
         });
       });
       addTearDown(() async {
@@ -174,10 +216,75 @@ void main() {
       expect(find.textContaining('Alice'), findsOneWidget);
       final factsCard = tester.widget<GlassCard>(find.byType(GlassCard));
       expect(factsCard.showShadow, isFalse);
+      expect(find.text('基本情况'), findsOneWidget);
+      expect(find.text('有争议的地区'), findsNothing);
+      expect(find.text('已过期的个人信息'), findsNothing);
+      await tester.tap(find.text('称呼是 Alice'));
+      await tester.pumpAndSettle();
+      expect(find.text('依据的内容'), findsOneWidget);
+      expect(find.text('Alice'), findsOneWidget);
       expect(find.textContaining('南京'), findsNothing);
       expect(find.textContaining('已过期目标'), findsNothing);
       expect(find.text('有记忆待确认'), findsOneWidget);
       expect((box.get(owner) as Map).containsKey('syncPending'), isFalse);
+      final outbox = container.read(syncOutboxProvider);
+      final withdrawal = SyncOutboxRecord.create(
+        accountId: 'alpha',
+        collection: SyncCollections.chatThreads,
+        itemId: 'old-thread',
+        operation: SyncOperation.delete,
+      );
+      await tester.runAsync(() async {
+        final first = Map<String, dynamic>.from(box.get(owner) as Map);
+        await box.put(owner, {
+          ...first,
+          'facts': {
+            ...first['facts'] as Map,
+            '乐器': {
+              'text': '练习长笛',
+              'kind': 'fact',
+              'source': 'chat',
+              'at': DateTime.now().millisecondsSinceEpoch,
+            },
+          },
+          'syncSequences': {
+            ...first['syncSequences'] as Map,
+            MemorySyncState.item('alpha', '乐器'): 4,
+          },
+          'syncCursor': 4,
+          'syncSourceIds': {
+            MemorySyncState.item('alpha', '乐器'): ['old-thread'],
+          },
+          'personalProfile': {
+            'version': 1,
+            'head': '4',
+            'sections': [
+              {
+                'title': '音乐爱好',
+                'items': [
+                  {
+                    'text': '经常吹长笛',
+                    'refs': ['4'],
+                  },
+                ],
+              },
+            ],
+          },
+        });
+      });
+      MemorySyncState.notify('alpha');
+      await tester.pumpAndSettle();
+      expect(find.text('音乐爱好'), findsOneWidget);
+      await tester.runAsync(() async {
+        await outbox.enqueue(withdrawal);
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('音乐爱好'), findsNothing);
+      expect(find.textContaining('长笛'), findsNothing);
+      expect(find.textContaining('Alice'), findsOneWidget);
+      await tester.runAsync(() async {
+        await outbox.removeAll([withdrawal.id]);
+      });
       await tester.runAsync(() async {
         await box.put(owner, {
           'facts': {

@@ -11,6 +11,7 @@ import 'account_vault.dart';
 import 'memory_commands.dart';
 import 'memory_retriever.dart';
 import 'personal_context.dart';
+import 'personal_profile.dart';
 import 'recall_policy.dart';
 import 'memory_sync_state.dart';
 import 'sync_conflict_service.dart';
@@ -65,6 +66,9 @@ class LongTermMemory {
   static const tools = {'remember', 'recall', 'update_memory', 'forget_memory'};
   static const boxName = MemorySyncState.boxName;
   static const _limit = 100;
+  int get _capacity => _state['profileVersion'] == PersonalProfile.version
+      ? PersonalProfile.maxFacts
+      : _limit;
   static const _pageSize = 10;
   static const _all = '*';
   static final _remember = RegExp(
@@ -378,6 +382,8 @@ class LongTermMemory {
   }) {
     if (!active) throw StateError('Memory owner changed.');
     if (!fromSync) {
+      // Never show a cached sentence while a local change is outstanding.
+      state.remove('personalProfile');
       _stageChanges(
         state,
         entries,
@@ -1164,7 +1170,7 @@ class LongTermMemory {
       final lines = <String>[];
       final replaced = <MemoryFact>[];
       for (final claim in p.claims) {
-        if (data.length >= _limit && !data.containsKey(claim.key)) {
+        if (data.length >= _capacity && !data.containsKey(claim.key)) {
           return result('full');
         }
         final fact = MemoryFact(
